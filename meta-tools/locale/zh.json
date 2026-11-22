@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Meta 库工具",
-    "description": "面向模型的元层库（.dsh）集成插件：任务路由与冷启动清单、签发记录（revlog）、项目任务类型登记、模型身份别名、库主题预设、主代理与子代理提示注入（public/meta 与可配置的 meta/SUBAGENTS.md）、内置工具检索披露（tool_search 等，会话内冻结目录），以及独立的「Meta-tools 配置」设置栏。"
+    "description": "面向模型的元层库（.dsh）集成插件：任务路由与冷启动清单、每步推理摘要与注入、项目任务类型登记、模型身份别名、库主题预设、主代理与子代理提示注入（public/meta 与可配置的 meta/SUBAGENTS.md）、内置工具检索披露（tool_search 等，会话内冻结目录），以及独立的「Meta-tools 配置」设置栏。"
   }
 }

@@ -9,15 +9,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMetaRouteTool } from "../lib/route.js";
 import { BOOTSTRAP_SECTION, SUBAGENT_SECTION, installBootstrap, loadMetaBootstrap, loadSubagentPrompt } from "../lib/bootstrap.js";
-import { createMetaSignTool } from "../lib/sign.js";
+import { installReasoningSummary, routeEnabled } from "../lib/reasoning.js";
 import { createMetaTaskTypeTool } from "../lib/tasktype.js";
 import { createMetaAliasTool } from "../lib/alias.js";
 import { modelMapProjection } from "../lib/model-map.js";
 import {
-    appendRevlog, composeTaskTypes, configTaskTypes, confine, modelLibraryPath, rememberWorkspace,
+    composeTaskTypes, configTaskTypes, confine, metaSettingsState, modelLibraryPath, rememberWorkspace,
     normalizeAliases, normalizeConfig, readProjectConfig, readTaskTypeRegistry,
     registerTaskType, removeTaskType, resolveModelIdentity, safeName, setPresetTheme,
-    setThemes, sha256, systemDirOf, themeState, themeStateSync,
+    setThemes, systemDirOf, themeState, themeStateSync,
 } from "../lib/library.js";
 
 // 隔离持久化：settings.js 在模块顶层读 DSH_HOME，必须在任何动态 import("../lib/index.js") 之前设好，
@@ -39,15 +39,15 @@ const exec = { agent: { session: { id: "s1" } } };
 const tmp = await mkdtemp(join(tmpdir(), "dsh-meta-tools-"));
 const workspace = join(tmp, "ws");
 await mkdir(join(workspace, ".dsh", "public"), { recursive: true });
-const cfg = normalizeConfig({ root: workspace, presets: [{ theme: "t", taskTypes: ["业务", "插件"] }] });
+const cfg = normalizeConfig({ root: workspace, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
 
 await check("normalizeConfig defaults (v3)", () => {
     const c = normalizeConfig(undefined);
     assert.equal(c.scaffold, "fill");
-    assert.equal(c.revlogEntries, 8);
+    assert.equal(c.reasoningStrip, true);
+    assert.equal(c.reasoningKeepChars, 0);
     assert.equal(c.routeMaxFiles, 40);
-    // legacy key accepted one version
-    assert.equal(normalizeConfig({ revlogMaxLines: 20 }).revlogEntries, 20);
+    // the route list stays the Owner-typed string; routeEnabled parses it
 });
 
 await check("safeName / systemDirOf", () => {
@@ -102,31 +102,31 @@ await check("modelLibraryPath: alias identity selects the target library dir", (
 });
 
 await check("normalizeConfig theme presets", () => {
-    const themed = normalizeConfig({ themes: { sample: { taskTypes: ["评审", "架构"] } }, presetTheme: "sample" });
-    assert.deepEqual(configTaskTypes(themed).slice().sort(), ["评审", "架构"].sort());
+    const themed = normalizeConfig({ themes: { sample: { taskTypes: ["评审", "architecture"] } }, presetTheme: "sample" });
+    assert.deepEqual(configTaskTypes(themed).slice().sort(), ["评审", "architecture"].sort());
     let live = "sample";
-    const cellCfg = normalizeConfig({ themes: { sample: { taskTypes: ["评审", "架构"] } }, presetTheme: { get: () => live } });
-    assert.deepEqual(configTaskTypes(cellCfg).slice().sort(), ["评审", "架构"].sort());
-    live = "";
-    assert.deepEqual(configTaskTypes(cellCfg), []);
-    const unknownTheme = normalizeConfig({ themes: { sample: { taskTypes: ["评审"] } }, presetTheme: "nope", presets: [{ theme: "t", taskTypes: ["业务"] }] });
-    assert.deepEqual(configTaskTypes(unknownTheme), ["业务"]);
+    const cellCfg = normalizeConfig({ themes: { sample: { taskTypes: ["评审", "architecture"] } }, presetTheme: { get: () => live } });
+    assert.deepEqual(configTaskTypes(cellCfg).slice().sort(), ["评审", "architecture"].sort());
+    live = "nope";
+    assert.deepEqual(configTaskTypes(cellCfg), [], "live cell pointing at an unknown theme falls back to the static presets");
+    const unknownTheme = normalizeConfig({ themes: { sample: { taskTypes: ["评审"] } }, presetTheme: "nope", presets: [{ theme: "t", taskTypes: ["business"] }] });
+    assert.deepEqual(configTaskTypes(unknownTheme), ["business"]);
 });
 
 await check("confine rejects outside and .tmp; accepts .dsh-prefixed shape", async () => {
     assert.equal((await confine(cfg, "../escape.md")).ok, false);
     assert.equal((await confine(cfg, ".tmp/x.md")).code, "PROTECTED");
     assert.equal((await confine(cfg, "meta/a.md")).ok, true);
-    assert.equal((await confine(cfg, ".dsh/meta/a.md")).ok, true); // meta_sign accepts this shape
+    assert.equal((await confine(cfg, ".dsh/meta/a.md")).ok, true);
 });
 
 await check("tasktype registry: register/remove/tombstone-beats-theme, folders untouched", async () => {
     // compose = (theme ∪ public scan ∪ active) − removed
     let types = await composeTaskTypes(cfg);
-    assert.deepEqual([...types].sort(), ["业务", "插件"]);
+    assert.deepEqual([...types].sort(), ["business", "plugin"]);
     await registerTaskType(cfg, "评审");
     types = await composeTaskTypes(cfg);
-    assert.deepEqual([...types].sort(), ["业务", "插件", "评审"]);
+    assert.deepEqual([...types].sort(), ["business", "plugin", "评审"]);
     // tombstone beats theme AND public adoption
     await mkdir(join(workspace, ".dsh", "public", "协作"), { recursive: true });
     await registerTaskType(cfg, "协作");
@@ -144,7 +144,17 @@ await check("tasktype registry: register/remove/tombstone-beats-theme, folders u
     await removeTaskType(cfg, "协作");
     assert.equal((await readTaskTypeRegistry(cfg)).removed.filter((t) => t === "协作").length, 1);
 });
-
+await check("public/ folders never become task types (Owner 2026-11-20)", async () => {
+    await mkdir(join(workspace, ".dsh", "public", "着色器"), { recursive: true });
+    await writeFile(join(workspace, ".dsh", "public", "着色器", "S001-paper.md"), "# paper\n", "utf8");
+    await mkdir(join(workspace, ".dsh", "public", "评审2"), { recursive: true });
+    await writeFile(join(workspace, ".dsh", "public", "评审2", "细则.md"), "# legacy\n", "utf8");
+    const types = await composeTaskTypes(cfg);
+    assert.ok(!types.includes("着色器"), "knowledge folder must not route");
+    assert.ok(!types.includes("评审2"), "a legacy 细则.md no longer registers a type");
+    await registerTaskType(cfg, "评审2");
+    assert.ok((await composeTaskTypes(cfg)).includes("评审2"), "the registry is the only source");
+});
 await check("meta_tasktype tool: list/register/remove", async () => {
     const tool = createMetaTaskTypeTool(ctx, cfg);
     const l1 = await tool.execute({}, exec);
@@ -160,75 +170,31 @@ await check("meta_tasktype tool: list/register/remove", async () => {
     assert.equal(bad.code, "USAGE");
 });
 
-await check("meta_sign: NOT_FOUND / non-md / revlog-protected / OUTSIDE_LIB", async () => {
-    const tool = createMetaSignTool(ctx, cfg);
-    const nf = await tool.execute({ path: ".dsh/public/业务/missing.md", revisionBasis: "b" }, exec);
-    assert.equal(nf.code, "NOT_FOUND");
-    const nm = await tool.execute({ path: ".dsh/public/业务/x.txt", revisionBasis: "b" }, exec);
-    assert.equal(nm.code, "USAGE");
-    const pr = await tool.execute({ path: ".dsh/public/业务/a.md.revlog.md", revisionBasis: "b" }, exec);
-    assert.equal(pr.code, "PROTECTED");
-    const out = await tool.execute({ path: "C:/outside/foo.md", revisionBasis: "b" }, exec);
-    assert.equal(out.code, "OUTSIDE_LIB");
-    const noBasis = await tool.execute({ path: ".dsh/public/业务/a.md" }, exec);
-    assert.equal(noBasis.code, "USAGE");
-    const noModel = { sessionProjections: { stateOf: () => ({ model: null }) } };
-    const mu = await createMetaSignTool(noModel, cfg).execute({ path: ".dsh/public/业务/a.md", revisionBasis: "b" }, exec);
-    assert.equal(mu.code, "MODEL_UNKNOWN");
-});
-
-await check("meta_sign: appends sha/model/basis line, cap 8 from project config", async () => {
-    const target = join(workspace, ".dsh", "public", "业务", "a.md");
-    await mkdir(join(workspace, ".dsh", "public", "业务"), { recursive: true });
-    await writeFile(target, "l1\nl2\n", "utf8");
-    const tool = createMetaSignTool(ctx, cfg);
-    const s1 = await tool.execute({ path: ".dsh/public/业务/a.md", revisionBasis: "首版" }, exec);
-    assert.equal(s1.code, "OK");
-    assert.equal(s1.unchanged, false);
-    // re-sign without change -> unchanged warning, still OK
-    const s2 = await tool.execute({ path: ".dsh/public/业务/a.md", revisionBasis: "复核" }, exec);
-    assert.equal(s2.code, "OK");
-    assert.equal(s2.unchanged, true);
-    // edit then sign -> unchanged false again
-    await writeFile(target, "l1\nl2\nl3\n", "utf8");
-    const s3 = await tool.execute({ path: "public/业务/a.md", revisionBasis: "补行", note: "+l3" }, exec);
-    assert.equal(s3.code, "OK");
-    assert.equal(s3.unchanged, false);
-    const rev = await readFile(`${target}.revlog.md`, "utf8");
-    assert.ok(rev.includes("glm-5.3-flash"));
-    assert.ok(rev.includes("首版"));
-    assert.ok(rev.includes(`sha=${sha256("l1\nl2\nl3\n").slice(0, 8)}`));
-    assert.ok(rev.includes("+l3"));
-    // project config cap: set revlogEntries=3, sign 5x, expect 3 entries
-    await mkdir(join(workspace, ".dsh", "meta"), { recursive: true });
-    await writeFile(join(workspace, ".dsh", "meta", "config.json"), JSON.stringify({ version: 1, revlogEntries: 3 }), "utf8");
-    const pc = await readProjectConfig(cfg, { revlogEntries: 8 });
-    assert.equal(pc.revlogEntries, 3);
-    for (let i = 0; i < 5; i++) {
-        await appendRevlog(target, `entry ${i}`, pc.revlogEntries);
-    }
-    const rev2 = await readFile(`${target}.revlog.md`, "utf8");
-    const entries = rev2.split(/\r?\n/).filter((l) => l.startsWith("- "));
-    assert.equal(entries.length, 3);
-    assert.ok(rev2.includes("entry 4"));
-    assert.ok(!rev2.includes("entry 1\n"));
-});
-
 await check("readProjectConfig: missing/invalid falls back with warning, never throws", async () => {
-    const fallback = await readProjectConfig(normalizeConfig({ root: join(tmp, "nope") }), { revlogEntries: 8 });
-    assert.equal(fallback.revlogEntries, 8);
+    const fallback = await readProjectConfig(normalizeConfig({ root: join(tmp, "nope") }));
     assert.ok(typeof fallback.configWarning === "string");
     await writeFile(join(workspace, ".dsh", "meta", "config.json"), "not json", "utf8");
-    const bad = await readProjectConfig(cfg, { revlogEntries: 8 });
-    assert.equal(bad.revlogEntries, 8);
+    const bad = await readProjectConfig(cfg);
     assert.ok(bad.configWarning);
-    await writeFile(join(workspace, ".dsh", "meta", "config.json"), JSON.stringify({ version: 1, revlogEntries: 500 }), "utf8");
-    const clamp = await readProjectConfig(cfg, { revlogEntries: 8 });
-    assert.equal(clamp.revlogEntries, 8); // 500 out of 1..200 -> fallback
-    await writeFile(join(workspace, ".dsh", "meta", "config.json"), JSON.stringify({ version: 1, revlogEntries: 12 }), "utf8");
-    assert.equal((await readProjectConfig(cfg, { revlogEntries: 8 })).revlogEntries, 12);
+    await writeFile(join(workspace, ".dsh", "meta", "config.json"), JSON.stringify({ version: 1 }), "utf8");
 });
 
+await check("taskTypeAliases: 业务 routes to business, and the canonical name is what comes back", async () => {
+    const metaDir = join(workspace, ".dsh", "meta");
+    await mkdir(metaDir, { recursive: true });
+    await writeFile(join(metaDir, "config.json"), JSON.stringify({ version: 1, taskTypeAliases: { "业务": "business" } }), "utf8");
+    const tool = createMetaRouteTool({ sessionProjections: ctx.sessionProjections, get: () => undefined }, cfg);
+    const routed = await tool.execute({ taskType: "业务" }, exec);
+    assert.equal(routed.code, "OK");
+    assert.equal(routed.taskType, "business", "the alias resolves to the folder name");
+    assert.equal(routed.requested, "业务", "the alias the caller used is reported back");
+    const inv = await tool.execute({}, exec);
+    assert.deepEqual(inv.taskTypeAliases, { "业务": "business" }, "the inventory carries the alias table");
+    const bad = await tool.execute({ taskType: "不存在的类型" }, exec);
+    assert.equal(bad.code, "USAGE");
+    assert.deepEqual(bad.taskTypeAliases, { "业务": "business" }, "a rejected type still reports the aliases");
+    await writeFile(join(metaDir, "config.json"), JSON.stringify({ version: 1 }), "utf8");
+});
 await check("meta_route inventory provisions with session root (no registry.json, no constants)", async () => {
     const routeCtx = { sessionProjections: ctx.sessionProjections, get: () => undefined };
     const tool = createMetaRouteTool(routeCtx, cfg);
@@ -236,7 +202,12 @@ await check("meta_route inventory provisions with session root (no registry.json
     assert.equal(inv.code, "OK");
     assert.equal(inv.model, "glm-5.3-flash");
     assert.equal(inv.modelDir, ".dsh/glm/glm-5.3-flash");
-    assert.ok(inv.taskTypes.includes("业务"));
+    assert.ok(inv.taskTypes.includes("business"));
+    assert.ok(Array.isArray(inv.skills) && inv.skills.length === inv.taskTypes.length, "skills[] covers every routable type");
+    for (const s of inv.skills) {
+        assert.ok(s.skill.startsWith(".dsh/skills/") && s.skill.endsWith("/SKILL.md"), "skill path shape");
+        assert.equal(typeof s.found, "boolean", "found flag is boolean");
+    }
     assert.ok(!inv.taskTypes.includes("协作")); // tombstoned in the earlier test
     assert.equal(inv.knowledgeBase, ".dsh/public");
     assert.equal(inv.setup, undefined);
@@ -271,10 +242,11 @@ await check("meta_route inventory with no task types returns setup steps", async
 await check("meta_route routing returns PATHS ONLY, .dsh-prefixed, no bodies", async () => {
     await mkdir(join(workspace, ".dsh", "public", "meta"), { recursive: true });
     await writeFile(join(workspace, ".dsh", "public", "meta", "META策略.md"), "# META 策略\nkeywords: x\n正文", "utf8");
-    await writeFile(join(workspace, ".dsh", "public", "业务", "细则.md"), "# 细则\n正文", "utf8");
-    await writeFile(join(workspace, ".dsh", "public", "业务", "0001-paper.md"), "# 0001 论文\nkeywords: x\n正文", "utf8");
+    await mkdir(join(workspace, ".dsh", "public", "business"), { recursive: true });
+    await writeFile(join(workspace, ".dsh", "public", "business", "J007-paper.md"), "# J007 论文\nkeywords: x\n正文", "utf8");
+    // public/<t>/ is search-only; the type manual is a skill (Owner 2026-11-20)
     const tool = createMetaRouteTool(ctx.sessionProjections && { sessionProjections: ctx.sessionProjections, get: () => undefined }, cfg);
-    const route = await tool.execute({ taskType: "业务" }, exec);
+    const route = await tool.execute({ taskType: "business" }, exec);
     assert.equal(route.code, "OK");
     assert.ok(Array.isArray(route.mustRead) && route.mustRead.length > 0);
     for (const m of route.mustRead) {
@@ -283,9 +255,8 @@ await check("meta_route routing returns PATHS ONLY, .dsh-prefixed, no bodies", a
         assert.equal(m.body, undefined, "v3 must not inline bodies");
         assert.ok(Number.isInteger(m.lines));
     }
-    assert.ok(route.mustRead.some((m) => m.path.endsWith("public/业务/细则.md")));
     assert.ok(route.mustRead.some((m) => m.path.endsWith("public/meta/META策略.md")));
-    assert.ok(!route.mustRead.some((m) => m.path.endsWith("0001-paper.md")), "knowledge papers must not be preloaded");
+    assert.ok(!route.mustRead.some((m) => m.path.includes("public/business/")), "public/<t>/ is never routed: kb owns papers, the manual is a skill");
     assert.equal(route.knowledgeBase, ".dsh/public");
     // unknown + tombstoned type
     const unknown = await tool.execute({ taskType: "协作" }, exec);
@@ -310,7 +281,7 @@ await check("projection folds request/context", () => {
 await check("theme state / set (volatile cell)", async () => {
     const { createVolatile } = await import("@deepseek-ai/cosmokit");
     const cell = createVolatile("sample");
-    const themesCell = createVolatile({ sample: { taskTypes: ["评审"] }, Other: { taskTypes: ["杂务"] } });
+    const themesCell = createVolatile({ sample: { taskTypes: ["评审"] }, Other: { taskTypes: ["chore"] } });
     const tcfg = normalizeConfig({ themes: themesCell, presetTheme: cell, root: workspace });
     const s1 = await themeState(tcfg);
     assert.equal(s1.presetTheme, "sample");
@@ -323,11 +294,6 @@ await check("theme state / set (volatile cell)", async () => {
     await assert.rejects(setThemes(normalizeConfig({ root: workspace }), {}), /not volatile/);
 });
 
-await check("sha256 stable", () => {
-    assert.equal(sha256("abc"), sha256("abc"));
-    assert.notEqual(sha256("abc"), sha256("abd"));
-});
-
 await check("junction-escaped target rejected (existing file)", async () => {
     const { symlinkSync, rmdirSync } = await import("node:fs");
     const outDir = join(tmp, "outside");
@@ -338,37 +304,21 @@ await check("junction-escaped target rejected (existing file)", async () => {
     try {
         // existing target -> realpath resolves the junction -> OUTSIDE_LIB
         assert.equal((await confine(cfg, "public/escape/secret.md")).ok, false);
-        // nonexistent target under the junction: confine is lexical-ok, but meta_sign
-        // cannot write files, so it stops at NOT_FOUND — no escape path exists.
-        const tool = createMetaSignTool(ctx, cfg);
-        const r = await tool.execute({ path: ".dsh/public/escape/ghost.md", revisionBasis: "b" }, exec);
-        assert.equal(r.code, "NOT_FOUND");
+        // a nonexistent target under the junction stays lexical-ok (no realpath yet)
+        assert.equal((await confine(cfg, "public/escape/ghost.md")).ok, true);
     } finally {
         rmdirSync(link);
     }
 });
 
-await check("readProjectConfig exposes modelAliases independent of revlogEntries validity", async () => {
-    await mkdir(join(workspace, ".dsh", "meta"), { recursive: true });
-    await writeFile(
-        join(workspace, ".dsh", "meta", "config.json"),
-        JSON.stringify({ version: 1, revlogEntries: 500, modelAliases: { "raw-model": "canon-model" } }),
-        "utf8",
-    );
-    const pc = await readProjectConfig(cfg, { revlogEntries: 8 });
-    assert.equal(pc.revlogEntries, 8); // bad cap -> fallback + warning
-    assert.ok(typeof pc.configWarning === "string");
-    assert.deepEqual(pc.modelAliases, { "raw-model": "canon-model" }); // aliases survive
-});
-
 await check("meta_route: alias routes to the TARGET library, model stays factual", async () => {
     // Canon library owns a must-read that the raw model must receive.
-    const canonType = join(workspace, ".dsh", "deepseek", "deepseek-flash", "业务");
+    const canonType = join(workspace, ".dsh", "deepseek", "deepseek-flash", "business");
     await mkdir(canonType, { recursive: true });
     await writeFile(join(canonType, "flash-calibration.md"), "# flash 校准\n正文", "utf8");
     await writeFile(
         join(workspace, ".dsh", "meta", "config.json"),
-        JSON.stringify({ version: 1, revlogEntries: 8, modelAliases: { "deepseek-reasoner": "deepseek-flash" } }),
+        JSON.stringify({ version: 1, modelAliases: { "deepseek-reasoner": "deepseek-flash" } }),
         "utf8",
     );
     const aliasedCtx = { sessionProjections: { stateOf: () => ({ model: "deepseek-reasoner" }) }, get: () => undefined };
@@ -387,9 +337,9 @@ await check("meta_route: alias routes to the TARGET library, model stays factual
     const forkExists = await readFile(reasonerDir, "utf8").then(() => true).catch(() => false);
     assert.equal(forkExists, false, "alias must not fork a new library dir");
 
-    const route = await tool.execute({ taskType: "业务" }, exec);
+    const route = await tool.execute({ taskType: "business" }, exec);
     assert.equal(route.code, "OK");
-    assert.ok(route.mustRead.some((m) => m.path.endsWith("deepseek/deepseek-flash/业务/flash-calibration.md")));
+    assert.ok(route.mustRead.some((m) => m.path.endsWith("deepseek/deepseek-flash/business/flash-calibration.md")));
     assert.ok(!route.mustRead.some((m) => m.path.includes("deepseek-reasoner")), "no raw-model paths");
 
     // Rendered text must disclose the alias (identity is visible, not silent).
@@ -416,14 +366,14 @@ await check("meta_route: alias routes to the TARGET library, model stays factual
     assert.equal(loop.aliasOf, undefined);
     assert.ok(typeof loop.aliasWarning === "string");
     // restore a clean config for later tests
-    await writeFile(join(workspace, ".dsh", "meta", "config.json"), JSON.stringify({ version: 1, revlogEntries: 8 }), "utf8");
+    await writeFile(join(workspace, ".dsh", "meta", "config.json"), JSON.stringify({ version: 1 }), "utf8");
 });
 
 
 await check("meta_alias: set/list/remove preserves other keys, allows cross-family, rejects cycle", async () => {
     const configFile = join(workspace, ".dsh", "meta", "config.json");
     await mkdir(join(workspace, ".dsh", "meta"), { recursive: true });
-    await writeFile(configFile, JSON.stringify({ version: 1, revlogEntries: 8 }), "utf8");
+    await writeFile(configFile, JSON.stringify({ version: 1 }), "utf8");
     const tool = createMetaAliasTool(ctx, cfg);
 
     let r = await tool.execute({ action: "set", from: "deepseek-reasoner", to: "deepseek-flash" }, exec);
@@ -435,7 +385,7 @@ await check("meta_alias: set/list/remove preserves other keys, allows cross-fami
     assert.ok(typeof r.warning === "string", "cross-family is allowed but warned");
 
     const onDisk = JSON.parse(await readFile(configFile, "utf8"));
-    assert.equal(onDisk.revlogEntries, 8, "unrelated keys survive");
+    assert.equal(onDisk.version, 1, "unrelated keys survive");
     assert.deepEqual(onDisk.modelAliases, { "deepseek-reasoner": "deepseek-flash", "glm-4.6v": "deepseek-flash" });
 
     const list = await tool.execute({ action: "list" }, exec);
@@ -450,159 +400,15 @@ await check("meta_alias: set/list/remove preserves other keys, allows cross-fami
     assert.equal(r.code, "OK");
     assert.equal(r.modelAliases["glm-4.6v"], undefined);
 
-    await writeFile(configFile, JSON.stringify({ version: 1, revlogEntries: 8 }), "utf8");
-});
-
-// ---- v4 (Owner 2026-10-29): independent Meta-tools settings column + sign switch ----
-import { metaSettingsState, setSignEnabled } from "../lib/library.js";
-import { SIGN_DISABLED_TEXT } from "../lib/sign.js";
-
-await check("sign switch: defaults on, project file boolean wins, junk falls back", async () => {
-    assert.equal(normalizeConfig(undefined).signEnabled, true);
-    assert.equal(normalizeConfig({ signEnabled: false }).signEnabled, false);
-    const configFile = join(workspace, ".dsh", "meta", "config.json");
-    await mkdir(join(workspace, ".dsh", "meta"), { recursive: true });
-    await writeFile(configFile, JSON.stringify({ version: 1, revlogEntries: 8 }), "utf8");
-    assert.equal((await readProjectConfig(cfg, { signEnabled: true })).signEnabled, true, "absent -> fallback");
-    await writeFile(configFile, JSON.stringify({ version: 1, signEnabled: false }), "utf8");
-    assert.equal((await readProjectConfig(cfg, { signEnabled: true })).signEnabled, false, "project file wins over patch default");
-    await writeFile(configFile, JSON.stringify({ version: 1, signEnabled: "no" }), "utf8");
-    assert.equal((await readProjectConfig(cfg, { signEnabled: true })).signEnabled, true, "non-boolean ignored");
-});
-
-await check("meta_sign while OFF: SIGN_DISABLED answer, skip-in-body wording, no revlog write", async () => {
-    const configFile = join(workspace, ".dsh", "meta", "config.json");
-    const target = join(workspace, ".dsh", "public", "业务", "off.md");
-    await mkdir(join(workspace, ".dsh", "public", "业务"), { recursive: true });
-    await writeFile(target, "body\n", "utf8");
-    await writeFile(configFile, JSON.stringify({ version: 1, signEnabled: false }), "utf8");
-    const tool = createMetaSignTool(ctx, cfg);
-    const r = await tool.execute({ path: ".dsh/public/业务/off.md", revisionBasis: "b" }, exec);
-    assert.equal(r.code, "SIGN_DISABLED");
-    const text = tool.output.render({}, r)[0].text;
-    assert.ok(text.includes("signing is disabled for this project"), text);
-    assert.ok(text.includes("Do not sign"), text);
-    assert.ok(/reply body/i.test(text), "must forbid mentioning it in the reply body");
-    assert.ok(!text.includes("meta_sign SIGN_DISABLED"), "a bare code is not a usable reminder");
-    let wrote = true;
-    try { await readFile(`${target}.revlog.md`, "utf8"); } catch { wrote = false; }
-    assert.equal(wrote, false, "disabled signing must not touch the revlog");
-    // Disabled wins over bad arguments: still the switch answer, not USAGE.
-    assert.equal((await tool.execute({}, exec)).code, "SIGN_DISABLED");
-    // Back ON: the same tool signs again (never unregistered, only gated).
-    await writeFile(configFile, JSON.stringify({ version: 1, revlogEntries: 8, signEnabled: true }), "utf8");
-    const ok = await tool.execute({ path: ".dsh/public/业务/off.md", revisionBasis: "恢复" }, exec);
-    assert.equal(ok.code, "OK");
-    assert.ok(SIGN_DISABLED_TEXT.includes("disabled"));
-});
-
-await check("setSignEnabled: read-modify-write keeps revlogEntries/modelAliases, refuses without .dsh", async () => {
-    const configFile = join(workspace, ".dsh", "meta", "config.json");
-    await writeFile(configFile, JSON.stringify({ version: 1, revlogEntries: 12, modelAliases: { a: "b" } }), "utf8");
-    const after = await setSignEnabled(cfg, false);
-    assert.equal(after.signEnabled, false);
-    const onDisk = JSON.parse(await readFile(configFile, "utf8"));
-    assert.equal(onDisk.signEnabled, false);
-    assert.equal(onDisk.revlogEntries, 12, "unrelated key survives");
-    assert.deepEqual(onDisk.modelAliases, { a: "b" });
-    await assert.rejects(setSignEnabled(normalizeConfig({ root: join(tmp, "bare-ws") }), false), /no .dsh library/);
-    // never creates .dsh just to store a setting (would cancel theme auto-apply)
-    const bare = normalizeConfig({ root: join(tmp, "bare-ws") });
-    assert.equal((await readProjectConfig(bare, { signEnabled: true })).signEnabled, true);
-});
-
-await check("metaSettingsState feeds the settings column (sign + themes + storage)", async () => {
-    const { createVolatile } = await import("@deepseek-ai/cosmokit");
-    const tcfg = normalizeConfig({
-        root: workspace,
-        themes: createVolatile({ T1: { taskTypes: ["评审"] } }),
-        presetTheme: createVolatile("T1"),
-    });
-    const state = await metaSettingsState(tcfg);
-    assert.equal(state.presetTheme, "T1");
-    assert.deepEqual(Object.keys(state.themes), ["T1"]);
-    assert.equal(state.signEnabled, false, "project file value");
-    assert.equal(state.storage, ".dsh/meta/config.json");
-    assert.equal(state.hasDsh, true);
-    await setSignEnabled(cfg, true);
-    assert.equal((await metaSettingsState(tcfg)).signEnabled, true);
-});
-
-await check("settings HTTP route: GET state, POST signEnabled persists + answers live state", async () => {
-    const { apply } = await import("../lib/index.js");
-    const registered = { routes: [], tools: [] };
-    const fakeCtx = {
-        effect: (fn) => fn(),
-        on: () => () => {},
-        logger: { warn: () => {} },
-        sessionProjections: { register: () => {} },
-        systemPrompt: { section: () => () => {} },
-        tools: {
-            register: (t) => { registered.tools.push(t.name); return () => {}; },
-            get: () => undefined,
-            schemas: () => [],
-            execute: async () => ({}),
-        },
-        webServer: {
-            register: (route) => {
-                registered.routes.push(route);
-                return () => {};
-            },
-        },
-    };
-    apply(fakeCtx, { root: workspace });
-    // 锚定：settings.js 头注释的契约（一个 JSON 文件 + 一个 HTTP 端点，保存后覆盖活配置）
-    // 与 SETTINGS_FIELDS 的边界；端点条数与顺序是实现形状，新增 knobs 端点不算需求变化。
-    const settingsRoute = registered.routes.find((r) => r.path === "/api/meta-tools/config");
-    assert.ok(settingsRoute, "settings endpoint /api/meta-tools/config registered");
-
-    const res = () => {
-        const r = { status: 0, headers: {}, body: "" };
-        r.writeHead = (status, headers) => { r.status = status; Object.assign(r.headers, headers); };
-        r.end = (body) => { r.body = body; };
-        return r;
-    };
-    const getReq = { method: "GET", headers: {} };
-    const g = res();
-    await settingsRoute.handler(getReq, g);
-    assert.equal(g.status, 200);
-    const state = JSON.parse(g.body);
-    assert.ok(Object.prototype.hasOwnProperty.call(state, "signEnabled"));
-    assert.equal(state.storage, ".dsh/meta/config.json");
-
-    const body = Buffer.from(JSON.stringify({ signEnabled: false }), "utf8");
-    const postReq = {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        async *[Symbol.asyncIterator]() { yield body; },
-    };
-    const p = res();
-    await settingsRoute.handler(postReq, p);
-    assert.equal(p.status, 200);
-    const posted = JSON.parse(p.body);
-    assert.equal(posted.signEnabled, false);
-    assert.equal(posted.error, undefined);
-    const onDisk = JSON.parse(await readFile(join(workspace, ".dsh", "meta", "config.json"), "utf8"));
-    assert.equal(onDisk.signEnabled, false);
-    // bad boolean -> 400 from setSignEnabled, not a silent toggle
-    const badReq = {
-        method: "POST",
-        headers: {},
-        async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ signEnabled: "maybe" }), "utf8"); },
-    };
-    const b = res();
-    await settingsRoute.handler(badReq, b);
-    assert.equal(b.status, 400);
-    // restore
-    await writeFile(join(workspace, ".dsh", "meta", "config.json"), JSON.stringify({ version: 1, revlogEntries: 8 }), "utf8");
+    await writeFile(configFile, JSON.stringify({ version: 1 }), "utf8");
 });
 
 await check("v3.1: inventory carries every type's path plan (paths only)", async () => {
     await mkdir(join(workspace, ".dsh", "public", "meta"), { recursive: true });
     await writeFile(join(workspace, ".dsh", "public", "meta", "META策略.md"), "# META\n正文", "utf8");
-    await mkdir(join(workspace, ".dsh", "public", "业务"), { recursive: true });
-    await writeFile(join(workspace, ".dsh", "public", "业务", "细则.md"), "# 细则\n正文", "utf8");
-    await writeFile(join(workspace, ".dsh", "public", "业务", "0001-paper.md"), "# 0001\n正文", "utf8");
+    await mkdir(join(workspace, ".dsh", "public", "business"), { recursive: true });
+    await writeFile(join(workspace, ".dsh", "public", "business", "细则.md"), "# 细则\n正文", "utf8");
+    await writeFile(join(workspace, ".dsh", "public", "business", "J007-paper.md"), "# 0001\n正文", "utf8");
     const planCtx = { sessionProjections: ctx.sessionProjections, get: () => undefined };
     const tool = createMetaRouteTool(planCtx, cfg);
     const inv = await tool.execute({}, exec);
@@ -611,21 +417,21 @@ await check("v3.1: inventory carries every type's path plan (paths only)", async
     // must NOT list them again (double payment).
     assert.equal(inv.plan.bootstrapInjected, true);
     assert.ok(!inv.plan.shared.some((p) => p.endsWith("public/meta/META策略.md")), "injected files are not re-listed");
-    const noInject = normalizeConfig({ root: workspace, bootstrap: false, presets: [{ theme: "t", taskTypes: ["业务", "插件"] }] });
+    const noInject = normalizeConfig({ root: workspace, bootstrap: false, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
     const plain = await createMetaRouteTool(planCtx, noInject).execute({}, exec);
     assert.equal(plain.plan.bootstrapInjected, false);
     assert.ok(plain.plan.shared.some((p) => p.endsWith("public/meta/META策略.md")), "without bootstrap the plan carries public/meta");
-    assert.ok(inv.plan.perType["业务"].some((p) => p.endsWith("public/业务/细则.md")), "per-type part carries the type 细则");
-    assert.ok(!inv.plan.perType["业务"].some((p) => p.endsWith("0001-paper.md")), "knowledge papers stay search-only");
+    assert.ok((inv.plan.perType["business"] ?? []).every((p) => !p.includes("/public/")), "per-type part never lists public/ — the manual is a skill");
+    assert.ok(!inv.plan.perType["business"].some((p) => p.endsWith("0001-paper.md")), "knowledge papers stay search-only");
     const all = [...inv.plan.shared, ...Object.values(inv.plan.perType).flat()];
     for (const p of all) {
         assert.ok(p.startsWith(".dsh/"), `plan path must be .dsh-prefixed, got ${p}`);
         assert.ok(!p.includes("\n"));
     }
     const rendered = tool.output.render({}, inv)[0].text;
-    assert.ok(rendered.includes("shared:") && rendered.includes("业务:"), "render must surface the plan");
+    assert.ok(rendered.includes("shared:") && rendered.includes("business:"), "render must surface the plan");
     // kill switch: inventoryPlan false keeps the old two-call flow
-    const offCfg = normalizeConfig({ root: workspace, inventoryPlan: false, presets: [{ theme: "t", taskTypes: ["业务", "插件"] }] });
+    const offCfg = normalizeConfig({ root: workspace, inventoryPlan: false, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
     const off = await createMetaRouteTool(planCtx, offCfg).execute({}, exec);
     assert.equal(off.plan, undefined, "inventoryPlan:false must not carry the plan");
     assert.ok(String(off.nextHint).includes("taskType"), "old nextHint survives");
@@ -636,7 +442,7 @@ await check("v3.2: loadMetaBootstrap injects bodies, skips revlogs and papers", 
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "META策略.md"), "# META\n正文A", "utf8");
     await writeFile(join(dir, "META策略.md.revlog.md"), "# 修订日志\n- x", "utf8");
-    await writeFile(join(dir, "0001-paper.md"), "# 论文\n正文B", "utf8");
+    await writeFile(join(dir, "J007-paper.md"), "# 论文\n正文B", "utf8");
     const loaded = loadMetaBootstrap(dir, 0);
     assert.ok(loaded.text.includes("正文A"), "body must be injected");
     assert.ok(!loaded.text.includes("修订日志"), "signing mirror must not be injected");
@@ -805,6 +611,119 @@ await check("v4: session-less settings scope to the last session workspace", asy
     await rm(join(dir, "config.json"), { force: true });
     await rm(join(dir, "SUBAGENTS.md"), { force: true });
 });
+
+
+// ---- v7 (Owner 2026-11-14): reasoningStrip only; the summary protocol is gone ----
+await check("reasoning strip: route gate", () => {
+    assert.equal(routeEnabled({}, "p", "m"), true);
+    assert.equal(routeEnabled({ reasoningStrip: false }, "p", "m"), false);
+});
+
+await check("reasoning summary: protocol prompt appended once, reasoning stripped", async () => {
+    const handlers = new Map();
+    class Svc {
+        streamWithRegistration(options) { return options; }
+        stream(options) { return this.streamWithRegistration(options); }
+    }
+    const service = new Svc();
+    const rctx = {
+        on: (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name); },
+        inject: (_names, cb) => { cb({ get: () => service, effect: (fn) => fn() }); },
+    };
+    const rcfg = normalizeConfig({ root: workspace });
+    const dispose = installReasoningSummary(rctx, rcfg);
+    const pre = handlers.get("agent/pre-step");
+    const injected = [];
+    const agent = { session: { id: "reason-s2" }, options: { provider: "p", model: "m" }, inject: (m) => injected.push(m) };
+    const signal = { aborted: false };
+    const step = (n) => pre({ agent, turn: 1, step: n, signal, messages: injected }, () => ({ kind: "enter" }));
+
+    await step(1);
+    const original = { role: "assistant", content: [{ type: "reasoning", text: "secret" }, { type: "tool-call", id: "c1", name: "x", arguments: "{}" }] };
+    const req = service.stream({
+        sessionId: "reason-s2", signal, provider: "p", model: "m",
+        messages: [
+            { role: "user", content: [{ type: "text", text: "hi" }] },
+            original,
+            { role: "tool", toolCallId: "c1", content: [{ type: "text", text: "ok" }] },
+        ],
+    });
+    assert.equal(original.content.length, 2, "input message is not mutated");
+    assert.deepEqual(req.messages[1].content.map((b) => b.type), ["tool-call"], "reasoning block is gone");
+    assert.equal(JSON.stringify(req.messages).includes("secret"), false, "reasoning text never reaches the wire");
+    assert.equal(req.messages[1].source.replayState, undefined, "native replay envelope is dropped with its block");
+
+    // v7: the summary protocol is gone. Stripping stands alone: nothing is
+    // injected, and the request carries no hand-over text.
+    assert.equal(injected.length, 0, "no protocol injected");
+    assert.equal(req.messages.filter((m) => m.source?.kind === "reasoning-summary-protocol").length, 0, "not in the projection");
+    assert.equal(JSON.stringify(req.messages).includes("<summary>"), false, "no protocol text anywhere");
+
+    await step(2);
+    assert.equal(injected.length, 0, "still nothing on the next step");
+
+    // the host deep-freezes the request; the projection must not depend on mutation
+    const frozenOptions = Object.freeze({
+        sessionId: "reason-s2", signal, provider: "p", model: "m",
+        messages: Object.freeze([
+            Object.freeze({ role: "assistant", content: Object.freeze([{ type: "reasoning", text: "only" }]) }),
+            Object.freeze({ role: "user", content: Object.freeze([{ type: "text", text: "go on" }]) }),
+        ]),
+    });
+    const frozenResult = service.streamWithRegistration(frozenOptions, { prepared: true });
+    assert.notEqual(frozenResult, frozenOptions, "a NEW options object is returned for a frozen request");
+    assert.deepEqual(frozenResult.messages[0].content, [], "the turn is kept, only its reasoning block is gone");
+    dispose();
+});
+
+await check("reasoning summary: keep>0 truncates instead of dropping", async () => {
+    const handlers = new Map();
+    class Svc {
+        streamWithRegistration(options) { return options; }
+        stream(options) { return this.streamWithRegistration(options); }
+    }
+    const service = new Svc();
+    const rctx = {
+        on: (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name); },
+        inject: (_names, cb) => { cb({ get: () => service, effect: (fn) => fn() }); },
+    };
+    const cfgKeep = normalizeConfig({ root: workspace });
+    cfgKeep.reasoningKeepChars = 5;
+    const dispose = installReasoningSummary(rctx, cfgKeep);
+    const agent = { session: { id: "reason-s3" } };
+    const signal = { aborted: false };
+    await handlers.get("agent/pre-step")({ agent, turn: 1, step: 1, signal }, () => ({ kind: "enter" }));
+    const req = service.stream({
+        sessionId: "reason-s3", signal, provider: "p", model: "m",
+        messages: [{ role: "assistant", content: [{ type: "reasoning", text: "0123456789" }, { type: "tool-call", id: "c", name: "x", arguments: "{}" }] }],
+    });
+    const blocks = req.messages[0].content;
+    assert.deepEqual(blocks.map((b) => b.type), ["reasoning", "tool-call"]);
+    assert.equal(blocks[0].text, "01234", "truncated to the configured length");
+    dispose();
+});
+
+await check("reasoning summary: disabled passes the request through by identity", async () => {
+    const handlers = new Map();
+    class Svc {
+        streamWithRegistration(options) { return options; }
+        stream(options) { return this.streamWithRegistration(options); }
+    }
+    const service = new Svc();
+    const rctx = {
+        on: (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name); },
+        inject: (_names, cb) => { cb({ get: () => service, effect: (fn) => fn() }); },
+    };
+    const off = normalizeConfig({ root: workspace, reasoningSummary: false, reasoningStrip: false });
+    const dispose = installReasoningSummary(rctx, off);
+    const agent = { session: { id: "reason-s4" } };
+    const signal = { aborted: false };
+    await handlers.get("agent/pre-step")({ agent, turn: 1, step: 1, signal }, () => ({ kind: "enter" }));
+    const passthrough = { sessionId: "reason-s4", signal, provider: "p", model: "m", messages: [] };
+    assert.equal(service.streamWithRegistration(passthrough, { prepared: true }), passthrough);
+    dispose();
+});
+
 
 const summary = `RESULT run.mjs: pass=${pass} fail=${failCount}`;
 console.log(summary);

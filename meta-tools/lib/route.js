@@ -15,7 +15,7 @@
  * INCLUDING the `.dsh/` prefix, each with a line count, capped at routeMaxFiles.
  *
  * Must-read set (v2 contract): public/meta/* (strong-loaded) + model meta.md +
- * model meta/ + model <taskType>/ + public/<taskType>/细则.md.
+ * model meta/ + model <taskType>/. public/<taskType>/ is search-only knowledge.
  * Optional: remaining bodies in those dirs. Removed tombstones de-route a type.
  */
 import { existsSync } from "node:fs";
@@ -24,7 +24,7 @@ import { mkdir } from "node:fs/promises";
 import { relative } from "node:path";
 import {
     composeTaskTypes, libRoot, listBodies, modelLibraryPath, readFileText,
-    readProjectConfig, readTaskTypeRegistry, resolveModelIdentity, resolveRootCfg,
+    readProjectConfig, readTaskTypeRegistry, resolveModelIdentity, resolveRootCfg, resolveTaskTypeAlias,
 } from "./library.js";
 import { MESSAGES, render } from "./messages.js";
 import { modelOfSession } from "./model-map.js";
@@ -36,8 +36,7 @@ function agentSessionOf(exec) {
     return a;
 }
 
-/** Knowledge papers are NNNN-*.md; they are searched after routing, never preloaded. */
-const PAPER_RE = /^\d{4}-.+\.md$/;
+/** KB entry returned to the model as a search hint; the route never scans it — the KB owns papers. */
 const KNOWLEDGE_BASE = ".dsh/public";
 
 /** GUI rendering of a route result: content-parts array (harness calls .some on it). */
@@ -89,12 +88,11 @@ function relPath(base, abs) {
 
 /** The same directory scan the routing call uses, split into the SHARED part
  * (public/meta + the model's meta.md + meta/) and the per-task-type part
- * (<model>/<type> + public/<type>). Prompt bodies only — knowledge papers stay
- * search-only. */
+ * (<model>/<type>). Prompt bodies only; public/<type> is the KB and is never
+ * scanned here. */
 async function collectDir(dir, budget) {
     const out = [];
     for (const name of await listBodies(dir)) {
-        if (PAPER_RE.test(name)) continue;
         const abs = join(dir, name);
         if (!existsSync(abs)) continue;
         if (budget.left <= 0) { budget.omitted++; continue; }
@@ -110,31 +108,31 @@ async function collectDir(dir, budget) {
  * Bodies are still never inlined; line counts stay in the routing call.
  */
 export async function buildPlan(rcfg, base, modelRoot, types, skipPublicMeta = false) {
-    const budget = { left: rcfg.routeMaxFiles, omitted: 0 };
-    const shared = [];
+    const cap = rcfg.routeMaxFiles;
+    const sharedBudget = { left: cap, omitted: 0 }, shared = [];
     const sharedDirs = [join(base, "public", "meta"), modelRoot, join(modelRoot, "meta")];
     for (const dir of sharedDirs) {
-        // v3.2: with the bootstrap section on, public/meta bodies are already in
-        // the system prompt — listing them again would pay for them twice.
-        if (skipPublicMeta && dir === sharedDirs[0]) continue;
-        for (const abs of await collectDir(dir, budget)) shared.push(relPath(base, abs));
+        if (skipPublicMeta && dir === sharedDirs[0]) continue; // v3.2: already in the prompt
+        for (const abs of await collectDir(dir, sharedBudget)) shared.push(relPath(base, abs));
     }
     const perType = {};
+    let omitted = sharedBudget.omitted;
     for (const t of types) {
+        // Owner 2026-11-20: own budget per type; a big shared set cannot starve it.
+        const tb = { left: Math.max(1, Math.min(cap, 4)), omitted: 0 };
         const list = [];
-        for (const dir of [join(modelRoot, t), join(base, "public", t)]) {
-            for (const abs of await collectDir(dir, budget)) list.push(relPath(base, abs));
-        }
+        for (const abs of await collectDir(join(modelRoot, t), tb)) list.push(relPath(base, abs));
+        omitted += tb.omitted;
         perType[t] = list;
     }
-    return { shared, perType, omitted: budget.omitted };
+    return { shared, perType, omitted };
 }
 
 export function createMetaRouteTool(ctx, cfg) {
     return {
         name: "meta_route",
         description:
-            "Meta-layer routing for this workspace's prompt & knowledge library (.dsh). When the session model is aliased (meta_alias / .dsh/meta/config.json modelAliases) routing uses the IDENTITY library and the result reports model -> identity (alias). Call once with no arguments to list the routable task types, this model's library dir, and the knowledge-base entry (articles are NOT listed; search them after routing). If the project has no task types, the inventory returns setup steps for meta_tasktype. The inventory also returns the must-read path plan for every type: plan.shared plus plan.perType[yourType], workspace-relative, open them with your native read tool. Call again with taskType only when you need line counts or a re-checked route; knowledge papers are excluded and should be found with grep/project_files find.",
+            "Meta-layer routing for this workspace's prompt & knowledge library (.dsh). When the session model is aliased (meta_alias / .dsh/meta/config.json modelAliases) routing uses the IDENTITY library and the result reports model -> identity (alias). Call once with no arguments to list the routable task types, this model's library dir, and the knowledge-base entry (articles are NOT listed; search them after routing). If the project has no task types, the inventory returns setup steps for meta_tasktype. The inventory also returns the must-read path plan (plan.shared plus plan.perType[yourType], workspace-relative) and skills[] mapping each type to its SKILL file with a found flag: a type's manual is a SKILL, load it with the skill tool by name instead of reading the file. Call again with taskType only when you need line counts or a re-checked route; knowledge papers are excluded and should be found with grep/project_files find.",
         parameters: {
             type: "object",
             additionalProperties: false,
@@ -154,7 +152,7 @@ export function createMetaRouteTool(ctx, cfg) {
             // Identity (Owner ruling 2026-10-28): a raw session model may be aliased
             // onto a sibling's library. `model` stays factual for the report/revlog;
             // `identity` keys the directory and the must-read set.
-            const pcfg = await readProjectConfig(rcfg, { revlogEntries: cfg.revlogEntries ?? 8 });
+            const pcfg = await readProjectConfig(rcfg);
             const ident = resolveModelIdentity(pcfg.modelAliases, model);
             const identity = ident.identity;
             const modelRoot = modelLibraryPath(base, identity);
@@ -181,6 +179,7 @@ export function createMetaRouteTool(ctx, cfg) {
                     taskTypes: types,
                     knowledgeBase: KNOWLEDGE_BASE,
                     knowledgeHint: "knowledge articles are not listed here; after choosing a taskType, find them with grep or project_files find",
+                    ...(Object.keys(pcfg.taskTypeAliases ?? {}).length > 0 ? { taskTypeAliases: pcfg.taskTypeAliases } : {}),
                 };
                 if (types.length === 0) {
                     // Fresh project: the plugin cannot invent a taxonomy. Teach the
@@ -191,7 +190,7 @@ export function createMetaRouteTool(ctx, cfg) {
                             hint: "No task types registered for this project.",
                             steps: [
                                 'meta_tasktype {"action":"register","taskType":"<type>"}',
-                                `create .dsh/public/<type>/细则.md and ${modelDir}/<type>/<model>.md`,
+                                `author .dsh/skills/<type>/SKILL.md (frontmatter name+description) and ${modelDir}/<type>/<model>.md`,
                                 'meta_route {"taskType":"<type>"}',
                             ],
                         },
@@ -204,21 +203,28 @@ export function createMetaRouteTool(ctx, cfg) {
                 const plan = cfg.inventoryPlan === false
                     ? undefined
                     : { ...(await buildPlan(rcfg, base, modelRoot, types, injected)), bootstrapInjected: injected };
+                const skills = types.map((t) => ({ type: t, skill: `.dsh/skills/${t}/SKILL.md`, found: existsSync(join(base, "skills", t, "SKILL.md")) }));
                 return {
                     ...inventory,
+                    skills,
                     ...(plan === undefined ? {} : { plan }),
                     nextHint: plan === undefined
                         ? "call again with taskType=<one of taskTypes> to receive must-read paths"
-                        : "read plan.shared plus plan.perType[yourType] with the native read tool; call meta_route {taskType} only when you need line counts",
+                        : "read plan.shared and plan.perType[yourType]; each type's manual is a SKILL — open it with the skill tool by name (see skills[]), do not read the file"
                 };
             }
 
             // Routing call: paths only, workspace-relative WITH the .dsh/ prefix.
-            const taskType = String(args.taskType);
+            const requested = String(args.taskType);
+            // Alias hop first: 插件 -> plugin, then the tombstone/unknown checks run on
+            // the CANONICAL name (an alias must never resurrect a tombstoned type).
+            const taskType = resolveTaskTypeAlias(pcfg.taskTypeAliases, requested);
+            const aliasFields2 = requested === taskType ? {} : { requested };
             if (!types.includes(taskType)) {
                 const reg = await readTaskTypeRegistry(rcfg);
                 return {
-                    code: "USAGE", model, ...aliasFields, taskTypes: types, removed: reg.removed,
+                    code: "USAGE", model, ...aliasFields, ...aliasFields2, taskTypes: types, removed: reg.removed,
+                    taskTypeAliases: pcfg.taskTypeAliases,
                     hint: reg.removed.includes(taskType)
                         ? `"${taskType}" is tombstoned (folder kept, not routed) — registerTaskType it via meta_tasktype to re-enable`
                         : `unknown taskType "${taskType}"`,
@@ -234,24 +240,23 @@ export function createMetaRouteTool(ctx, cfg) {
                 }
                 paths.push(absPath);
             };
+            // Prompt folders only. public/<type> is the knowledge base and is never
+            // scanned here: the route carries prompts, the KB is searched after routing,
+            // and the type manual is a skill (Owner 2026-10-29, 2026-11-20).
             const dirs = [
                 join(base, "public", "meta"),
                 modelRoot,
                 join(modelRoot, "meta"),
                 join(modelRoot, taskType),
-                join(base, "public", taskType),
             ];
             const bodies = [];
             for (const dir of dirs) {
                 for (const name of await listBodies(dir)) {
-                    // Prompts and 细则 only. Knowledge papers are discovered by search
-                    // after routing (Owner 2026-10-29: the route must not carry the KB).
-                    if (PAPER_RE.test(name)) continue;
                     bodies.push(join(dir, name));
                 }
             }
             // Insertion order is the strong-load order: public/meta prompts, then
-            // the model's meta.md, meta/ methods, type prompt, and shared 细则.
+            // the model's meta.md, meta/ methods, and type prompt. The manual is a skill.
             for (const abs of bodies) {
                 if (!existsSync(abs)) continue;
                 push(abs);
@@ -270,6 +275,7 @@ export function createMetaRouteTool(ctx, cfg) {
                 code: "OK",
                 model,
                 ...aliasFields,
+                ...aliasFields2,
                 taskType,
                 mustRead,
                 omitted,

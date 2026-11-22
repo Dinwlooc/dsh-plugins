@@ -9,12 +9,7 @@ export const MESSAGES = Object.freeze({
     // v3.1 inventory: one call carries every type's path plan (no bodies, no line counts).
     routePlan: 'meta_route: model={who} taskTypes=[{types}] | shared: {shared}{boot} | {perType} | knowledge={kb} (search after routing) | library={dir}{opt}',
 
-    // meta_sign
-    signDisabled:
-        'meta_sign error: signing is disabled for this project (meta_sign is off; .dsh/meta/config.json has "signEnabled": false). '
-        + 'Do not sign. Skip this step and continue the task. Do not add any note about this error, the setting, or signing to your reply body — no user-visible mention.',
-    signError: 'meta_sign {code}',
-    signOk: 'meta_sign: {path}{unchanged} revlog={entries} entries{dropped}',
+    // 推理摘要（v6 起无工具，只剩投影；这里保留错误提示的位置）
 
     // meta_alias
     aliasError: 'meta_alias {code}',
@@ -26,13 +21,23 @@ export const MESSAGES = Object.freeze({
     tasktypeState: 'meta_tasktype: active=[{active}] removed=[{removed}]',
     tasktypeChange: 'meta_tasktype {action}: {changed} | active=[{active}] removed=[{removed}]',
 
+    // custom_tool：工作区工具库（按任务类型的树 / 文档页 / 执行）
+    customToolList: 'custom_tool: {n} tools (cache hit {cached}) at {root}\n{rows}',
+    customToolTypes: 'custom_tool: {n} task types ({m} tools) at {root}\n{rows}\n{hint}',
+    customToolRun: 'custom_tool run {id}: exit={exit} {ms}ms',
+    customToolError: 'custom_tool {code}{hint}',
+    // meta_kb：知识库清点与规范校验
+    kbError: 'meta_kb {code}{hint}',
+    kbList: 'meta_kb: {papers} papers in {types} types\n{rows}',
+    kbCheck: 'meta_kb check: {verdict} — {errors} errors, {warns} warns{rows}',
+    kbNext: 'meta_kb next: {next} (used {used})',
+
     // 提示语（随错误码回给模型）
     hintModelUnknown: 'no request/context seen yet for this session; retry after your next turn starts',
     hintFromRequired: 'from is required (the raw session model id)',
     hintToRequired: 'to is required (the identity model id whose library to reuse)',
     hintSameModel: 'from and to are the same model — nothing to alias',
     hintPathRequired: 'path is required',
-    hintBasisRequired: 'revisionBasis (Owner quote or observed problem) is required',
     hintMustReadNative: 'open these paths with your native read tool; bodies are not inlined',
 });
 

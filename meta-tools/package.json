@@ -1,7 +1,7 @@
 {
     "name": "dsh-meta-tools",
-    "version": "0.5.0",
-    "description": "Integrated meta-library tools for DeepSeek Harness: routing + cold-start plan + provisioning, revision signing, task-type registry, model-identity aliases, theme presets, prompt injection for the main agent and for delegated children (configurable meta/SUBAGENTS.md), and a vendored tool-search disclosure engine with a session-frozen catalog",
+    "version": "0.8.0",
+    "description": "Integrated meta-library tools for DeepSeek Harness: routing + cold-start plan + provisioning, per-step reasoning summaries (meta_reason), task-type registry, model-identity aliases, theme presets, prompt injection for the main agent and for delegated children (configurable meta/SUBAGENTS.md), and a vendored tool-search disclosure engine with a session-frozen catalog",
     "author": "Dinwlooc",
     "license": "MIT",
     "keywords": [
@@ -9,8 +9,7 @@
         "meta-layer",
         "routing",
         "knowledge-library",
-        "revlog",
-        "task-types",
+                "task-types",
         "tool-search",
         "tool-slimming",
         "progressive-disclosure"
@@ -18,7 +17,7 @@
     "type": "module",
     "main": "lib/index.js",
     "scripts": {
-        "test": "node --import ./test/host-hooks.mjs test/run.mjs && node --import ./test/host-hooks.mjs test/tool-search.test.mjs"
+        "test": "node --import ./test/host-hooks.mjs test/run.mjs && node --import ./test/host-hooks.mjs test/tool-search.test.mjs && node --import ./test/host-hooks.mjs test/tool-lib.test.mjs && node --import ./test/host-hooks.mjs test/kb.test.mjs"
     },
     "dependencies": {
         "@deepseek-ai/schemastery": "3.18.5",

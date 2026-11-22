@@ -9,8 +9,8 @@
  * the tombstone can de-route them, and only for THIS project.
  */
 import {
-    composeTaskTypes, readTaskTypeRegistry, registerTaskType, removeTaskType,
-    resolveRootCfg,
+    composeTaskTypes, readProjectConfig, readTaskTypeRegistry, registerTaskType, removeTaskType,
+    resolveRootCfg, resolveTaskTypeAlias,
 } from "./library.js";
 import { MESSAGES, render as fill } from "./messages.js";
 
@@ -46,12 +46,17 @@ export function createMetaTaskTypeTool(ctx, cfg) {
             if (action === "list") {
                 const types = await composeTaskTypes(rcfg);
                 const reg = await readTaskTypeRegistry(rcfg);
-                return { code: "OK", active: types, removed: reg.removed, registryPath: ".dsh/meta/tasktypes.json" };
+                const pcfg = await readProjectConfig(rcfg);
+                return { code: "OK", active: types, removed: reg.removed, taskTypeAliases: pcfg.taskTypeAliases, registryPath: ".dsh/meta/tasktypes.json" };
             }
             if (typeof args?.taskType !== "string" || !/^[\p{L}\p{N}_-]+$/u.test(args.taskType)) {
                 return fail("USAGE", { hint: "taskType is required (letters/digits/_/-; CJK ok)" });
             }
-            const name = args.taskType.trim();
+            // An alias names an existing type: register/remove must hit the CANONICAL
+            // folder name, else the alias would create a second, empty type.
+            const pcfg = await readProjectConfig(rcfg);
+            const requested = args.taskType.trim();
+            const name = resolveTaskTypeAlias(pcfg.taskTypeAliases, requested);
             const reg = action === "register" ? await registerTaskType(rcfg, name) : await removeTaskType(rcfg, name);
             const types = await composeTaskTypes(rcfg);
             return {
@@ -61,7 +66,7 @@ export function createMetaTaskTypeTool(ctx, cfg) {
                 active: types,
                 removed: reg.removed,
                 hint: action === "register"
-                    ? "routing picks it up on the next call; create .dsh/public/<type>/细则.md yourself if the type needs shared must-reads"
+                    ? "routing picks it up on the next call; author .dsh/skills/<type>/SKILL.md yourself — the skill name must be kebab-case ASCII (CJK types need an ASCII slug)"
                     : "folders kept on disk; routing excludes it from the next call",
             };
         },

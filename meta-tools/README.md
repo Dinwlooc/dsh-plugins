@@ -4,9 +4,10 @@ DeepSeek Harness host plugin: model-facing tools that build and maintain a
 per-model **prompt & knowledge meta library** in any workspace, under `.dsh/`.
 
 **Integrated surface**: routing + cold-start plan + provisioning (`meta_route`),
-revision signing (`meta_sign`), the project task-type registry
-(`meta_tasktype`), model-identity aliases (`meta_alias`), theme presets
-(`meta_theme`), prompt injection (`public/meta` for the main agent,
+the per-step reasoning summary (a `<summary>` tag the model writes as visible text,
+of carrying the previous step's full reasoning into the next request), the project
+task-type registry (`meta_tasktype`), model-identity aliases (`meta_alias`), theme
+presets (`meta_theme`), prompt injection (`public/meta` for the main agent,
 `.dsh/meta/SUBAGENTS.md` for delegated children), a vendored tool-search disclosure
 engine (`tool_search` / `tool_describe` / `tool_call` / `tool_slimmer_*`) with
 a session-frozen catalog, and its own **Meta-tools** Settings column.
@@ -27,35 +28,35 @@ can follow two-phase routing and native-file-tool discipline. There is no
   library dir, knowledge-base entry; ALSO the sole provisioning point: creates the
   model dir + taskType dirs with the SESSION root). If the project has no task
   types, it returns setup steps for `meta_tasktype`. The routing call with
-  `taskType` returns must-read **PROMPT/细则 PATHS ONLY** (workspace-relative, with
-  line counts, capped at `routeMaxFiles`) — never inline bodies, and never
-  knowledge papers (`NNNN-*.md`): those are found by `grep` / `project_files find`
-  after routing . The model opens paths with its native read tool.
-- `meta_sign`（签发）— the revision recorder, **opt-in**: it is called only when
-  the project's own rules ask for a signing record (this plugin does not require
-  one). Signing appends `- <ISO> | <model> |
-  <revisionBasis> | sha=<8> lines=<n>[ | note]` to the companion `<file>.revlog.md`
-  and trims to `revlogEntries`. Hard checks: confinement, NOT_FOUND, `.md` only,
-  `.revlog.md` refused. Soft: an unchanged-hash sign succeeds with an `unchanged`
-  warning (re-attestation is legitimate). It does NOT edit the file.
+  `taskType` returns must-read **PROMPT PATHS ONLY** (workspace-relative, with
+  line counts, capped at `routeMaxFiles`) — never inline bodies, and never the
+  knowledge base at all: `public/<taskType>` is not scanned here (the KB owns its
+  papers), those are found by `grep` / `project_files find` after routing. The
+  model opens paths with its native read tool.
+- per-step `reasoning` projection — one action summary per step, written by the model
+  of the full reasoning text. Parameters: `preset` (`file` | `todo` | `exploring`
+  | `report` | `handover`), `summary` (free text; appended after a preset, or the
+  whole line without one), `full` (hand the step's complete reasoning text over).
+  The next step receives exactly one `Step n: ...` line: blank call = "same as
+  before", no call = an explicit "did not call the summary tool" reminder.
 - `meta_alias` — the model-identity alias table `.dsh/meta/config.json`
   `modelAliases`: `list|set|remove`. A raw session model id routes to ANOTHER
-  model's library (shared must-reads) while reports/revlog keep the factual
+  model's library (shared must-reads) while reports keep the factual
   model. Cross-family aliases are allowed but warned; empty/self aliases and
   cycles are rejected.
 - `meta_tasktype` — model self-service for the PROJECT task-type registry
   `.dsh/meta/tasktypes.json` `{active: [], removed: []}`. `register` activates (or
   creates) a type; `remove` tombstones it — folders are KEPT, routing excludes it;
-  tombstones win over theme presets and public/ adoption. Harness preset packages
+  tombstones win over theme presets and the registry's active list. Harness preset packages
   are unaffected.
 - `meta_theme` — view/switch theme presets (unchanged from v2).
 - One system-prompt section pointing the model to `meta_route`.
 - **v3.2 bootstrap section** : every body file under
   `.dsh/public/meta/` is a must-read for **every** task type by design, so it is
   injected into the system prompt once per agent (`agent/created` → a section on
-  `agent.ctx`, constant for the session). Signing mirrors (`*.revlog.md`) and
-  knowledge papers (`NNNN-*.md`) are never injected. `inventoryPlan` then stops
-  listing those files (no double payment). Switch: `bootstrap` (default `true`)
+  `agent.ctx`, constant for the session). Reasoning-summary state is per session.
+  knowledge papers (`<字头><三位>-*.md`, named by `kb.js`) are never injected.
+  `inventoryPlan` then stops listing those files (no double payment). Switch: `bootstrap` (default `true`)
   and `bootstrapMaxChars` (default 64000; 0 = no cap).
 
 - **v3.3 subagent switch** : the same bootstrap is skipped for delegated children
@@ -95,10 +96,75 @@ can follow two-phase routing and native-file-tool discipline. There is no
 - `@deepseek-ai/dsh-llm` and `@deepseek-ai/dsh-tools` are PEERS — the host provides them. Do not vendor local copies; they would shadow the host's classes (the test preload exists for exactly that reason).
 - Tests: `pnpm test`, or `node --import ./test/host-hooks.mjs test/run.mjs` and `node --import ./test/host-hooks.mjs test/tool-search.test.mjs`. The preload resolves the peers from a host bundle when present and falls back to minimal stand-ins otherwise; the freeze fixtures compare the whole rendered snapshot and cover tier 0→1, per-session isolation, duplicate collapse, the frozen tool table and the tier≤2 cap.
 
+## custom_tool — the workspace tool library, documented (0.8.0)
+
+`.dsh/custom_tools` is the workspace's shared kit (validators, measuring tools,
+build components). A model used to need the file path and had to read the source
+to know what a tool does. `custom_tool` removes that: one tool, four ops (list / show / run / refresh),
+no source reading.
+
+- **Docs are derived, never hand-written**: each tool's **header comment**
+  (`.py` docstring / leading `#` lines, `.mjs` leading `//` or block comment)
+  gives the summary, and the **exported function signatures** give the API line.
+  The parse is cached, so a doc cannot drift from the file it describes.
+- **Headings mirror the folders**: `.dsh/custom_tools/<taskType>/<group>/<tool>.<ext>`
+  becomes `# type` → `## group` → `### tool`. Moving a file moves its heading;
+  there is no second place to update.
+- **Folders are classified against the REAL task-type registry** (the same
+  `composeTaskTypes` `meta_route` routes with): a top folder is a registered
+  task type, the shared area for cross-type tools (`custToolSharedDirs`, default
+  `shared,公共区`), or **UNCLASSIFIED** — reported as such, never silently
+  accepted. The folder name is the type label, so heading and classification
+  cannot disagree.
+- **One producer**: `scanLibrary()` is the only thing that decides "which tools
+  exist"; the cache, the pages and any validator consume its output instead of
+  re-parsing sources.
+- **Signatures carry their arguments**: a page's `functions:` line prints each
+  export as `name(args)` — defaults included, e.g. `reloadBundle(tools, options = {})`.
+  A bare name would send the reader back to the source, which is the one thing the
+  generated page exists to avoid. Constants keep their bare name.
+- **Cache**: `.dsh/.cache/tool-docs/index.json` plus one `.md` page per type,
+  keyed by relative path + size + mtime + `GEN_VERSION`. A stable library costs
+  one stat per file and zero reads; `op=refresh` forces a rescan. The cache sits
+  OUTSIDE the scanned tree so tool walking never picks up generated files. **The
+  write is best-effort**: the scan result is already correct in memory, so a denied
+  or unwritable cache degrades to the live scan instead of failing the call.
+- **Outline mode**: a page longer than `custToolOutlineChars` (default 4000) comes
+  back as `mode=outline` — every heading, one line per tool — so a large type is
+  narrowed with `group=` / `tool=` / `mode=full` instead of dumped whole. The
+  return carries its `mode`, so the model always knows whether it saw everything.
+- **Run**: `op=run` executes a listed `.mjs` (node) or `.py` (python) with an
+  argv array, `shell: false`, cwd = workspace root, and a capped timeout
+  (`custToolTimeoutMs`, default 120000). Only tools found by the scan can run.
+- **Stale pages are pruned**: the cache keeps only the pages the current scan
+  produced, so a renamed or emptied type cannot leave a page describing folders
+  that no longer exist.
+- **Type names accept an alias**: `.dsh/meta/config.json`
+  `taskTypeAliases` maps an Owner-facing spelling (`插件`) onto the ASCII slug
+  (`plugin`); one hop, resolved in `meta_route`, `meta_tasktype` and
+  `custom_tool` by the same `resolveTaskTypeAlias`. A tombstoned type stays
+  tombstoned — the alias is resolved BEFORE the tombstone check.
+- **Type slugs are ASCII and stable**: the registered task types are
+  `business / plugin / chore / architecture / algorithm / texture / auto`
+  (`meta-layer` is the tombstoned former type). Headings print the folder name
+  verbatim, so the doc heading and the classification cannot disagree.
+
+```
+custom_tool op=list                     # TYPE INVENTORY: folder name + tool count
+custom_tool op=list type=plugin         # one type's tool NAMES, one per line (type=插件 works via taskTypeAliases)
+custom_tool op=show type=plugin group=audit
+custom_tool op=show tool=texture/pixel  # one tool, full page
+custom_tool op=run tool=architecture/measure/burn-report args=["--last","20"]
+```
+
+Tests: `node --import ./test/host-hooks.mjs test/tool-lib.test.mjs` (23 fixtures: header parsing, export parsing, signature rendering, folder→heading mapping, outline,
+cache reuse and selective re-parse, an unwritable cache degrading to the live scan, stale-page pruning, run containment, and the
+plugin actually registering `custom_tool`).
+
 ## Prompt-set injection determinism (0.5.0)
 
-The always-read prompt set (`.dsh/public/meta/*.md`, revlogs and `NNNN-*` papers
-excluded) reaches an agent as a system-prompt section named
+The always-read prompt set (`.dsh/public/meta/*.md`, naming rules from `kb.js`
+for the papers it excludes) reaches an agent as a system-prompt section named
 `dsh-meta-tools:bootstrap` at order 3140; a delegated agent instead receives
 `dsh-meta-tools:subagent-prompt` (the file named by `subagentPromptFile`, default
 `HIGH.md`). `bootstrapMaxChars` caps the parent set (0 = no cap); a block that
@@ -134,11 +200,11 @@ subagent sessions carry the child prompt only (the parent set is opt-in via
 ```
 .dsh/.tmp/                     scratch (scaffold adoption record)
 .dsh/meta/tasktypes.json       PROJECT task-type registry (active/removed; model-maintained)
-.dsh/meta/config.json          project config {revlogEntries, signEnabled, modelAliases,
-                               bootstrapSubagents, subagentPrompt} (model-editable)
+.dsh/meta/config.json          project config {modelAliases, bootstrapSubagents,
+                               subagentPrompt} (model-editable)
 .dsh/meta/SUBAGENTS.md         CHILD-ONLY prompt (replaces the parent set; name is config)
 .dsh/public/meta/              strong-loaded prompts (loaded for EVERY task type)
-.dsh/public/<taskType>/         shared per-task-type files (细则.md = must-read; NNNN-*.md = search-only)
+.dsh/public/<taskType>/        per-type knowledge, SEARCH-ONLY. The must-read manual is a skill: .dsh/skills/<type>/SKILL.md
 .dsh/<系>/<model>/             per-model library (dirs provisioned by meta_route)
 .dsh/<系>/<model>/meta.md      per-model second-level meta (self-maintained)
 ```
@@ -147,39 +213,51 @@ subagent sessions carry the child prompt only (the parent set is opt-in via
 
 Owner ruling 2026-10-29: meta-tools configuration is its own Settings **section**
 (`settings.section`, label "Meta-tools 配置" / "Meta Tools") — it is no longer a
-card inside Settings → General. The section holds the per-project sign switch and
-the theme presets, and talks to the host through `/api/meta-tools/config`
-(GET = state, POST = `{signEnabled}` | `{bootstrapSubagents}` | `{theme}` | `{themes}`).
+card inside Settings → General. Two channels feed it: `/api/meta-tools/knobs`
+(switch/number/string rows, patched live) and `/api/meta-tools/config` (state incl.
+`{bootstrapSubagents}` | `{subagentPrompt}` | `{subagentPromptFile}` | `{themes}` |
+`{theme}`).
 
-### Per-project sign switch (`.dsh/meta/config.json` → `signEnabled`)
+### Reasoning strip
 
-- The toggle edits the PROJECT file (other keys preserved: `revlogEntries`,
-  `modelAliases`); the patch-level `signEnabled` is only the instance default for
-  projects without that key. A workspace with no `.dsh` yet refuses the toggle
-  (storing it would create `.dsh` and cancel theme auto-apply for the first
-  scaffold).
-- **The tool is never unregistered.** Removing `meta_sign` mid-session would
-  reshape the tool surface and invalidate the prompt cache , so
-  "off" is an ANSWER: every call returns code `SIGN_DISABLED` with an English
-  reminder that signing is disabled for this project, plus the instruction to
-  skip signing silently and **not mention the error or the setting in the reply
-  body**. No revlog is written.
-- The disabled check runs before argument validation, so a call while off never
-  produces a misleading `USAGE` / `NOT_FOUND`.
+Owner 2026-11-14: assistant `reasoning` blocks are dropped from the OUTBOUND
+request. The session log, the UI transcript and the model's own thinking stay
+untouched — only what the next request carries is rewritten.
 
+Measured effect: the provider bills `input + output`; cached input reads are the
+cheapest tier, so the saving is real but small (one session measured 14.7% under
+the provider price table, and **0** under this project's `billed = miss + out`
+metric). Stripping also discards the native replay signature, so the model loses
+its prior chain of thought — that trade is a deliberate experiment, not a default
+optimisation.
+
+There is no companion protocol and no hand-over text: nothing is injected.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `true` | master switch |
 | `scaffold` | string | `"fill"` | `off` disables dir filling |
-| `revlogEntries` | number | `8` | fallback entry cap (project config wins; legacy `revlogMaxLines` accepted one version) |
 | `routeMaxFiles` | number | `40` | must-read path cap — deliberately NOT model-editable |
-| `signEnabled` | bool | `true` | instance default for the sign switch (`.dsh/meta/config.json` wins) |
+| `reasoningKeepChars` | number | `0` | `0` = drop the reasoning block; `>0` = keep that many chars (costs tokens) |
 | `subagentPrompt` | bool | `true` | instance default for the child-only prompt (`.dsh/meta/config.json` wins) |
 | `subagentPromptFile` | string | `"SUBAGENTS.md"` | child prompt file name under `.dsh/meta/` (flat `.md` only; project file wins) |
 
 Preset packages are **patch-level config only** (not in the Settings UI): set them
 in the bundle patch row's `config:` — `presets: [{ theme: "...", taskTypes:
 ["...", ...] }]`. normalizeConfig is their only validator.
+
+## Where the request is rewritten
+
+The projection patches `llm` service prototype method **`streamWithRegistration`**, not
+`stream` as dsh-request-guard does. The agent loop dispatches through a PREPARED
+call whose `stream` arrow calls `this.streamWithRegistration(...)` directly, so a
+`stream`-only patch never runs for agent-loop turns (verified live: the wrapper
+was never entered). Both paths meet at `streamWithRegistration`.
+
+## Provider caveat
+
+Stripping prior reasoning blocks assumes the provider does not require its own
+thinking/replay blocks on later turns (DeepSeek does not). A provider that does
+so this plugin stays out of the way.
 
 ## Install
 
@@ -195,7 +273,3 @@ tool-list refresh needs a new session).
   that scaffolded the profile dir is gone.
 - Tool `output.render` must return a content-parts array (`[{type:'text',...}]`).
 - Per-round model registration is gone; `meta_route` inventory provisions.
-- Concurrent signing of one file: appendRevlog is read-modify-write (tmp+rename);
-  the last writer can drop an entry. Accepted in v3; the sha8 keeps it auditable.
-- Revlog cap 8 (entries) is a different carrier from the in-body 修订史折叠
-  (6→2, 元层更新原则) — do not "fix" one against the other.

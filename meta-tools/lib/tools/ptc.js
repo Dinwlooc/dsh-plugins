@@ -10,6 +10,25 @@
 /** The reserved transport tool `dsh-tools` registers for every non-native scope. */
 export const PTC_TRANSPORT_TOOL = 'run_code';
 /**
+ * Tools that must NOT be declared in a strict `ptc` scope.
+ *
+ * `tool_call` dispatches through `ctx.tools.execute`, which the PTC executor owns as a
+ * batch: a nested call from inside `run_code` fails with "Tool batch execution failed"
+ * every time. Declaring it in the SDK hands the model a tool that cannot work, so it is
+ * dropped from the declaration list; inside `run_code` the model calls
+ * `await tools.<name>({...})` directly, which is the same surface without the hop.
+ */
+export const PTC_UNDECLARED_TOOLS = ['tool_call'];
+/**
+ * Drop the schemas a strict `ptc` scope must not declare. Pure, so the fixture can
+ * assert the rule without depending on any renderer.
+ * @param schemas - the declaration list about to be rendered into `tools:sdk`.
+ * @returns the same list without the PTC-unusable names.
+ */
+export function withoutPtcUndeclared(schemas) {
+    return (Array.isArray(schemas) ? schemas : []).filter(schema => schema === null || schema === undefined ? false : !PTC_UNDECLARED_TOOLS.includes(schema.name));
+}
+/**
  * The `dsh-tools` prompt section whose text states that only `run_code` may be
  * called directly. It renders empty for `native` and `both`, so a non-empty
  * body identifies a strict `ptc` scope.

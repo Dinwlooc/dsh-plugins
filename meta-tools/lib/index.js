@@ -7,9 +7,7 @@
  *   - Models self-register/remove task types via `meta_tasktype` (tombstoned
  *     types keep their folders but are not routed; harness presets untouched).
  *   - meta_file (custom read/write/delete/search) is REMOVED — native tools are
- *     better. Replaced by `meta_sign` (签发): after a native write/edit, sign
- *     the file to append a timestamp+model+revisionBasis line to the companion
- *     .revlog.md (cap from .dsh/meta/config.json, default 8 entries).
+ *     better.
  *   - `meta_route` phase 2 returns PATHS ONLY (never inline bodies).
  *   - Provisioning happens in the meta_route inventory call (session root by
  *     construction) — the agent/created + turn/end hooks are gone.
@@ -17,28 +15,29 @@
  * Still installed: one system-prompt section pointing to meta_route, the
  * session→model projection (lib/model-map.js), and meta_theme.
  *
- * v4 (Owner 2026-10-29) — settings surface only, tool surface UNCHANGED:
- *   - meta-tools configuration is its own Settings section (`settings.section`)
- *     instead of a card under Settings → General; the section covers the theme
- *     presets AND the per-project sign switch.
- *   - the sign switch (`.dsh/meta/config.json` `signEnabled`) NEVER unregisters
- *     meta_sign — a changing tool surface invalidates the prompt cache. "Off"
- *     means every call answers `SIGN_DISABLED`: an English reminder that signing
- *     is disabled for this project plus "skip it and do not mention it in the
- *     reply body" (no revlog write).
+ * v4 (Owner 2026-10-29) — settings surface: meta-tools configuration is its own
+ * Settings section (`settings.section`) instead of a card under General.
+ *
+ * v5 (Owner 2026-11-13): the signing tool is removed entirely (no tool, no
+ * config key, no revlog writer).
+ * v6 (Owner 2026-11-14): no reasoning tool either. The <summary> tag the model
+ * writes as visible text is the action record; assistant reasoning blocks are
+ * dropped from the outbound request. See lib/reasoning.js.
  */
 import { Buffer } from "node:buffer";
 import Schema from "@deepseek-ai/schemastery";
 import {
-    metaSettingsState, normalizeConfig, resolveRootCfg, setBootstrapSubagents, setPresetTheme, setSignEnabled,
+    metaSettingsState, normalizeConfig, resolveRootCfg, setBootstrapSubagents, setPresetTheme,
     setSubagentPrompt, setSubagentPromptFile, setThemes,
 } from "./library.js";
 import { modelMapProjection } from "./model-map.js";
 import { installBootstrap } from "./bootstrap.js";
 import { createMetaRouteTool } from "./route.js";
-import { createMetaSignTool } from "./sign.js";
+import { installReasoningSummary } from "./reasoning.js";
 import { createMetaTaskTypeTool } from "./tasktype.js";
 import { createMetaAliasTool } from "./alias.js";
+import { createCustomToolTool } from "./tool-lib.js";
+import { createMetaKbTool } from "./kb.js";
 import { createThemeTool } from "./theme-tool.js";
 
 export const name = "dsh-meta-tools";
@@ -82,7 +81,6 @@ function sendJson(res, status, value) {
 export const Config = Schema.object({
     enabled: Schema.boolean().default(true),
     scaffold: Schema.string().default("fill"),
-    revlogEntries: Schema.natural().default(8), // fallback when .dsh/meta/config.json is absent/invalid
     routeMaxFiles: Schema.natural().default(40), // route listing cap — deliberately NOT model-editable
     // v3.1 (Owner ask 2026-10-31): the zero-arg inventory also lists every type's
     // must-read paths, so a cold start usually needs ONE meta_route call.
@@ -99,10 +97,19 @@ export const Config = Schema.object({
     subagentPrompt: Schema.boolean().default(true),
     // v4: the FILE NAME is Owner config, editable in the Meta-tools settings column.
     subagentPromptFile: Schema.string().default("SUBAGENTS.md"),
-    // Per-project sign switch INSTANCE DEFAULT (Owner 2026-10-29): the project file
-    // .dsh/meta/config.json signEnabled wins; the tool itself stays registered, so
-    // switching signing off never reshapes the tool surface / prompt cache.
-    signEnabled: Schema.boolean().default(true),
+    // Reasoning strip (Owner 2026-11-14): assistant reasoning blocks are dropped
+    // from the outbound request. reasoningKeepChars: 0 = drop the whole block;
+    // >0 = keep that many characters (costs cached-input tokens).
+    reasoningStrip: Schema.boolean().default(true),
+    reasoningKeepChars: Schema.number().default(0),
+    // custom_tool (v7): auto docs for .dsh/custom_tools. A page longer than
+    // custToolOutlineChars comes back as an outline so it is not dumped whole.
+    custToolOutlineChars: Schema.natural().default(4000),
+    custToolTimeoutMs: Schema.natural().default(120000),
+    custToolPython: Schema.string().default("python"),
+    // Folder names of the cross-type area (Owner: 公共区). Anything else that is
+    // not a registered task type is reported as unclassified, never silently accepted.
+    custToolSharedDirs: Schema.string().default("shared"),
     presetTheme: Schema.string().volatile(),
     themes: Schema.dict(Schema.object({ taskTypes: Schema.array(Schema.string()) })).volatile(),
 });
@@ -114,7 +121,7 @@ const ROUTE_SECTION = {
     // tool descriptions (read at call time); library upkeep uses native read/write/edit.
     text: [
         "## Meta library (this workspace)",
-        "`.dsh/` holds this workspace's per-model prompt and knowledge library. At the start of a task, call `meta_route` with no arguments for the task types, then once more with your type for the must-read paths and open them with the native read tool. Papers are not preloaded — find them with grep or project_files find. Every other mechanism is described by its own tool.",
+        "`.dsh/` holds this workspace's per-model prompt and knowledge library. At the start of a task, call `meta_route` with no arguments for the task types, then once more with your type for the must-read paths and open them with the native read tool. Papers are not preloaded — find them with grep or project_files find. The workspace's reusable scripts (`.dsh/custom_tools`) are reachable through `custom_tool` by task type; do not open their sources to find out what they do. Every other mechanism is described by its own tool.",
     ].join("\n"),
 };
 
@@ -146,7 +153,7 @@ export function apply(ctx, rawConfig) {
 
     // Model-facing tools (v3: no read ledger, no hooks, no registration).
     ctx.effect(() => ctx.tools.register(createMetaRouteTool(ctx, cfg)), "dsh-meta-tools: meta_route");
-    ctx.effect(() => ctx.tools.register(createMetaSignTool(ctx, cfg)), "dsh-meta-tools: meta_sign");
+    ctx.effect(() => installReasoningSummary(ctx, cfg), "dsh-meta-tools: reasoning summary");
     overlayStored('meta-tools', SETTINGS_FIELDS, cfg);
     ctx.effect(() => ctx.webServer.register({
         kind: 'exact',
@@ -157,6 +164,8 @@ export function apply(ctx, rawConfig) {
 ctx.effect(() => ctx.tools.register(createMetaTaskTypeTool(ctx, cfg)), "dsh-meta-tools: meta_tasktype");
     ctx.effect(() => ctx.tools.register(createMetaAliasTool(ctx, cfg)), "dsh-meta-tools: meta_alias");
     ctx.effect(() => ctx.tools.register(createThemeTool(cfg)), "dsh-meta-tools: meta_theme");
+    ctx.effect(() => ctx.tools.register(createCustomToolTool(ctx, cfg)), "dsh-meta-tools: custom_tool");
+    ctx.effect(() => ctx.tools.register(createMetaKbTool(ctx, cfg)), "dsh-meta-tools: meta_kb");
 
     // Settings UI channel: the client settings column polls this route (godot-creator-ui pattern).
     ctx.effect(() => {
@@ -192,10 +201,6 @@ ctx.effect(() => ctx.tools.register(createMetaTaskTypeTool(ctx, cfg)), "dsh-meta
                             sendJson(res, 200, await setSubagentPrompt(cfg, body.subagentPrompt));
                             return;
                         }
-                        if (body.signEnabled !== undefined) {
-                            sendJson(res, 200, await setSignEnabled(cfg, body.signEnabled));
-                            return;
-                        }
                         if (body.themes !== undefined) {
                             sendJson(res, 200, await setThemes(cfg, body.themes));
                             return;
@@ -220,13 +225,18 @@ import { overlayStored, handleSettings } from '../settings.js';
 
 /** Settings surface for the Web UI (persisted at ~/.dsh/meta-tools/config.json). */
 export const SETTINGS_FIELDS = Object.freeze([
-    { key: 'enabled', type: 'boolean', label: '总开关', hint: '关掉后路由与签发工具仍注册，但不再注入提示词。' },
+    { key: 'enabled', type: 'boolean', label: '总开关', hint: '关掉后路由工具仍注册，但不再注入提示词。' },
     { key: 'inventoryPlan', type: 'boolean', label: '清单计划', hint: '路由清单附带必读路径计划。' },
     { key: 'bootstrap', type: 'boolean', label: '启动注入', hint: '会话创建时注入 public/meta 正文。' },
     { key: 'bootstrapMaxChars', type: 'number', min: 0, max: 500000, label: '注入上限字符' },
     { key: 'bootstrapSubagents', type: 'boolean', label: '子代理也注入' },
-    { key: 'revlogEntries', type: 'number', min: 0, max: 64, label: 'revlog 条数上限' },
+    { key: 'reasoningStrip', type: 'boolean', label: '抹去思考', hint: '开：出站请求删除 assistant 的 reasoning 块。关掉摘要协议、只开这项 = 纯失忆模式（用于验证是否降智）。' },
+    { key: 'reasoningKeepChars', type: 'number', min: 0, max: 100000, label: '思考保留字符', hint: '0=整块丢弃（当前默认）；>0=保留 reasoning 块但截断正文到该长度，签名一并清除。' },
     { key: 'routeMaxFiles', type: 'number', min: 1, max: 500, label: '路由列文件上限' },
     { key: 'scaffold', type: 'enum', options: [{ value: 'fill', label: '仅补缺失目录' }, { value: 'off', label: '不预填' }], label: '目录预填', hint: '只补缺失目录，不动已有文件。' },
     { key: 'root', type: 'string', clearOnEmpty: true, label: '库根目录', hint: '留空=跟随会话工作目录；填错会整体指向别处。' },
+    { key: 'custToolOutlineChars', type: 'number', min: 500, max: 200000, label: '工具文档大纲阈值', hint: '超过这个字符数的文档页改回大纲（只给标题与一行摘要）。' },
+    { key: 'custToolTimeoutMs', type: 'number', min: 1000, max: 600000, label: '工具执行超时(ms)' },
+    { key: 'custToolPython', type: 'string', label: 'python 解释器', hint: 'run 执行 .py 工具时用的可执行名。' },
+    { key: 'custToolSharedDirs', type: 'string', label: '工具库公共区目录名', hint: '跨类型工具的目录名（逗号分隔）；顶层既不是注册任务类型也不是公共区的，会在列表里标为未归类。' },
 ]);

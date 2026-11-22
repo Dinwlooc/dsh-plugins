@@ -4,7 +4,7 @@
  * The library root is `<workspace>/.dsh`. Every path a model hands to the tools is
  * resolved and confined there (lexical + realpath, symlink escape guard — same
  * discipline as the godot-creator plugin's project_files, design paper
- * `.dsh/public/插件/0017-智能查询与删除工具设计.md`).
+ * `.dsh/public/plugin/0017-智能查询与删除工具设计.md`).
  *
  * Layout (Owner draft, folded with H review decisions):
  *   .dsh/.tmp/                     scratch (scaffold adoption record lives here)
@@ -23,26 +23,16 @@
  * resolves imports from this directory, not the profile's node_modules.
  */
 import { createVolatile, updateVolatile } from "@deepseek-ai/cosmokit";
-import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { access, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** Model-recognized error codes (weak-model forwardable; never throw past execute). */
 export const CODES = Object.freeze([
     "OK", "USAGE", "NOT_FOUND", "OUTSIDE_LIB", "PROTECTED",
     "NOT_READ", "STALE", "DELETE_FAILED", "MODEL_UNKNOWN", "IO_ERROR",
-    // Owner 2026-10-29: the sign tool can be switched OFF per project; the tool
-    // itself STAYS registered (unregistering changes the tool surface and burns
-    // the prompt cache), it just answers with this code + a skip instruction.
-    "SIGN_DISABLED",
 ]);
 
 /** Directories that only the library machinery or the owner may touch via tools. */
 const PROTECTED_NAMES = new Set([".tmp"]);
-
-/** SHA-256 of file bytes, hex — audit token for meta_sign revlog lines. */
-export function sha256(text) {
-    return createHash("sha256").update(text, "utf8").digest("hex");
-}
 
 /** Atomic same-directory write (tmp + rename): narrows the read-check/write TOCTOU
  * window to the accepted project-wide residual (dsh-fs-sandbox README). */
@@ -50,6 +40,13 @@ export async function writeFileAtomic(abs, text) {
     const tmp = `${abs}.tmp`;
     await writeFile(tmp, text, "utf8");
     await rename(tmp, abs);
+}
+
+/** "provider/model, other/model" -> trimmed list; an empty result means EVERY route. */
+export function normalizeRouteList(raw) {
+    if (Array.isArray(raw)) return raw.filter((v) => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
+    if (typeof raw !== "string") return [];
+    return raw.split(/[,，\s]+/u).map((v) => v.trim()).filter(Boolean);
 }
 
 /** Valid task-type name (CJK-safe); invalid entries are dropped, not rejected. */
@@ -106,17 +103,15 @@ export function normalizeConfig(raw) {
                 taskTypes: normalizeTypes(p.taskTypes),
             }))
             .filter((p) => p.theme !== ""),
-        revlogEntries: Number.isInteger(c.revlogEntries) && c.revlogEntries > 0 ? c.revlogEntries
-            : Number.isInteger(c.revlogMaxLines) && c.revlogMaxLines > 0 ? c.revlogMaxLines // legacy key, one version
-            : 8,
         routeMaxFiles: Number.isInteger(c.routeMaxFiles) && c.routeMaxFiles > 0 ? c.routeMaxFiles : 40,
         // v3.1: the inventory call also returns the per-type must-read path plan.
         inventoryPlan: c.inventoryPlan !== false,
         // v3.2: type-independent must-read bodies are injected into the prompt.
         bootstrap: c.bootstrap !== false,
         bootstrapMaxChars: Number.isInteger(c.bootstrapMaxChars) && c.bootstrapMaxChars > 0 ? c.bootstrapMaxChars : 64000,
-        // Instance default for the per-project sign switch; the project file wins.
-        signEnabled: c.signEnabled !== false,
+        // Per-step reasoning summary (Owner 2026-11-13).
+        reasoningStrip: c.reasoningStrip !== false,
+        reasoningKeepChars: typeof c.reasoningKeepChars === 'number' ? c.reasoningKeepChars : 0,
         // v4: inject `.dsh/meta/<file>` into delegated children (REPLACES the parent
         // prompt set). Instance defaults; the project file wins. The FILE NAME is
         // Owner-visible config, editable in the Meta-tools settings column.
@@ -209,8 +204,8 @@ async function realpathOf(p) {
 /**
  * Idempotent scaffold (H-decision g): create only MISSING directories; never
  * write or touch any existing file. Existing unexpected trees are adopted, not
- * restructured (H-finding 1): every directory already under .dsh/public registers
- * as a task type. Writes one adoption record under .dsh/.tmp (plugin-owned).
+ * restructured (H-finding 1). Task types come from the registry only (Owner
+ * 2026-11-20). Writes one adoption record under .dsh/.tmp.
  */
 export async function scaffold(cfg) {
     const base = libRoot(cfg);
@@ -422,25 +417,20 @@ export function normalizePromptFileName(name) {
     return trimmed;
 }
 
-/** `.dsh/public/` folders that are INJECTED prompt sets, never routable task types. */
-const RESERVED_PUBLIC_NO_TASK = new Set(["meta"]);
-
-/** Effective routable types: (theme/preset ∪ adopted public/ dirs ∪ active) − removed.
- * Tombstone wins over every other source; "meta" is the reserved strong-load
- * folder. (The child-only prompt lives in .dsh/meta/<configured>.md, not in public/.) */
+/** `.dsh/public/` is a knowledge base (Owner 2026-11-20): human-facing articles and
+ * composite-task knowledge (着色器 etc.). A folder there NEVER becomes a task type,
+ * so `meta` needs no exemption and a stray dir cannot leak into routing. */
+/** The per-type must-read manual lives in the harness skill layer:
+ * `.dsh/skills/<type>/SKILL.md`, discovered by @deepseek-ai/dsh-skill-filesystem
+ * (one dir per skill, name/description frontmatter, body loaded on demand). */
+/** Effective routable types: (theme/preset ∪ registry active) − removed.
+ * Tombstone wins over every other source. The child-only prompt lives in
+ * .dsh/meta/<configured>.md, not in public/. */
 export async function composeTaskTypes(cfg) {
-    const base = libRoot(cfg);
     const reg = await readTaskTypeRegistry(cfg);
     const removed = new Set(reg.removed);
     const types = new Set();
-    for (const t of configTaskTypes(cfg)) if (!removed.has(t)) types.add(t);
-    try {
-        for (const entry of await readdir(join(base, "public"), { withFileTypes: true })) {
-            // "meta" is the RESERVED strong-loaded folder (Owner ruling 2026-10-27:
-            // 中文"元层"=task type, meta=strong-loaded prompts) — never a task type.
-            if (entry.isDirectory() && !RESERVED_PUBLIC_NO_TASK.has(entry.name) && !removed.has(entry.name)) types.add(entry.name);
-        }
-    } catch { /* no public dir yet */ }
+    for (const t of configTaskTypes(cfg) ?? []) if (!removed.has(t)) types.add(t);
     for (const t of reg.active) types.add(t);
     return [...types].sort();
 }
@@ -513,19 +503,15 @@ export async function setThemes(cfg, themes) {
 export async function metaSettingsState(cfg) {
     const state = await themeState(cfg);
     const pcfg = await readProjectConfig(cfg, {
-        revlogEntries: cfg.revlogEntries ?? 8,
-        signEnabled: cfg.signEnabled !== false,
         bootstrapSubagents: cfg.bootstrapSubagents === true,
         subagentPrompt: cfg.subagentPrompt !== false,
         subagentPromptFile: cfg.subagentPromptFile ?? SUBAGENT_FILE_DEFAULT,
     });
-    state.signEnabled = pcfg.signEnabled;
     state.bootstrapSubagents = pcfg.bootstrapSubagents === true;
     state.subagentPrompt = pcfg.subagentPrompt !== false;
     state.subagentPromptFile = normalizePromptFileName(pcfg.subagentPromptFile);
     // The Settings column must never claim "on" while the child gets nothing.
     state.subagentPromptPresent = await isRegularFile(join(libRoot(workspaceScopedCfg(cfg)), "meta", state.subagentPromptFile));
-    state.revlogEntries = pcfg.revlogEntries;
     state.storage = ".dsh/meta/config.json";
     if (pcfg.configWarning !== undefined) state.configWarning = pcfg.configWarning;
     return state;
@@ -590,11 +576,6 @@ export async function setSubagentPromptFile(cfg, value) {
     return metaSettingsState(cfg);
 }
 
-/** Per-PROJECT sign switch; the tool stays registered and answers SIGN_DISABLED. */
-export async function setSignEnabled(cfg, value) {
-    return setProjectFlag(cfg, "signEnabled", value);
-}
-
 /** List .md files (bodies only, no revlogs) directly inside a directory, sorted. */
 export async function listBodies(dir) {
     let entries;
@@ -609,64 +590,20 @@ export async function listBodies(dir) {
         .sort();
 }
 
-/** Companion revlog path for a library body file. */
-export function revlogPathFor(absPath) {
-    return `${absPath}.revlog.md`;
-}
-
-/**
- * Append one revision line to the companion revlog and trim to maxEntries
- * (entry COUNT cap, v3 Owner ruling: default 8; drop the OLDEST beyond it,
- * keep the header). The line itself carries the audit token: timestamp +
- * model + revisionBasis + sha=<8> + lines=<n>.
- */
-export async function appendRevlog(absBodyPath, line, maxEntries) {
-    const revPath = revlogPathFor(absBodyPath);
-    let existing = "";
-    try {
-        existing = await readFileText(revPath) ?? "";
-    } catch { /* first entry */ }
-    const header = `# 修订日志 ${absBodyPath}\n\n（署名载体：时间戳 + 模型署名 + 修订依据 + sha8；正文文件只含正文。上限 ${maxEntries} 条，超出自动淘汰最旧。）\n`;
-    const lines = (existing.startsWith("# 修订日志") ? existing : `${header}\n${existing}`).split(/\r?\n/);
-    lines.push(`- ${line}`);
-    // Keep header (up to first blank line) + last maxEntries entries.
-    const headEnd = lines.indexOf("");
-    const head = lines.slice(0, headEnd < 0 ? lines.length : headEnd);
-    const entries = lines.slice(headEnd < 0 ? 0 : headEnd).filter((l) => l.startsWith("- "));
-    const kept = entries.slice(-maxEntries);
-    const dropped = entries.length - kept.length;
-    const text = `${head.join("\n")}\n\n${kept.join("\n")}\n`;
-    await writeFile(revPath, text, "utf8");
-    return { revPath, total: kept.length, dropped };
-}
-
 /**
  * Project-level meta config (v3): .dsh/meta/config.json — model-editable.
- * { version, revlogEntries, modelAliases, signEnabled } — live-read per call,
- * revlog cap clamped 1..200; missing or invalid values fall back to `fallback`
- * with a warning, never throw.
- *
- * `signEnabled` (Owner 2026-10-29): the sign tool's per-PROJECT switch.
- *   - boolean in the project file -> wins (the Settings section writes it)
- *   - absent / non-boolean        -> `fallback.signEnabled` (patch config, default true)
- * The tool stays registered either way; only its answer changes.
+ * { version, modelAliases } — live-read per call; missing or invalid values
+ * fall back to `fallback` with a warning, never throw.
  */
 export async function readProjectConfig(cfg, fallback = {}) {
     const result = {
         ...fallback,
-        signEnabled: fallback.signEnabled !== false,
         configWarning: undefined,
         modelAliases: {},
+        taskTypeAliases: {},
     };
     try {
         const raw = JSON.parse(await readFile(join(libRoot(workspaceScopedCfg(cfg)), "meta", "config.json"), "utf8"));
-        const entries = raw?.revlogEntries;
-        if (Number.isInteger(entries) && entries >= 1 && entries <= 200) {
-            result.revlogEntries = entries;
-        } else {
-            result.configWarning = `revlogEntries invalid (${JSON.stringify(entries) ?? "missing"}) — using ${fallback.revlogEntries}`;
-        }
-        if (typeof raw?.signEnabled === "boolean") result.signEnabled = raw.signEnabled;
         // v4 (Owner 2026-11-04): the two subagent switches are project-file truth, so
         // the Settings column must read the FILE, not the instance fallback.
         if (typeof raw?.bootstrapSubagents === "boolean") result.bootstrapSubagents = raw.bootstrapSubagents;
@@ -675,12 +612,29 @@ export async function readProjectConfig(cfg, fallback = {}) {
         // Identity aliases are independent of revlogEntries: a bad cap must not
         // silently drop a valid alias table (and vice versa).
         result.modelAliases = normalizeAliases(raw?.modelAliases);
+        // Task-type aliases (Owner 2026-11-16): alias name -> canonical type, one hop.
+        // Same shape and same drop-junk discipline as modelAliases.
+        result.taskTypeAliases = normalizeAliases(raw?.taskTypeAliases);
     } catch {
         result.configWarning = "no/invalid .dsh/meta/config.json — using defaults";
     }
     return result;
 }
 
+
+/**
+ * Task-type alias hop (Owner 2026-11-16): `.dsh/meta/config.json` `taskTypeAliases`
+ * maps an owner-facing name (e.g. 插件) onto the canonical folder name (plugin).
+ * ONE hop by design — an alias chain would make the type list depend on order.
+ * Unknown names pass through unchanged: callers keep their existing error paths.
+ */
+export function resolveTaskTypeAlias(aliases, name) {
+    const raw = typeof name === "string" ? name.trim() : "";
+    if (raw === "") return raw;
+    const map = aliases !== null && typeof aliases === "object" && !Array.isArray(aliases) ? aliases : {};
+    const hit = typeof map[raw] === "string" ? map[raw].trim() : "";
+    return hit === "" ? raw : hit;
+}
 /** SINGLE BOM-strip choke point (H round 9): every text consumer (read, search,
  * write disk-recheck, revlog) sees stripped text, so all hashes agree even when a
  * foreign process re-adds a BOM. Strips ALL leading U+FEFF (stacked-BOM robust). */

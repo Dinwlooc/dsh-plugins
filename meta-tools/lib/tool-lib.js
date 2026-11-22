@@ -1,0 +1,490 @@
+/**
+ * tool-lib — the workspace custom-tool library: scan -> docs -> cached page -> run.
+ *
+ * Why: .dsh/custom_tools is the workspace's shared kit, but a model had to know
+ * file paths and read sources to use it. This module derives a doc entry from
+ * each tool file's HEADER COMMENT plus its exported function signatures, mirrors
+ * the FOLDER STRUCTURE into markdown headings (task type > group > tool), and
+ * caches the parse outside the scanned tree so a stable tool is not re-read.
+ *
+ * Single producer: scanLibrary() is the only place that says "which tools
+ * exist"; the doc pages, the cache and the index validators all consume its
+ * output instead of re-parsing sources.
+ */
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { readFile, readdir, rm, stat, mkdir, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { composeTaskTypes, libRoot, readProjectConfig, resolveRootCfg, resolveTaskTypeAlias } from './library.js';
+import { MESSAGES, render as fill } from './messages.js';
+
+export const GEN_VERSION = 4;
+const SKIP_DIRS = new Set(['node_modules', '__pycache__', '.git', '.tmp', 'legacy-route']);
+const SRC_RE = /\.(?:mjs|py)$/;
+
+export function sha1(text) { return createHash('sha1').update(text).digest('hex').slice(0, 16); }
+export function safeName(name) { return name.replace(/[\\/\\\\:*?"<>|]/g, '_') || '_'; }
+
+function stripComment(line) {
+    return line.replace(/^\s*(?:\/\/(?!\/)|\/?\*+|#+)\s?/, '').replace(/\s*\*\/$/, '').trim();
+}
+
+/** Header comment: py docstring / leading # lines, mjs leading // or block comment. */
+export function parseHeader(text) {
+    const lines = text.split(/\r?\n/);
+    let i = 0;
+    while (i < lines.length && /^\s*#!/.test(lines[i])) i++;
+    while (i < lines.length && /^\s*#/.test(lines[i]) && /coding[:=]/.test(lines[i])) i++;
+    const body = [];
+    if (i < lines.length && /^\s*(?:"""|''')/.test(lines[i])) {
+        const q = lines[i].trim().slice(0, 3);
+        const first = lines[i].trim().slice(3);
+        if (first.length > 0) body.push(first);
+        i++;
+        while (i < lines.length && !lines[i].includes(q)) { body.push(lines[i]); i++; }
+    } else if (i < lines.length && /^\s*\/\*/.test(lines[i])) {
+        const first = stripComment(lines[i].replace(/^\s*\/\*+/, ''));
+        if (first.length > 0) body.push(first);
+        i++;
+        while (i < lines.length && !lines[i].includes('*/')) { body.push(stripComment(lines[i])); i++; }
+    } else {
+        while (i < lines.length && /^\s*(?:\/\/|#)/.test(lines[i])) {
+            const t = stripComment(lines[i]);
+            if (t.length > 0) body.push(t);
+            i++;
+            if (body.length > 0 && i < lines.length && !/^\s*(?:\/\/|#)/.test(lines[i])) break;
+        }
+    }
+    const clean = body.map((l) => l.trim()).filter((l) => l.length > 0);
+    if (clean.length === 0) return { summary: '', detail: '', usage: '' };
+    const first = clean[0].replace(/^[\w.-]+\.(?:mjs|js|py)\s*[—\-:]\s*/, '').trim();
+    // The usage marker may carry a parenthetical before the colon (用法（run_code）：), and the
+    // snippet usually continues on the next few comment lines. Both are part of the answer to
+    // "how do I call this", so the block is joined instead of dropping everything after line one.
+    const at = clean.findIndex((l) => USAGE_MARK.test(l));
+    let usage = '';
+    const consumed = new Set();
+    if (at >= 0) {
+        const head = clean[at].replace(USAGE_MARK, '').trim();
+        const tail = [];
+        for (let j = at + 1; j < clean.length; j++) {
+            if (USAGE_STOP.test(clean[j])) break;
+            tail.push(clean[j]);
+            consumed.add(j);
+        }
+        consumed.add(at);
+        usage = [head].concat(tail).filter((l) => l.length > 0).join(' ');
+    }
+    const detail = clean.slice(1).filter((l, i) => !consumed.has(i + 1)).join(' ').slice(0, 600);
+    return { summary: first.slice(0, 200), detail, usage: usage.slice(0, 400) };
+}
+
+/** 用法/使用/Usage marker: an optional parenthetical may sit between the word and the colon. */
+const USAGE_MARK = /^\s*(?:用法|使用|Usage|USAGE|CLI)\s*(?:[（(][^）)]*[）)])?\s*[:：]/;
+/** A header line that starts a NEW section ends the usage snippet (信封/错误码/旧别名/退出码/注意/返回/判据). */
+const USAGE_STOP = /^(?:信封|旧别名|错误码|退出码|注意|返回|判据|退出)/;
+
+function pyDocAfter(lines, index) {
+    for (let j = index + 1; j < Math.min(lines.length, index + 4); j++) {
+        const line = lines[j].trim();
+        if (line.length === 0) continue;
+        if (/^"""|^'''|^#/.test(line)) return line.replace(/^(?:"""|'''|#)/, '').replace(/"""|'''/, '').trim();
+        return '';
+    }
+    return '';
+}
+
+/** Exported / top-level function signatures; private (underscore) names skipped. */
+export function parseExports(text, isPy) {
+    const out = [];
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (isPy) {
+            const m = line.match(/^def\s+([A-Za-z]\w*)\s*\(([^)]*)\)/);
+            if (m !== null && !m[1].startsWith('_')) out.push({ name: m[1], args: m[2].trim().slice(0, 90), note: pyDocAfter(lines, i) });
+            continue;
+        }
+        const f = line.match(/^export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/);
+        if (f !== null) { out.push({ name: f[1], args: f[2].trim().slice(0, 90), note: '' }); continue; }
+        const c = line.match(/^export\s+(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=/);
+        if (c !== null) out.push({ name: c[1], args: '', note: '' });
+    }
+    return out;
+}
+
+/** Folder path IS the hierarchy: <type>/<group...>/<tool>.<ext>. */
+export function entryFromSource(relPath, text) {
+    const isPy = relPath.endsWith('.py');
+    const header = parseHeader(text);
+    const parts = relPath.split('/');
+    const file = parts[parts.length - 1];
+    return {
+        id: relPath.replace(SRC_RE, ''),
+        path: relPath,
+        type: parts.length > 1 ? parts[0] : '(root)',
+        group: parts.length > 2 ? parts.slice(1, -1).join('/') : '',
+        name: file.replace(SRC_RE, ''),
+        kind: isPy ? 'py' : 'mjs',
+        summary: header.summary,
+        detail: header.detail,
+        usage: header.usage,
+        exports: parseExports(text, isPy),
+    };
+}
+
+async function walk(dir, acc) {
+    let entries;
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { return acc; }
+    for (const e of entries) {
+        if (e.isDirectory()) {
+            if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
+            await walk(join(dir, e.name), acc);
+        } else if (SRC_RE.test(e.name)) acc.push(join(dir, e.name));
+    }
+    return acc;
+}
+
+function groupOf(list) {
+    const groups = new Map();
+    for (const tool of list) {
+        const key = tool.group === '' ? '(root)' : tool.group;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(tool);
+    }
+    return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+/**
+ * One export as name(args): the argument list IS the reason this line exists —
+ * a bare name sends the reader back to the source, which is exactly what the
+ * generated page is supposed to save. Constants keep their bare name.
+ */
+function signatureOf(entry) {
+    const args = typeof entry.args === 'string' ? entry.args.replace(/\s+/g, ' ').trim() : '';
+    return '`' + entry.name + (args === '' ? '' : '(' + args + ')') + '`';
+}
+
+/** Full page for one task type. Headings mirror folder depth: type > group > tool. */
+export function renderType(list, type, subtitle = '') {
+    const out = ['# ' + type, '', '> ' + list.length + ' tools' + (subtitle === '' ? '' : ' | ' + subtitle), ''];
+    for (const [group, tools] of groupOf(list)) {
+        out.push('## ' + group, '');
+        for (const tool of tools) {
+            out.push('### ' + tool.name + ' — ' + (tool.summary || '(no header comment)'), '');
+            out.push('`' + tool.id + '`');
+            if (tool.usage) out.push('', tool.usage);
+            if (tool.detail) out.push('', tool.detail);
+            if (tool.exports.length > 0) out.push('', 'functions: ' + tool.exports.map(signatureOf).join(', '));
+            out.push('');
+        }
+    }
+    return out.join('\n');
+}
+
+/** Outline keeps every heading, but one line per tool: the whole tree without the bodies. */
+export function renderOutline(list, type, subtitle = '') {
+    const out = ['# ' + type + ' (outline)', '', '> ' + list.length + ' tools' + (subtitle === '' ? '' : ' | ' + subtitle) + ' | mode=outline | narrow with group= or tool=, or mode=full', ''];
+    for (const [group, tools] of groupOf(list)) {
+        out.push('## ' + group, '');
+        for (const tool of tools) out.push('- ' + tool.name + ': ' + (tool.summary || '(no header comment)'));
+        out.push('');
+    }
+    return out.join('\n');
+}
+
+export function pagesOf(tools) {
+    const byType = new Map();
+    for (const tool of tools) {
+        if (!byType.has(tool.type)) byType.set(tool.type, []);
+        byType.get(tool.type).push(tool);
+    }
+    const pages = {};
+    for (const [type, list] of byType) pages[type] = renderType(list, type);
+    return pages;
+}
+
+async function readCache(docDir) {
+    try {
+        const raw = JSON.parse(await readFile(join(docDir, 'index.json'), 'utf8'));
+        if (raw === null || typeof raw !== 'object' || raw.v !== GEN_VERSION || !Array.isArray(raw.tools)) return null;
+        return raw;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The SINGLE producer: walk the library, parse what changed, reuse the rest.
+ * Reuse key = relative path + size + mtime + generator version, so a stable
+ * library costs one stat per file and zero reads.
+ */
+export async function scanLibrary(dir, docDir, opts = {}) {
+    const cache = opts.force === true ? null : await readCache(docDir);
+    const known = new Map(((cache === null ? [] : cache.tools) || []).map((t) => [t.path, t]));
+    const files = (await walk(dir, [])).sort();
+    const tools = [];
+    let parsed = 0;
+    let reused = 0;
+    for (const abs of files) {
+        const rel = relative(dir, abs).split(sep).join('/');
+        let st;
+        try { st = await stat(abs); } catch { continue; }
+        const prev = known.get(rel);
+        if (prev !== undefined && prev.size === st.size && prev.mtimeMs === st.mtimeMs) { tools.push(prev); reused++; continue; }
+        let text;
+        try { text = await readFile(abs, 'utf8'); } catch { continue; }
+        const entry = entryFromSource(rel, text);
+        entry.size = st.size;
+        entry.mtimeMs = st.mtimeMs;
+        entry.hash = sha1(text);
+        parsed++;
+        tools.push(entry);
+    }
+    return { dir, docDir, tools, parsed, reused };
+}
+
+export async function saveCache(scanned) {
+    await mkdir(scanned.docDir, { recursive: true });
+    await writeFile(join(scanned.docDir, 'index.json'),
+        JSON.stringify({ v: GEN_VERSION, at: new Date().toISOString(), tools: scanned.tools }, null, 1) + '\n', 'utf8');
+    const pages = pagesOf(scanned.tools);
+    const keep = new Set(Object.keys(pages).map((type) => safeName(type) + '.md'));
+    // A renamed or emptied type leaves a stale page behind; serving it would describe
+    // folders that no longer exist. Only the pages this scan produced may stay.
+    let stale = 0;
+    try {
+        for (const name of await readdir(scanned.docDir)) {
+            if (!name.endsWith('.md') || keep.has(name)) continue;
+            await rm(join(scanned.docDir, name), { force: true });
+            stale++;
+        }
+    } catch { /* no cache dir yet */ }
+    for (const [type, markdown] of Object.entries(pages)) {
+        await writeFile(join(scanned.docDir, safeName(type) + '.md'), markdown, 'utf8');
+    }
+    return { pages: Object.keys(pages), stale };
+}
+
+/** Resolve a tool reference: full id, exact path, bare name, or unique suffix. */
+export function findTool(tools, wanted) {
+    const key = String(wanted).replace(SRC_RE, '').replace(/^\.?\//, '');
+    return tools.find((t) => t.id === key || t.path === wanted)
+        || tools.find((t) => t.name === key)
+        || tools.find((t) => t.id.endsWith('/' + key))
+        || null;
+}
+function text(message) { return [{ type: 'text', text: message }]; }
+
+/**
+ * A top-level folder is either a REGISTERED task type (routable, from the same
+ * registry meta_route uses), the shared area for cross-type tools, or
+ * unclassified. The folder name IS the type label, so the doc heading and the
+ * classification can never disagree.
+ */
+export function classifyType(type, registered, shared) {
+    if (registered.has(type)) return 'type';
+    if (shared.has(type)) return 'shared';
+    return 'unclassified';
+}
+
+const MARK = { type: 'registered task type', shared: 'shared (cross-type)', unclassified: 'UNCLASSIFIED — not a registered task type and not the shared area' };
+
+/** Run one indexed tool: argv array, no shell, pinned cwd, hard timeout. */
+function runTool({ exe, file, argv, cwd, timeoutMs }) {
+    return new Promise((resolve) => {
+        const started = Date.now();
+        let out = '';
+        let child;
+        try {
+            child = spawn(exe, [file, ...argv], { cwd, shell: false, windowsHide: true });
+        } catch (error) {
+            resolve({ code: 'OK', exit: -1, ms: 0, output: 'spawn failed: ' + (error === null || error === undefined ? '' : error.message) });
+            return;
+        }
+        const timer = setTimeout(() => { try { child.kill(); } catch { /* already gone */ } }, timeoutMs);
+        const CAP = 20000;
+        const push = (tag) => (chunk) => {
+            const room = CAP - out.length;
+            if (room <= 0) return;
+            const text = chunk.toString('utf8');
+            out += room >= text.length ? (tag + text) : (tag + text.slice(0, room));
+        };
+        child.stdout.on('data', push(''));
+        child.stderr.on('data', push('[stderr] '));
+        child.on('error', (error) => {
+            clearTimeout(timer);
+            resolve({ code: 'OK', exit: -1, ms: Date.now() - started, output: 'spawn failed: ' + error.message });
+        });
+        child.on('close', (exit) => {
+            clearTimeout(timer);
+            const code = exit === 0 ? 'OK' : 'TOOL_FAILED';
+            resolve({ code, exit: exit === null ? -1 : exit, ms: Date.now() - started, output: out.trimEnd() });
+        });
+    });
+}
+
+export function createCustomToolTool(ctx, cfg) {
+    async function paths(exec) {
+        const rcfg = await resolveRootCfg(ctx, exec, cfg);
+        const base = libRoot(rcfg);
+        return { dir: join(base, 'custom_tools'), docDir: join(base, '.cache', 'tool-docs'), root: rcfg.root, rcfg };
+    }
+
+    /** Registered task types + the shared-area folder names (config, default both spellings). */
+    async function classification(rcfg) {
+        let registered = new Set();
+        try { registered = new Set(await composeTaskTypes(rcfg)); } catch { /* no registry yet */ }
+        const shared = new Set(String(cfg.custToolSharedDirs ?? 'shared,公共区').split(',').map((s) => s.trim()).filter(Boolean));
+        return { registered, shared };
+    }
+
+    async function loaded(exec, force) {
+        const p = await paths(exec);
+        const scanned = await scanLibrary(p.dir, p.docDir, { force });
+        // The cache is an optimisation, not a precondition: this page is already correct in
+        // memory. A failed write (denied folder, read-only checkout, generator-version bump on
+        // a stale tree) must not turn "show me the tools" into a tool error.
+        if (scanned.parsed > 0 || force) {
+            try { await saveCache(scanned); } catch { /* serve the live scan */ }
+        }
+        return { ...p, ...scanned, ...(await classification(p.rcfg)) };
+    }
+
+    function typesOf(tools) {
+        const counts = new Map();
+        for (const tool of tools) counts.set(tool.type, (counts.get(tool.type) || 0) + 1);
+        return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([type, count]) => ({ type, count }));
+    }
+
+    return {
+        name: 'custom_tool',
+        description: 'Workspace custom-tool library (.dsh/custom_tools) by TASK TYPE: list the task types (or the tool NAMES of one type), show a generated doc (header comment + exported signatures, headings mirror the folders), or run one tool. Docs come from a cache keyed by file size+mtime+generator version, so unchanged tools are never re-parsed. Long doc pages come back as an outline (mode=outline) so you can narrow with group= or tool= instead of pulling everything at once. op=run executes a listed .mjs/.py from the workspace root with an argv array, no shell, and a timeout.',
+        parameters: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+                op: { type: 'string', enum: ['list', 'show', 'run', 'refresh'], description: 'list (default): type inventory (folder + count); pass type= for that folder tree as bare tool NAMES (no summaries) | show: one doc page | run: execute one tool | refresh: rescan and rewrite the cache' },
+                type: { type: 'string', description: 'task-type folder to limit to (e.g. plugin, or its alias 插件). Omit for the type inventory' },
+                group: { type: 'string', description: 'show: one function group inside the type' },
+                tool: { type: 'string', description: 'show/run: tool id, path, or bare name (e.g. 插件/audit/cache-audit or cache-audit)' },
+                mode: { type: 'string', enum: ['auto', 'full', 'outline'], description: 'show: auto (default) falls back to an outline above the configured length limit' },
+                args: { type: 'array', items: { type: 'string' }, description: 'run: CLI arguments passed verbatim' },
+                timeoutMs: { type: 'number', description: 'run: timeout in ms (capped by the configured limit)' },
+            },
+        },
+        output: {
+            schema: { type: 'object' },
+            render: (args, value) => {
+                if (value === null || typeof value !== 'object') return text(fill(MESSAGES.customToolError, { code: 'EMPTY' }));
+                if (value.code !== 'OK') return text(fill(MESSAGES.customToolError, { code: value.code, hint: value.hint || '' }));
+                const op = args?.op ?? 'list';
+                if (op === 'run') return text(fill(MESSAGES.customToolRun, { id: value.id, exit: value.exit, ms: value.ms }) + '\n' + (value.output || '(no output)'));
+                if (op === 'show') return text(value.doc);
+                if (value.mode === 'types') {
+                    return text(fill(MESSAGES.customToolTypes, { n: value.types.length, m: value.total, rows: value.rows, root: value.root, hint: value.hint || '' }));
+                }
+                return text(fill(MESSAGES.customToolList, { n: value.total, rows: value.rows, cached: value.reused, root: value.root }));
+            },
+        },
+        async execute(args, exec) {
+            const op = typeof args?.op === 'string' ? args.op : 'list';
+            const lib = await loaded(exec, op === 'refresh');
+            if (lib.tools.length === 0) return { code: 'EMPTY_LIBRARY', hint: lib.dir };
+            const pcfg = await readProjectConfig(lib.rcfg);
+            const rawType = typeof args?.type === 'string' && args.type !== '' ? args.type : null;
+            const typeFilter = rawType === null ? null : resolveTaskTypeAlias(pcfg.taskTypeAliases, rawType);
+
+            if (op === 'list' || op === 'refresh') {
+                // No type filter = an INVENTORY, not the tree (Owner 2026-11-16). The whole
+                // tree is a wall of rows (80+ tools, one summary each) and the caller narrows
+                // anyway; the answer to "what is in here" is the TYPE LIST. Same shape as the
+                // routing inventory: name the types, let the next call name one.
+                if (typeFilter === null) {
+                    // Names only, straight off the scanned folders (Owner 2026-11-20): a wall of
+                    // one-line summaries per tool hides the layout that actually exists on disk,
+                    // and classification labels were derived from the registry rather than the tree.
+                    const types = typesOf(lib.tools).map((t) => ({ ...t, kind: classifyType(t.type, lib.registered, lib.shared) }));
+                    return {
+                        code: 'OK', total: lib.tools.length, types, reused: lib.reused, root: lib.dir, mode: 'types',
+                        taskTypeAliases: pcfg.taskTypeAliases,
+                        rows: types.map((t) => t.type + ' (' + t.count + ')').join('\n'),
+                        hint: 'pass type=<one of these> for its tool names, tool=<id> for one doc page',
+                    };
+                }
+                const scoped = lib.tools.filter((t) => t.type === typeFilter);
+                if (scoped.length === 0) return { code: 'UNKNOWN_TYPE', hint: rawType, types: typesOf(lib.tools), taskTypeAliases: pcfg.taskTypeAliases };
+                // One line per folder, one line per tool, names only: the folder path IS the
+                // hierarchy, so the listing mirrors the disk instead of restating each header.
+                const lines = [typeFilter + ' (' + scoped.length + ')'];
+                for (const [group, tools] of groupOf(scoped)) {
+                    lines.push('[' + group + '] ' + tools.length);
+                    for (const tool of tools) lines.push('  ' + tool.name);
+                }
+                return {
+                    code: 'OK', total: scoped.length, rows: lines.join('\n'), reused: lib.reused,
+                    root: lib.dir, types: typesOf(lib.tools), mode: 'tree',
+                };
+            }
+
+            if (op === 'show') {
+                const wanted = typeof args?.tool === 'string' ? args.tool : '';
+                if (wanted !== '') {
+                    const hit = findTool(lib.tools, wanted);
+                    if (hit === null) return { code: 'UNKNOWN_TOOL', hint: wanted };
+                    return { code: 'OK', doc: renderType([hit], hit.type + '/' + (hit.group === '' ? '' : hit.group + '/') + hit.name, MARK[classifyType(hit.type, lib.registered, lib.shared)]), mode: 'full', chars: 0 };
+                }
+                const type = typeFilter === null ? null : typeFilter;
+                const limitAll = Number(cfg.custToolOutlineChars ?? 4000);
+                if (type === null) {
+                    const fullAll = renderType(lib.tools, 'all');
+                    const outlineAll = args?.mode === 'outline' || (args?.mode !== 'full' && fullAll.length > limitAll);
+                    return {
+                        code: 'OK',
+                        doc: outlineAll ? renderOutline(lib.tools, 'all') : fullAll,
+                        mode: outlineAll ? 'outline' : 'full',
+                        chars: fullAll.length,
+                        types: typesOf(lib.tools),
+                    };
+                }
+                const group = typeof args?.group === 'string' && args.group !== '' ? args.group : null;
+                let list = lib.tools.filter((t) => t.type === type);
+                if (list.length === 0) return { code: 'UNKNOWN_TYPE', hint: type };
+                if (group !== null) {
+                    list = list.filter((t) => (t.group === '' ? '(root)' : t.group) === group);
+                    if (list.length === 0) return { code: 'UNKNOWN_GROUP', hint: group };
+                }
+                const title = type + (group === null ? '' : '/' + group);
+                const subtitle = MARK[classifyType(type, lib.registered, lib.shared)];
+                const full = renderType(list, title, subtitle);
+                const limit = Number(cfg.custToolOutlineChars ?? 4000);
+                const mode = args?.mode === 'full' ? 'full' : args?.mode === 'outline' ? 'outline' : (full.length > limit ? 'outline' : 'full');
+                const doc = mode === 'outline' ? renderOutline(list, title, subtitle) : full;
+                return { code: 'OK', doc, mode, chars: full.length };
+            }
+
+            if (op === 'run') {
+                const wanted = typeof args?.tool === 'string' ? args.tool : '';
+                if (wanted === '') return { code: 'USAGE', hint: 'tool is required for op=run' };
+                const hit = findTool(lib.tools, wanted);
+                if (hit === null) return { code: 'UNKNOWN_TOOL', hint: wanted };
+                const argv = Array.isArray(args?.args) ? args.args.map((a) => String(a)) : [];
+                const cap = Number(cfg.custToolTimeoutMs ?? 120000);
+                const asked = Number(args?.timeoutMs ?? cap);
+                const timeoutMs = Number.isFinite(asked) && asked > 0 ? Math.min(asked, cap) : cap;
+                const exe = hit.kind === 'py' ? String(cfg.custToolPython ?? 'python') : process.execPath;
+                // The cache lives in the workspace and is editable: never trust a path
+                // that does not resolve back under the library root.
+                const file = resolve(lib.dir, hit.path);
+                const inside = relative(lib.dir, file);
+                if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) {
+                    return { code: 'OUTSIDE_LIBRARY', hint: hit.path };
+                }
+                const result = await runTool({ exe, file, argv, cwd: lib.root, timeoutMs });
+                return { ...result, id: hit.id };
+            }
+
+            return { code: 'USAGE', hint: 'op must be list | show | run | refresh' };
+        },
+    };
+}

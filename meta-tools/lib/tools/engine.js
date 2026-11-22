@@ -6,7 +6,7 @@ import { FORCED_EAGER } from "./groups.js";
 import { BRIDGE_NAMES } from "./bridge.js";
 import { keywordSearch, searchCatalog } from "./matcher.js";
 import { applyDisclosure, budgetFor, computeDisclosure, computeTier, withManifest } from "./disclosure.js";
-import { isPtcOnlyAssembly, transportNamesIn } from "./ptc.js";
+import { isPtcOnlyAssembly, transportNamesIn, withoutPtcUndeclared } from "./ptc.js";
 import { applySdkSection, PTC_MANIFEST_HEADER, sdkSchemas } from "./sdk.js";
 import { estimateTokens } from "./catalog.js";
 import { buildGroupedManifest } from "./groups.js";
@@ -151,8 +151,10 @@ export class ToolSearchEngine {
         const tier = Math.min(computedTier, 2);
         const disclosure = computeDisclosure(entries, eager, new Set(BRIDGE_NAMES), tier, ptc ? PTC_MANIFEST_HEADER : undefined);
         const declared = sdkSchemas(disclosure.tools, name => this.ctx.tools.get(name, agent ?? undefined)?.output.schema);
-        if (ptc)
-            return withManifest(applySdkSection(assembly, declared), disclosure.manifest);
+        if (ptc) {
+            // `tool_call` 在 PTC 里必然失败（批量执行器不允许嵌套），不得声明给模型。
+            return withManifest(applySdkSection(assembly, withoutPtcUndeclared(declared)), disclosure.manifest);
+        }
         return applySdkSection(applyDisclosure(assembly, disclosure), declared);
     }
     /**

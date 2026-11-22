@@ -3,15 +3,13 @@
  *
  * Owner ruling 2026-10-29: meta-tools configuration used to be one card inside
  * Settings → General (`settings.general.item`); it is now its own settings
- * section (`settings.section`) holding every meta-tools setting:
- *   - the per-project sign switch (meta_sign ON/OFF)
- *   - the theme presets (switch / add / remove), unchanged in behaviour
+ * section (`settings.section`) holding every meta-tools setting: the knob rows
+ * (routing/boot knobs + the reasoning-summary switch, served by /api/meta-tools/knobs)
+ * and the theme presets (switch / add / remove).
  *
  * Pattern copied from the verified dsh-exploration-guard client (HTTP poll +
  * settings.section slot, hand-written module loader handshake, no host
- * primitives). The sign switch does NOT unregister the tool: it edits
- * `.dsh/meta/config.json` ("signEnabled"), and the tool answers with a
- * skip instruction instead of a signature.
+ * primitives).
  */
 window.__ModuleLoader__.load({
     id: "dsh-meta-tools",
@@ -30,9 +28,7 @@ window.__ModuleLoader__.load({
             zh: {
                 section: "Meta-tools 配置",
                 title: "Meta-tools",
-                subtitle: "元层库（.dsh）的工具与服务配置：签发开关、库主题预设。改动即时生效，不需要重装插件。",
-                signTitle: "签发（meta_sign）",
-                signHint: "关闭后 meta_sign 仍留在工具面（不卸载，避免上下文缓存失效），但每次调用只回英文报错：项目已禁用签发，并提示模型跳过签发、不要在回复正文里提及。",
+                subtitle: "元层库（.dsh）的工具与服务配置：路由/注入开关、推理摘要、库主题预设。改动即时生效，不需要重装插件。",
                 subagentPromptTitle: "子代理专用提示词",
                 subagentFileTitle: "提示词文件名",
                 subagentFileHint: "…/.dsh/meta/ 下的文件名（单个 .md，不可写路径；非法名回退 SUBAGENTS.md）",
@@ -67,9 +63,7 @@ window.__ModuleLoader__.load({
             en: {
                 section: "Meta Tools",
                 title: "Meta-tools",
-                subtitle: "Tools and services for the meta library (.dsh): the sign switch and theme presets. Changes apply immediately; no reinstall needed.",
-                signTitle: "Signing (meta_sign)",
-                signHint: "When OFF the meta_sign tool STAYS on the tool surface (never unregistered — that would invalidate the prompt cache), but every call returns an English error: signing is disabled for this project. It also tells the model to skip signing and not mention it in the reply body.",
+                subtitle: "Tools and services for the meta library (.dsh): routing/injection switches, the reasoning summary and theme presets. Changes apply immediately; no reinstall needed.",
                 subagentPromptTitle: "Subagent-only prompt",
                 subagentFileTitle: "Prompt file name",
                 subagentFileHint: "a single .md name under …/.dsh/meta/ (no path; an invalid name falls back to SUBAGENTS.md)",
@@ -250,7 +244,6 @@ window.__ModuleLoader__.load({
             const [newName, setNewName] = react.useState("");
             const [newTypes, setNewTypes] = react.useState("");
 
-            const signOn = state?.signEnabled !== false;
 const subOn = state?.bootstrapSubagents === true;
             const subPromptOn = state?.subagentPrompt !== false;
             // File-name field: type-ahead autosave (700 ms idle) + Enter/blur save, with a
@@ -298,18 +291,6 @@ const subOn = state?.bootstrapSubagents === true;
                     ),
                     h("button", { type: "button", className: "dmt-btn", onClick: reload }, t.refresh),
                 ),
-
-                h("div", { className: "dmt-row" },
-                    h("div", { className: "dmt-label" },
-                        h("span", null, t.signTitle),
-                        h("span", { className: "dmt-hint" }, t.signHint)),
-                    h("button", {
-                        type: "button",
-                        className: "dmt-toggle",
-                        "data-on": signOn,
-                        disabled: busy || state === undefined,
-                        onClick: () => void post({ signEnabled: !signOn }),
-                    }, signOn ? t.on : t.off)),
 
                 h("div", { className: "dmt-row" },
                     h("div", { className: "dmt-label" },

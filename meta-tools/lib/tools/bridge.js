@@ -107,7 +107,13 @@ export function registerBridgeTools(ctx, deps) {
                     return JSON.stringify({ ok: true, value: result.value });
                 }
                 catch (error) {
-                    return JSON.stringify({ ok: false, error: errorMessage(error) });
+                    const detail = errorMessage(error);
+                    // PTC 作用域里 `ctx.tools.execute` 属批量执行器，不允许嵌套：
+                    // 桥接调用必然以 "Tool batch execution failed" 收场。这不是可重试的
+                    // 失败，回一句能照做的话，别让模型去猜。
+                    if (/Tool batch execution failed/i.test(detail))
+                        return JSON.stringify({ ok: false, error: 'tool_call is not available inside run_code — call the tool directly instead: await tools.' + name + '({ ... }).' });
+                    return JSON.stringify({ ok: false, error: detail });
                 }
             },
         })),

@@ -120,5 +120,59 @@ let clashThrew = false;
 try { installToolSearch(clashCtx); } catch { clashThrew = true; }
 ok("name clash skips tools but keeps the freeze hook", !clashThrew && registeredOnClash === 0 && clashHooks === 1 && clashEffects === 1);
 
+// 7. strict ptc: tool_call is not declared (nested dispatch cannot work there)
+{
+    const t4 = makeTools();
+    t4.ctx.ptcSections = true;
+    const b4 = createToolSearch(t4.ctx);
+    const s8 = { session: { id: "s8", header: { cwd: process.cwd() } } };
+    const ptcAssembly = {
+        sections: [
+            { name: "tools:sdk", text: "interface ToolArgsMap {\n}" },
+            { name: "tools:ptc-only", text: "only run_code may be called directly" },
+        ],
+        tools: [{ name: "run_code" }],
+        contexts: [],
+    };
+    const assembled = await b4.engine.assemble(ptcAssembly, s8);
+    ok("ptc: the run_code transport survives", Array.isArray(assembled.tools) && assembled.tools.some((x) => x.name === "run_code"));
+    // Declaration-level rule, asserted without any renderer (stub renderer emits '').
+    const { withoutPtcUndeclared } = await import("../lib/tools/ptc.js");
+    const schemas = [{ name: "tool_search" }, { name: "tool_describe" }, { name: "tool_call" }, { name: "run_code" }];
+    const kept = withoutPtcUndeclared(schemas).map((s) => s.name);
+    ok("ptc: tool_call is dropped from the declarations", !kept.includes("tool_call"), kept.join(","));
+    ok("ptc: the other bridges stay declared", kept.includes("tool_search") && kept.includes("tool_describe"), kept.join(","));
+    ok("ptc: run_code is not filtered", kept.includes("run_code"), kept.join(","));
+    // The filter itself is unconditional; only the PTC branch applies it, so a native
+    // scope still declares tool_call. Assert that the branch is the only caller.
+    const engineSource = await (await import("node:fs/promises")).readFile(new URL("../lib/tools/engine.js", import.meta.url), "utf8");
+    const filterCalls = (engineSource.match(/withoutPtcUndeclared/g) || []).length;
+    ok("the filter is applied only on the ptc branch", filterCalls === 2, "occurrences=" + filterCalls);
+}
+
+// 8. tool_call answers an actionable message when the nested dispatch is refused
+{
+    const { registerBridgeTools } = await import("../lib/tools/bridge.js");
+    const registered = [];
+    const ctx = {
+        tools: {
+            register(tool) { registered.push(tool); return () => {}; },
+            get: (n) => ({ name: n }),
+            execute: async () => { throw new Error("Tool batch execution failed"); },
+        },
+    };
+    registerBridgeTools(ctx, {
+        search: async () => ({ matches: [], mode: "keyword" }),
+        describe: async () => undefined,
+        warm: () => {},
+        canCall: async () => true,
+        isShadowed: async () => false,
+        exists: () => true,
+    });
+    const call = registered.find((t) => t.name === "tool_call");
+    const value = await call.execute({ name: "glob", arguments: {} }, { callId: "c1", agent: undefined });
+    const parsed = JSON.parse(value);
+    ok("nested failure is explained, not echoed", parsed.ok === false && /call the tool directly/.test(parsed.error), value);
+}
 console.log(out.join("\n"));
 console.log("RESULT tool-search-fixtures: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length + (real ? " (host modules)" : " (stubs)"));

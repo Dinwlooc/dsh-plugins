@@ -4,7 +4,7 @@
  * v3.2 (Owner 2026-10-31): every body file under `.dsh/public/meta/` is a must-read
  * for EVERY task type by design, so it is injected into the system prompt once per
  * agent instead of being re-read by the model. Signing mirrors (`*.revlog.md`) and
- * knowledge papers (`NNNN-*.md`) are never part of the must-read set.
+ * knowledge papers (`<字头><三位>-*.md`, see kb.js) are never part of the must-read set.
  *
  * v4 (Owner 2026-11-04): `.dsh/meta/SUBAGENTS.md` (name configurable) is the CHILD-ONLY prompt. Its
  * prototype is the H-seat prompt `.dsh/meta/HIGH.md`, which was hand-dispatched
@@ -18,6 +18,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { normalizePromptFileName, rememberWorkspace, SUBAGENT_FILE_DEFAULT } from "./library.js";
+import { PAPER_RE } from "./kb.js";
 
 export const BOOTSTRAP_SECTION = "dsh-meta-tools:bootstrap";
 /** Sits just before the (shadowed) route pointer at 3150. */
@@ -27,8 +28,6 @@ export const SUBAGENT_SECTION = "dsh-meta-tools:subagent-prompt";
 export const SUBAGENT_ORDER = 3140;
 /** Default workspace-relative file; the NAME is Owner config (settings column). */
 export const SUBAGENT_FILE = ".dsh/meta/" + SUBAGENT_FILE_DEFAULT;
-/** Knowledge papers are `NNNN-*.md`; revlogs are the signing mirrors. */
-const PAPER_RE = /^\d{4}-.+\.md$/;
 
 /**
  * Read the injectable bodies of the strong-loaded prompt folder: `.md` only,
@@ -186,7 +185,7 @@ function sectionFor(session, cfg, dir) {
     try { origin = session?.header?.origin; } catch { origin = undefined; }
     if (origin === "subagent") {
         const sw = readProjectSwitches(dir);
-        // v4: project file wins over the instance default (same rule as signEnabled).
+        // v4: project file wins over the instance default.
         const promptOn = typeof sw.subagentPrompt === "boolean" ? sw.subagentPrompt : cfg.subagentPrompt !== false;
         const file = sw.subagentPromptFile ?? cfg.subagentPromptFile ?? SUBAGENT_FILE_DEFAULT;
         const child = promptOn ? loadSubagentPrompt(dir, file) : { text: "" };

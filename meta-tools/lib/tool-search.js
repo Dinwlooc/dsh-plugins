@@ -23,6 +23,52 @@ import { MANIFEST_CONTEXT } from "./tools/disclosure.js";
 import { SDK_SECTION } from "./tools/sdk.js";
 import { PTC_TRANSPORT_TOOL } from "./tools/ptc.js";
 
+/**
+ * Tools the catalog lists by NAME ONLY (no description line); everything else keeps
+ * its full description. Two Owner criteria (2026-11-13):
+ *   1. single-task-type tools — that type routing already explains them
+ *      (plugin_manager, plugin_market, list_agents, load_workspace_dependencies,
+ *      meta_alias/meta_theme/meta_tasktype, create_worktree, team_task_*);
+ *   2. measured call frequency below 50 across ~400 sessions;
+ *   3. the block mover (move_block): rare next to copy_block, and the user is told
+ *      its name is still listed, so the schema is the only thing lost.
+ * Kept with full descriptions on purpose: high-frequency tools, plus the text tools
+ * that stay exposed by design (replace_in_files / copy_block / replace_lines /
+ * insert_line / delete_lines / find_messages / copy_messages).
+ */
+export const NAMES_ONLY_TOOLS = new Set([
+    "plugin_manager", "plugin_market", "list_agents", "load_workspace_dependencies",
+    "meta_alias", "meta_theme", "meta_tasktype", "create_worktree",
+    "team_task_create", "team_task_list", "team_task_get", "team_task_update",
+    "present", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+    "list_subagent_models", "get_goal", "update_goal", "job_kill", "job_list",
+    "save_token_expand", "create_goal", "working_directory", "interrupt_agent", "wait_agent",
+    "move_block",
+]);
+
+/** Collapse "- name: description" to "- name" for NAMES_ONLY_TOOLS. Pure. */
+export function collapseNamesOnly(manifest, names = NAMES_ONLY_TOOLS) {
+    if (typeof manifest !== "string" || manifest === "") return manifest;
+    const re = /^- ([a-z_][a-z0-9_]*): /;
+    return manifest.split("\n").map((line) => {
+        const match = re.exec(line);
+        return match && names.has(match[1]) ? "- " + match[1] : line;
+    }).join("\n");
+}
+
+/** Apply the name-only listing to every manifest context in an assembly. */
+export function applyNamesOnly(assembly) {
+    if (!assembly || !Array.isArray(assembly.contexts)) return assembly;
+    let changed = false;
+    const contexts = assembly.contexts.map((entry) => {
+        if (!entry || entry.name !== MANIFEST_CONTEXT) return entry;
+        const text = collapseNamesOnly(entry.text);
+        if (text === entry.text) return entry;
+        changed = true;
+        return { ...entry, text };
+    });
+    return changed ? { ...assembly, contexts } : assembly;
+}
 /** run_code and the bridge itself are never invoked through the bridge. */
 const BLOCKED_FROM_BRIDGE = new Set([...BRIDGE_NAMES, ...MANAGEMENT_NAMES, "skill", PTC_TRANSPORT_TOOL]);
 
@@ -174,7 +220,8 @@ export function installToolSearch(ctx, built = createToolSearch(ctx)) {
         const settled = await next();
         if (config.enabled === "off") return settled;
         const assembled = await engine.assemble(settled, context?.scope);
-        return freezeManifest(assembled, freezeScopeOf(context), frozen);
+        // Name-only listing runs BEFORE the freeze so the frozen text is the slim one.
+        return freezeManifest(applyNamesOnly(assembled), freezeScopeOf(context), frozen);
     }), "dsh-meta-tools: tool-search disclosure");
 
     // Never take the whole meta-tools plugin down over a name clash: another
