@@ -35,7 +35,7 @@ function decode(file) {
 
 const file = process.argv[2];
 const apply = process.argv.includes('--apply');
-if (!file) { console.error('usage: node repair-empty-toolcall.mjs <session.v4.jsonl.zstd> [--apply]'); process.exit(2); }
+if (!file) { console.error('usage: node repair-empty-toolsafe_call.mjs <session.v4.jsonl.zstd> [--apply]'); process.exit(2); }
 
 const text = decode(file);
 const lines = text.split('\n').filter((l) => l.length > 0);

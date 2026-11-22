@@ -14,7 +14,7 @@
 | `find-recent-breakage.mjs` | 找最近 3 小时内出过回合错误或空 id 的会话，打印形态与尾部事件 | 只读 |
 | `analyze-session-tail.mjs <会话文件>` | 打印声明过的 tool call 与其结果、孤儿列表、尾部事件 | 只读 |
 | `analyze-loop.mjs <会话文件>` | 重复/循环统计 | 只读 |
-| `repair-empty-toolcall.mjs <会话文件> [--apply]` | 删掉空 id 的 tool-call 块与配对的 `tool/call` 行 | 需 `--apply` |
+| `repair-empty-toolsafe_call.mjs <会话文件> [--apply]` | 删掉空 id 的 tool-call 块与配对的 `tool/call` 行 | 需 `--apply` |
 
 ## 修复脚本的安全约束
 
@@ -26,8 +26,8 @@
 
 ```bash
 node scan-all-sessions.mjs "$DSH_HOME/sessions"
-node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd"          # 预演
-node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd" --apply  # 执行
+node repair-empty-toolsafe_call.mjs "<path>/session.v4.jsonl.zstd"          # 预演
+node repair-empty-toolsafe_call.mjs "<path>/session.v4.jsonl.zstd" --apply  # 执行
 ```
 
 需要 Node ≥ 18（用到 `zlib.zstdDecompressSync`，Node 22+ 自带）。
