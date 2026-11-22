@@ -1,6 +1,25 @@
-# Host-only bundle: registers five model-facing tools through ctx.tools.
+# Host-only bundle: registers the model-facing text tools through ctx.tools.
 # `insert:` is required. A bare `- id:` only patches an existing row and produces none,
 # which shows as installed but leaves no host entry (no tools, no diff).
+#
+# shaping.* = .md/.gd read + write shaping. This plugin is its ONLY host (it used to
+# live in dsh-exploration-guard and godot-creator, one copy per extension, two writers
+# for the same read). Every key below is the default; never-worse applies to all of them:
+# a shape is only used when it is actually smaller than the text it replaces.
 - insert:
     - id: file-ops
       name: 'dsh-file-ops'
+      config:
+        shaping:
+          enabled: true            # master switch for all shaping
+          mdOutline: true          # full read of a large .md/.mdx -> heading outline
+          gdOutline: true          # full read of a large .gd -> member list (+ ## docs)
+          verifyRegion: true       # re-read right after an edit -> that edit's window
+          grepSummary: true        # grep with many hits -> per-file index + spill pointer
+          minLines: 80             # .md outline only above this line count
+          gdMinLines: 20           # .gd outline only above this line count
+          verifyRegionLines: 24    # total lines of the edit-verification window
+          grepSummaryAfter: 80     # summarise only when a grep shows at least this many hits
+          grepPerFile: 3           # hits quoted per file in a grep summary
+          editAnchorTtlMs: 1200000 # how long an edit anchor stays eligible for a verify window
+          gdDocComments: true      # show the ## doc comment above each .gd member

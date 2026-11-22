@@ -3,10 +3,11 @@
 // every transform and every read, and never writes to disk itself.
 import path from 'node:path';
 import {
-  copyBlock, deleteLines, findSentences, moveBlockInFile, replaceWord,
-  swapAcrossFiles, swapInFile, need,
+  applySpans, blockLines, copyBlock, deleteLines, insertLines, matchSpans, matchVariants, moveBlockInFile,
+  previewWindow, replaceLines, replaceWord, need,
 } from './core.js';
 import { listFiles, readText, statStamp } from './fsops.js';
+import { eolInfo, parseText } from './core.js';
 
 export function relative(root, abs) {
   const rel = path.relative(root, abs);
@@ -114,22 +115,117 @@ export function createEngine(host) {
     const base = await root();
     const dir = resolvePath(base, args.dir, 'dir');
     need(typeof args.ext === 'string' && args.ext.length > 0, 'ext must be a non-empty suffix such as .gd');
-    need(typeof args.match === 'string' && args.match.length > 0, 'match must be a non-empty string');
+    const variants = matchVariants(args.match);
+    const preview = args.preview === true;
+    // A missing replacement in commit mode would silently delete every hit, so it fails loud.
+    need(preview || typeof args.replacement === 'string', 'replacement must be a string unless preview is true');
     const replacement = typeof args.replacement === 'string' ? args.replacement : '';
     const files = listFiles(dir, args.ext);
     const changed = [];
+    const rows = [];
     let total = 0;
     for (const file of files) {
       const read = await readTracked(file);
-      const outcome = replaceWord(read.text, args.match, replacement);
-      if (outcome.hits === 0) continue;
-      const via = await commit(file, read.text, outcome.text, read.stamp);
-      total += outcome.hits;
-      changed.push({ file: relative(base, file), hits: outcome.hits, via });
+      const spans = matchSpans(read.text, variants);
+      if (spans.length === 0) continue;
+      total += spans.length;
+      const rel = relative(base, file);
+      if (preview) {
+        for (const span of spans) {
+          const win = previewWindow(read.text, span.start, span.end);
+          rows.push({
+            file: rel, line: win.line, before: win.before, after: win.after,
+            lead: win.lead, trail: win.trail, matched: span.text, replacement,
+          });
+        }
+        changed.push({ file: rel, hits: spans.length });
+        continue;
+      }
+      const via = await commit(file, read.text, applySpans(read.text, spans, replacement), read.stamp);
+      changed.push({ file: rel, hits: spans.length, via });
     }
-    return { op: 'replaceInFiles', dir: relative(base, dir), scanned: files.length, total, files: changed };
+    return { op: 'replaceInFiles', dir: relative(base, dir), scanned: files.length, total, preview, files: changed, rows };
   }
 
+  /** Range overwrite: cut `start`..`end`, insert the replacement, never restate the old lines. */
+  async function replaceRange(args) {
+    const base = await root();
+    const dstAbs = resolvePath(base, args.target, 'target');
+    let block;
+    let from;
+    if (typeof args.src === 'string' && args.src.length > 0) {
+      const srcAbs = resolvePath(base, args.src, 'src');
+      const srcRead = await readTracked(srcAbs);
+      block = copyBlock(srcRead.text, Number(args.src_start), Number(args.src_end), '', { dstLine: 1, mode: 'insert' }).block;
+      from = relative(base, srcAbs) + ' lines ' + Number(args.src_start) + '-' + Number(args.src_end);
+    } else {
+      block = blockLines(args.text === undefined ? '' : args.text);
+      from = 'inline text';
+    }
+    const dstRead = await readTracked(dstAbs).catch((error) => {
+      const detail = error && error.message ? error.message : String(error);
+      if (detail.startsWith('not found:')) return { text: '', stamp: undefined };
+      throw error;
+    });
+    // 等量行修改（Owner 定）：目标区间有几行，就只写几行。
+    // 少写的用空行补齐、多写的裁掉，且**不阻止写入**——只在报告里写明补偿动作。
+    // 区间为 end = start - 1（0 行）时，任何写入都属溢出，全部裁掉。
+    const start = Number(args.start);
+    const end = Number(args.end);
+    const slots = Math.max(0, end - start + 1);
+    let adjustment = null;
+    if (block.length < slots) {
+      adjustment = { kind: 'blank', n: slots - block.length };
+      block = block.concat(new Array(slots - block.length).fill(''));
+    } else if (block.length > slots) {
+      adjustment = { kind: 'trim', n: block.length - slots };
+      block = block.slice(0, slots);
+    }
+    const outcome = replaceLines(dstRead.text, start, end, block);
+    const via = await commit(dstAbs, dstRead.text, outcome.text, dstRead.stamp);
+    return {
+      op: 'replaceRange', to: relative(base, dstAbs), start, end,
+      removed: outcome.removed, inserted: block.length, slots, adjustment, from, via,
+    };
+  }
+
+  /** 行删除：整段搬走，不做替换，也不要求调用方给出原文本。 */
+  async function deleteRange(args) {
+    const base = await root();
+    const abs = resolvePath(base, args.target, 'target');
+    const read = await readTracked(abs);
+    const start = Number(args.start);
+    const end = Number(args.end);
+    const last = Number.isInteger(end) ? end : parseText(read.text).lines.length;
+    const outcome = deleteLines(read.text, start, last);
+    const via = await commit(abs, read.text, outcome.text, read.stamp);
+    const after = parseText(outcome.text).lines;
+    return {
+      op: 'deleteLines', to: relative(base, abs), start, end: last,
+      removed: last - start + 1, remaining: after.length,
+      head: after.length >= start ? after[start - 1].trim().slice(0, 5) : '',
+      via,
+    };
+  }
+
+  /** 纯插入：在 line 之前插入 block（可多行），原 line 及其后整体下移，一行都不删。 */
+  async function insertAt(args) {
+    const base = await root();
+    const abs = resolvePath(base, args.target, 'target');
+    const block = blockLines(args.text === undefined ? '' : args.text);
+    need(block.length > 0, 'nothing to insert: pass non-empty text');
+    const read = await readTracked(abs).catch((error) => {
+      const detail = error && error.message ? error.message : String(error);
+      if (detail.startsWith('not found:')) return { text: '', stamp: undefined };
+      throw error;
+    });
+    const outcome = insertLines(read.text, Number(args.line), block);
+    const via = await commit(abs, read.text, outcome.text, read.stamp);
+    return {
+      op: 'insertLines', to: relative(base, abs), line: Number(args.line),
+      inserted: outcome.inserted, shiftedHead: outcome.shiftedHead, shifted: outcome.shifted, via,
+    };
+  }
   async function copy(args) {
     const base = await root();
     const srcAbs = resolvePath(base, args.src, 'src');
@@ -186,64 +282,5 @@ export function createEngine(host) {
     };
   }
 
-  async function swap(args) {
-    const base = await root();
-    const srcAbs = resolvePath(base, args.src, 'src');
-    const dstAbs = resolvePath(base, args.dst, 'dst');
-    const start = Number(args.src_start);
-    const end = Number(args.src_end);
-    const targetLine = Number(args.dst_line);
-    const srcRead = await readTracked(srcAbs);
-    if (srcAbs === dstAbs) {
-      const outcome = swapInFile(srcRead.text, start, end, targetLine);
-      const via = await commit(srcAbs, srcRead.text, outcome.text, srcRead.stamp);
-      return {
-        op: 'swapBlocks', lines: outcome.block.length, from: relative(base, srcAbs), to: relative(base, srcAbs),
-        start, end, at: targetLine, via, inPlace: true,
-      };
-    }
-    const dstRead = await readTracked(dstAbs);
-    const outcome = swapAcrossFiles(srcRead.text, start, end, dstRead.text, targetLine);
-    const viaSrc = await commit(srcAbs, srcRead.text, outcome.srcText, srcRead.stamp);
-    let viaDst;
-    try {
-      viaDst = await commit(dstAbs, dstRead.text, outcome.dstText, dstRead.stamp);
-    } catch (error) {
-      const restored = await restore(srcAbs, outcome.srcText, srcRead.text);
-      throw new Error('swapping the destination failed (' + (error && error.message ? error.message : String(error)) + '); source '
-        + (restored === true ? 'restored to its previous content' : 'NOT restored (' + restored + ')'));
-    }
-    return {
-      op: 'swapBlocks', lines: outcome.block.length, from: relative(base, srcAbs), to: relative(base, dstAbs),
-      start, end, at: targetLine, via: viaSrc + '+' + viaDst, inPlace: false,
-    };
-  }
-
-  async function sentences(args) {
-    const base = await root();
-    const dir = resolvePath(base, args.dir, 'dir');
-    need(typeof args.ext === 'string' && args.ext.length > 0, 'ext must be a non-empty suffix such as .gd');
-    need(typeof args.needle === 'string' && args.needle.length > 0, 'needle must be a non-empty string');
-    const pageSize = 10;
-    const files = listFiles(dir, args.ext);
-    const hits = [];
-    for (const file of files) {
-      const text = readText(file);
-      for (const hit of findSentences(text, args.needle)) {
-        hits.push({ file: relative(base, file), line: hit.line, sentence: hit.sentence });
-      }
-    }
-    hits.sort((x, y) => (x.file < y.file ? -1 : x.file > y.file ? 1 : x.line - y.line));
-    const pages = Math.max(1, Math.ceil(hits.length / pageSize));
-    const asked = args.page === undefined ? 1 : Number(args.page);
-    need(Number.isInteger(asked) && asked >= 1, 'page must be an integer >= 1');
-    const page = Math.min(asked, pages);
-    return {
-      op: 'findSentences', dir: relative(base, dir), scanned: files.length,
-      total: hits.length, pages, page, asked, pageSize,
-      hits: hits.slice((page - 1) * pageSize, page * pageSize),
-    };
-  }
-
-  return { replaceInFiles, copy, move, swap, sentences };
+  return { replaceInFiles, replaceRange, deleteRange, insertAt, copy, move };
 }

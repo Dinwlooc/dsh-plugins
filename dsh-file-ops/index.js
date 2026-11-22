@@ -1,4 +1,4 @@
-// index.js — five model-facing file tools over one file or a whole tree.
+// index.js — eleven model-facing file tools over one file or a whole tree.
 //
 // Writes go through ctx.fs (the mounted backend: atomic, sandbox-guarded, version-checked) and the
 // tool presents a diff card itself, the same contract @deepseek-ai/dsh-tool-fs uses:
@@ -6,12 +6,16 @@
 // Observation is kept honest: each file is observed through ctx.fs before it is mutated, and the
 // resulting version is recorded on fs/observed so later edits by any tool see a fresh version.
 import path from 'node:path';
-import { createEngine, minimalChunk, relative } from './lib/engine.js';
+import { createEngine, minimalChunk, relative, resolvePath } from './lib/engine.js';
+import { formatBlocks, readMessage, searchMessages, selectMessages, splice } from './lib/transcript.js';
+import { normalizeShaping, registerShaping } from './lib/shaping/register.js';
 
 export const name = 'dsh-file-ops';
 export const inject = ['tools', 'fs', 'workingDirectory'];
 
 const LIST_LIMIT = 20;
+const PREVIEW_LIMIT = 40;
+const DRY_LIMIT = 10;
 
 const OUTPUT = {
   schema: { type: 'string' },
@@ -20,7 +24,7 @@ const OUTPUT = {
     const key = keyOf(args);
     const diffs = DIFFS.get(key);
     DIFFS.delete(key);
-    return diffs && diffs.length > 0 ? { diffs } : undefined;
+    return diffs && diffs.length > 0 ? { diffs } : {};
   },
 };
 
@@ -130,12 +134,12 @@ function wrap(handler) {
   };
 }
 
-function run(handler) {
+function runWith(handler) {
   return wrap(async (args, exec) => {
     const root = await workspaceRoot(ctx_ref, exec);
     const host = fsHost(ctx_ref, exec, root);
     const engine = createEngine(host);
-    const text = await handler(engine, args, root);
+    const text = await handler({ engine, host, args, exec, root });
     const diffs = host.changes();
     if (diffs.length > 0) {
       const key = keyOf(args);
@@ -146,16 +150,36 @@ function run(handler) {
   });
 }
 
+function run(handler) {
+  return runWith(({ engine, args, root }) => handler(engine, args, root));
+}
+
+/** The live session behind this call: the executing agent owns it, the store is only a fallback. */
+function sessionOf(ctx, exec) {
+  const agent = exec && exec.agent;
+  if (agent && agent.session) return agent.session;
+  if (agent && typeof agent.snapshotEvents === 'function') return agent;
+  try {
+    const store = ctx && typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+    const id = agent && (agent.sessionId || (agent.id && typeof agent.id === 'string' ? agent.id : undefined));
+    if (store && typeof store.get === 'function' && id) return store.get(id);
+  } catch { /* fall through */ }
+  return undefined;
+}
+
 let ctx_ref = null;
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   ctx_ref = ctx;
   const disposers = createTools(ctx).map((definition) => ctx.tools.register(definition));
+  // .md/.gd 读写整形：本插件是唯一宿主（见 lib/shaping/register.js 文件头）。
+  disposers.push(registerShaping(ctx, normalizeShaping(config.shaping)));
   return () => { for (const dispose of disposers) dispose(); };
 }
 
 function createTools(ctx) {
-  return [createReplace(ctx), createCopy(ctx), createMove(ctx), createSwap(ctx), createSentences(ctx)];
+  return [createReplace(ctx), createCopy(ctx), createMove(ctx),
+    createReplaceLines(ctx), createInsertLine(), createDeleteLines(), createFindMessages(), createContextCopy()];
 }
 
 function blockReport(verb, outcome) {
@@ -193,23 +217,34 @@ function withPosition(base, extra) {
 function createReplace() {
   return {
     name: 'replace_in_files',
-    description: 'Replace every whole-word, case-sensitive occurrence of a literal string in all files with one suffix under a directory, subdirectories included. Returns the hit count per changed file. An empty replacement deletes the match.',
+    description: 'Use when the same literal edit lands in many files of one suffix (rename a symbol, swap a term across the docs). `match` takes one spelling or an array of alternatives for the same target; the longest spelling wins. Case-sensitive, byte for byte, and the word boundary is ASCII-only, so a CJK spelling matches every substring. `preview: true` reports every hit with its context and writes nothing.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         dir: { type: 'string', description: 'Directory to scan, relative to the workspace root.' },
         ext: { type: 'string', description: 'File suffix to include, for example .gd. Only this exact suffix is visited.' },
-        match: { type: 'string', description: 'Literal text to find. Case-sensitive; the match must not touch a letter, digit or underscore on either side.' },
-        replacement: { type: 'string', description: 'Literal replacement text. Pass an empty string to delete the matches.' },
+        match: { type: ['string', 'array'], items: { type: 'string' }, description: 'One literal spelling to find, or an array of alternative spellings of the same target (all get the same replacement). Matched byte for byte. Case-sensitive; a hit must not touch an ASCII letter, digit or underscore on either side. The boundary is ASCII-only: a spelling made of CJK characters has no word boundary, so it matches every occurrence of that substring, including inside longer words.' },
+        preview: { type: 'boolean', description: 'Report every hit with up to 7 words of context on each side (characters of the surrounding words are cut at punctuation once the side holds 3 or more words; never fewer than 2) and write nothing. Defaults to false.' },
+        replacement: { type: 'string', description: 'Literal replacement text, used verbatim (no $1 expansion). Pass an empty string to delete the matches. Required unless preview is true, where omitting it lets you inspect the hits before choosing one.' },
       },
-      required: ['dir', 'ext', 'match', 'replacement'],
+      required: ['dir', 'ext', 'match'],
     },
     output: OUTPUT,
     presentResult: diffCard('Replace in files'),
     execute: run(async (engine, args) => {
       const outcome = await engine.replaceInFiles(args);
       if (outcome.total === 0) return 'no match: 0 hit(s) in ' + outcome.scanned + ' file(s) under ' + outcome.dir;
+      if (outcome.preview) {
+        const head = 'would replace: ' + outcome.total + ' hit(s) in ' + outcome.files.length + ' of '
+          + outcome.scanned + ' file(s) under ' + outcome.dir + ' (nothing written)';
+        const rows = outcome.rows.slice(0, PREVIEW_LIMIT).map((row) => '  ' + row.file + ':' + row.line + '  '
+          + (row.lead ? '…' : '') + (row.before ? row.before + ' ' : '')
+          + '⟦' + row.matched + '⟧→⟦' + row.replacement + '⟧'
+          + (row.after ? ' ' + row.after : '') + (row.trail ? '…' : ''));
+        if (outcome.rows.length > PREVIEW_LIMIT) rows.push('  ... and ' + (outcome.rows.length - PREVIEW_LIMIT) + ' more hit(s)');
+        return head + '\n' + rows.join('\n');
+      }
       const shown = outcome.files.slice(0, LIST_LIMIT).map((row) => '  ' + row.file + '  x' + row.hits);
       if (outcome.files.length > LIST_LIMIT) shown.push('  ... and ' + (outcome.files.length - LIST_LIMIT) + ' more file(s)');
       return outcome.total + ' replacement(s) in ' + outcome.files.length + ' of ' + outcome.scanned + ' file(s)\n' + shown.join('\n');
@@ -220,7 +255,7 @@ function createReplace() {
 function createCopy() {
   return {
     name: 'copy_block',
-    description: 'Copy a contiguous line range from one file and place it at a target line of another file, or of the same file. Insert mode keeps the target lines; overwrite mode replaces as many target lines as the copied block has.',
+    description: 'Use when the text to land already sits in a workspace file: copy a line range to a target line of another file (or the same one) without retyping it. Pairs with `copy_messages` when the source is conversation text.',
     parameters: withPosition(BLOCK_PARAMS, {
       mode: { type: 'string', enum: ['insert', 'overwrite'], description: 'insert keeps the target lines and pushes them down; overwrite replaces as many lines from the landing point as the block is long. Defaults to insert.' },
     }),
@@ -233,7 +268,7 @@ function createCopy() {
 function createMove() {
   return {
     name: 'move_block',
-    description: 'Move a contiguous line range to a target line of another file, or of the same file, inserting it there and removing the source lines completely.',
+    description: 'Use when a line range belongs somewhere else: move it to a target line, same file or another, and the source lines are removed. Prefer this over delete-then-copy. To just remove lines without a destination, use delete_lines.',
     parameters: withPosition(BLOCK_PARAMS, {}),
     output: OUTPUT,
     presentResult: diffCard('Move block'),
@@ -241,47 +276,226 @@ function createMove() {
   };
 }
 
-function createSwap() {
-  return {
-    name: 'swap_blocks',
-    description: 'Exchange a contiguous line range with a single target line: the block moves above the target line, then the target line moves back into the slot the block first line used to occupy. Works inside one file or across two.',
-    parameters: BLOCK_PARAMS,
-    output: OUTPUT,
-    presentResult: diffCard('Swap block'),
-    execute: run(async (engine, args) => blockReport('swapped', await engine.swap(args))),
-  };
-}
 
-function createSentences() {
+
+// Range overwrite: cut a line range and insert the replacement. This is the edit that never restates
+// the old lines — the whole point of the block toolset.
+// Range overwrite: cut a line range and insert the replacement. This is the edit that never restates
+// the old lines — the whole point of the block toolset.
+function createReplaceLines() {
   return {
-    name: 'find_sentences',
-    description: 'List sentences containing a literal string across files of one suffix under a directory, grouped by file path with line numbers, at most 10 per page. A sentence is cut at the nearest punctuation or newline. Request page 2, 3, ... to continue.',
+    name: 'replace_lines',
+    description: 'Use when you already know which lines to rewrite: overwrite lines start..end without restating the old text. It is an EQUAL-LINE editor - a range of N lines takes exactly N lines back; writing fewer leaves blank lines and writing more drops the overflow, and the result says which happened (the write still lands). It cannot insert or delete lines: to add lines use insert_line or copy_block, to drop them use delete_lines.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        dir: { type: 'string', description: 'Directory to scan, relative to the workspace root.' },
-        ext: { type: 'string', description: 'File suffix to include, for example .gd.' },
-        needle: { type: 'string', description: 'Literal text to look for inside a line. Case-sensitive.' },
-        page: { type: 'integer', description: '1-based page number, 10 sentences per page. Defaults to 1.' },
+        target: { type: 'string', description: 'File being rewritten, relative to the workspace root. Created when it does not exist.' },
+        start: { type: 'integer', description: 'First line to cut, 1-based and inclusive.' },
+        end: { type: 'integer', description: 'Last line to rewrite, 1-based and inclusive. The range must already exist; start - 1 means a 0-line range, which writes nothing.' },
+        text: { type: 'string', description: 'Replacement lines, newline separated. Must hold exactly (end - start + 1) lines; a shorter block leaves blank lines, a longer one is trimmed. Give this or src, not both.' },
+        src: { type: 'string', description: 'File to take the replacement block from, instead of text.' },
+        src_start: { type: 'integer', description: 'First line of the replacement block when src is used.' },
+        src_end: { type: 'integer', description: 'Last line of the replacement block when src is used.' },
       },
-      required: ['dir', 'ext', 'needle'],
+      required: ['target', 'start', 'end'],
     },
     output: OUTPUT,
-    execute: run(async (engine, args) => {
-      const outcome = await engine.sentences(args);
-      if (outcome.total === 0) return 'no match: 0 sentence(s) in ' + outcome.scanned + ' file(s) under ' + outcome.dir;
-      const lines = ['page ' + outcome.page + '/' + outcome.pages + ' - ' + outcome.total + ' sentence(s) in ' + outcome.scanned + ' file(s)'];
-      let current = null;
-      for (const hit of outcome.hits) {
-        if (hit.file !== current) {
-          current = hit.file;
-          lines.push(hit.file);
-        }
-        lines.push('  ' + hit.line + ': ' + hit.sentence);
+    presentResult: diffCard('Replace lines'),
+    execute: runWith(async ({ engine, args }) => {
+      const hasSrc = typeof args.src === 'string' && args.src.length > 0;
+      if (hasSrc) {
+        if (!Number.isInteger(args.src_start) || !Number.isInteger(args.src_end)) throw new Error('src needs integer src_start and src_end');
+        if (args.text !== undefined) throw new Error('give either text or src, not both');
+      } else if (args.text === undefined) {
+        throw new Error('nothing to insert: pass text, or src with src_start/src_end');
       }
-      if (outcome.asked > outcome.pages) lines.push('(requested page ' + outcome.asked + ' is past the last page; showing ' + outcome.pages + ')');
+      const outcome = await engine.replaceRange(args);
+      const span = 'lines ' + outcome.start + '-' + outcome.end + ' (' + outcome.slots + ' line slot(s))';
+      const warn = outcome.adjustment === null ? ''
+        : outcome.adjustment.kind === 'blank'
+          ? '\nERROR: only ' + outcome.inserted + ' line(s) given for ' + outcome.slots + ' line slot(s) — ' + outcome.adjustment.n + ' blank line(s) were left in ' + outcome.to
+          : '\nERROR: ' + (outcome.inserted + outcome.adjustment.n) + ' line(s) given for ' + outcome.slots + ' line slot(s) — ' + outcome.adjustment.n + ' line(s) were trimmed from the write';
+      return 'wrote ' + outcome.inserted + ' line(s) into ' + span + ' of ' + outcome.to + ' from ' + outcome.from + ' via ' + outcome.via + warn;
+    }),
+  };
+}
+
+// 纯插入：在单一行号前插入内容，原行与其后整体下移，一行都不删。
+// 与 replace_lines（等量行编辑器）互补：那个只改不改行数，这个只加不删。
+function createInsertLine() {
+  return {
+    name: 'insert_line',
+    description: 'Use when you need to ADD lines without deleting any: insert text before a single line number, pushing that line and everything below it down. Pairs with replace_lines (which rewrites in place and cannot change the line count); use this instead of rewriting the whole file with write.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        target: { type: 'string', description: 'File being extended, relative to the workspace root.' },
+        line: { type: 'integer', description: 'The line the new text lands BEFORE, 1-based. Use line = last line + 1 to append at the end.' },
+        text: { type: 'string', description: 'Lines to insert, newline separated. Any number of lines.' },
+      },
+      required: ['target', 'line', 'text'],
+    },
+    output: OUTPUT,
+    presentResult: diffCard('Insert line'),
+    execute: runWith(async ({ engine, args }) => {
+      const outcome = await engine.insertAt(args);
+      const where = outcome.shifted === null
+        ? 'nothing below it'
+        : 'the line below is now ' + outcome.shifted + ' and starts with "' + outcome.shiftedHead + '"';
+      return 'inserted ' + outcome.inserted + ' line(s) before line ' + outcome.line + ' of ' + outcome.to + '; ' + where + ' via ' + outcome.via;
+    }),
+  };
+}
+// Copy already-written conversation text into a file. No message body is ever sent by the model:
+// it names which messages (role / last / seq / contains), the host resolves them and writes the bytes.
+// 行删除：整段搬走，不要求调用方给出原文本，也不借道临时文件。
+// 与 insert_line（只加不删）、replace_lines（等量行改写）互补；此前删除只能靠 move_block 搬入弃置位。
+function createDeleteLines() {
+  return {
+    name: 'delete_lines',
+    description: 'Use when a line range must simply go away: delete lines start..end from one file without restating the text and without a temporary file. Unlike move_block it needs no destination; unlike replace_lines it changes the line count. Returns how many lines were removed, how many remain, and the head of the line that now sits where the range began.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        target: { type: 'string', description: 'File being trimmed, relative to the workspace root.' },
+        start: { type: 'integer', description: 'First line to delete, 1-based and inclusive.' },
+        end: { type: 'integer', description: 'Last line to delete, 1-based and inclusive. Omit to delete through the end of the file.' },
+      },
+      required: ['target', 'start'],
+    },
+    output: OUTPUT,
+    presentResult: diffCard('Delete lines'),
+    execute: run(async (engine, args) => {
+      const outcome = await engine.deleteRange(args);
+      const head = outcome.head
+        ? 'the line now at ' + outcome.start + ' starts with "' + outcome.head + '"'
+        : 'nothing follows it';
+      return 'deleted ' + outcome.removed + ' line(s) ' + outcome.start + '-' + outcome.end + ' of ' + outcome.to
+        + '; ' + outcome.remaining + ' line(s) remain; ' + head + ' via ' + outcome.via;
+    }),
+  };
+}
+function createFindMessages() {
+  return {
+    name: 'find_messages',
+    description: 'Search or read this conversation: `needle` lists matching lines with seq and line count; `seq` expands a message; `from`+`back` reads in reverse.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        needle: { type: 'string', description: 'Text to find; hits show seq and line number.' },
+        seq: { type: 'integer', description: 'Message seq to expand.' },
+        start: { type: 'integer', description: 'First line shown.' },
+        end: { type: 'integer', description: 'Last line shown.' },
+        from: { type: 'string', enum: ['last_tool', 'last_user', 'last_human', 'last_assistant', 'last_error'], description: 'Limit to that kind; without a needle, read it in reverse.' },
+        back: { type: 'integer', description: 'Reverse index under `from`, 1 = newest.' },
+        regex: { type: 'boolean', description: 'Treat `needle` as a regex.' },
+        limit: { type: 'integer', description: 'Max hits. Defaults to 20.' },
+      },
+      required: [],
+    },
+    output: OUTPUT,
+    presentResult: diffCard('Find in conversation'),
+    execute: runWith(async ({ args, exec }) => {
+      const session = sessionOf(ctx_ref, exec);
+      if (session === undefined) throw new Error('no live session: find_messages can only read this conversation');
+      if (Number.isInteger(args.seq)) {
+        const one = readMessage(session, { seq: args.seq, start: args.start, end: args.end });
+        if (one === null) return 'no message at seq ' + args.seq;
+        const head = 'seq ' + one.seq + ' ' + one.role + ' · ' + one.total + ' line(s), showing ' + one.start + '-' + one.end;
+        return [head].concat(one.lines.map((text, at) => '  ' + (one.start + at) + '  ' + text)).join('\n');
+      }
+      if (typeof args.needle !== 'string' && typeof args.from === 'string') {
+        const picked = selectMessages(session, { from: args.from, back: args.back });
+        const one = picked.blocks[0];
+        if (one === undefined) return 'no match: 0 message(s) of that kind';
+        const all = one.text.split('\n');
+        const start = Number.isInteger(args.start) && args.start > 0 ? args.start : 1;
+        const end = Number.isInteger(args.end) && args.end >= start ? args.end : all.length;
+        const head = 'seq ' + one.seq + ' ' + one.role + ' · ' + all.length + ' line(s), showing ' + start + '-' + end;
+        return [head].concat(all.slice(start - 1, end).map((text, at) => '  ' + (start + at) + '  ' + text)).join('\n');
+      }
+      const found = searchMessages(session, args);
+      if (found.total === 0) return 'no match: 0 hit(s) in ' + found.scanned + ' message(s)';
+      const head = found.total + ' hit(s) in ' + found.scanned + ' message(s)' + (found.total > found.hits.length ? ' (showing ' + found.hits.length + ')' : '');
+      const lines = [head];
+      for (const hit of found.hits) {
+        const text = hit.text.length > 120 ? hit.text.slice(0, 120) + '…' : hit.text;
+        lines.push('  seq ' + hit.seq + ' ' + hit.role + ' L' + hit.line + '/' + hit.lines + ': ' + text);
+      }
       return lines.join('\n');
     }),
   };
 }
+function createContextCopy() {
+  return {
+    name: 'copy_messages',
+    description: 'Move conversation text into a file, byte for byte, from a seq that `find_messages` reported; modes as in `copy_block`.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        target: { type: 'string', description: 'File to receive the text; created if absent.' },
+        seq: { type: 'integer', description: 'Stable index from `find_messages`; valid while the message stays in view.' },
+        mode: { type: 'string', enum: ['append', 'insert', 'overwrite'], description: 'append ends the file; insert before `line`; overwrite cuts start..end. Defaults to append.' },
+        line: { type: 'integer', description: 'Landing line (insert).' },
+        start: { type: 'integer', description: 'First line cut by overwrite.' },
+        end: { type: 'integer', description: 'Last line cut by overwrite.' },
+        provenance: { type: 'boolean', description: 'Prefix with an HTML comment carrying seq and role.' },
+      },
+      required: ['target'],
+    },
+    output: OUTPUT,
+    presentResult: diffCard('Copy from conversation'),
+    execute: runWith(async ({ args, exec }) => {
+      const session = sessionOf(ctx_ref, exec);
+      if (session === undefined) throw new Error('no live session: copy_messages can only read this conversation');
+      if (!Number.isInteger(args.seq)) throw new Error('seq is required; call find_messages first');
+      const selected = selectMessages(session, args);
+      if (selected.blocks.length === 0) {
+        return 'no match: 0 of ' + selected.matched + ' message(s) matched the filter; ' + args.target + ' untouched';
+      }
+      const body = formatBlocks(selected.blocks, args.provenance === true);
+      const base = await workspaceRoot(ctx_ref, exec);
+      const abs = resolvePath(base, args.target, 'target');
+      if (args.dry_run === true) {
+        const lines = ['would copy ' + selected.blocks.length + ' of ' + selected.matched + ' message(s) into ' + relative(base, abs)];
+        const shown = selected.candidates.slice(-DRY_LIMIT);
+        for (const block of shown) {
+          const first = block.text.split('\n')[0];
+          const backIndex = selected.candidates.length - selected.candidates.indexOf(block);
+          lines.push('  seq ' + block.seq + ' · back ' + backIndex + ' ' + block.role + ': ' + (first.length > 80 ? first.slice(0, 80) + '…' : first));
+        }
+        if (selected.candidates.length > shown.length) lines.push('  ... ' + (selected.candidates.length - shown.length) + ' older candidate(s) not shown');
+        if (selected.blocks.length === 1) {
+          lines.push('  next: {target: ' + JSON.stringify(args.target) + ', seq: ' + selected.blocks[0].seq + '}');
+        }
+        return lines.join('\n');
+      }
+      const host = fsHost(ctx_ref, exec, base);
+      let existing = '';
+      try {
+        existing = (await host.read(abs)).text;
+      } catch (error) {
+        // Absent is fine (the file is created); unreadable is not — writing would clobber it.
+        const detail = error && error.message ? error.message : String(error);
+        if (!detail.startsWith('not found:')) throw new Error('target could not be read: ' + detail);
+        existing = '';
+      }
+      const mode = args.mode === 'insert' || args.mode === 'overwrite' ? args.mode : 'append';
+      const next = splice(existing, body, mode, { line: args.line, start: args.start, end: args.end });
+      const chunk = minimalChunk(existing, next);
+      if (chunk) await host.edit(abs, chunk.oldChunk, chunk.newChunk);
+      else await host.write(abs, next);
+      const first = selected.blocks[0].seq;
+      const last = selected.blocks[selected.blocks.length - 1].seq;
+      const span = first === last ? 'seq ' + first : 'seq ' + first + '-' + last;
+      return 'copied ' + selected.blocks.length + ' message(s) (' + span + ', ' + body.split('\n').length + ' line(s)) into ' + relative(base, abs) + ' (' + mode + ')';
+    }),
+  };
+}
+// Range overwrite: cut a line range and insert the replacement. This is the edit that never restates
+// the old lines — the whole point of the block toolset.

@@ -47,10 +47,10 @@ const ctx = {
   emit(name, target, value) { if (name === 'fs/observed') observed.push({ path: target.abs, version: value.version }); },
 };
 apply(ctx);
-async function run(name, args) {
+async function run(name, args, agent = 'fixture-agent') {
   const definition = tools.get(name);
   if (definition === undefined) throw new Error('tool not registered: ' + name);
-  const value = await definition.execute(args, { callId: 'fixture-call', signal: undefined, agent: 'fixture-agent' });
+  const value = await definition.execute(args, { callId: 'fixture-call', signal: undefined, agent });
   const meta = definition.output.presentationMeta ? definition.output.presentationMeta(args) : undefined;
   return { text: value, diffs: meta && meta.diffs ? meta.diffs : [] };
 }
@@ -70,6 +70,43 @@ check('delete report', del.text.startsWith('4 replacement(s)'), true);
 check('delete leaves empty', read('tree/deep/b.gd'), '(); bar();\n');
 check('empty match rejected', (await run('replace_in_files', { dir: 'tree', ext: '.gd', match: '', replacement: 'x' })).text.startsWith('error:'), true);
 
+
+// --- replace_in_files: several spellings, one replacement ---
+// 锚定 Owner 原话：「匹配词的多种写法。」
+write('multi/v.gd', 'foo foobar foo_bar\n');
+const multi = await run('replace_in_files', { dir: 'multi', ext: '.gd', match: ['foo', 'foobar'], replacement: 'X' });
+check('variants: longest spelling wins, boundary still holds', read('multi/v.gd'), 'X X foo_bar\n');
+check('variants: one hit counted per occurrence', multi.text.startsWith('2 replacement(s)'), true);
+const emptyVariant = await run('replace_in_files', { dir: 'multi', ext: '.gd', match: ['foo', ''], replacement: 'X' });
+check('variants: an empty spelling is rejected', emptyVariant.text.includes('match variants must be non-empty strings'), true);
+const noVariant = await run('replace_in_files', { dir: 'multi', ext: '.gd', match: [], replacement: 'X' });
+check('variants: an empty list is rejected', noVariant.text.includes('match must hold at least one variant'), true);
+
+// --- replace_in_files preview windows ---
+// 锚定 Owner 原话：「每个替换段前后最多各自显示7个词（汉字一字视为一词），最少显示两个词，3~6是遇到标点时截止。」
+write('win/cap.gd', 'w1 w2 w3 w4 w5 w6 w7 w8 TARGET w9 w10 w11 w12 w13 w14 w15 w16\n');
+write('win/cut.gd', 'p4 p5, p1 p2 p3 TARGET q1 q2 q3, q4 q5\n');
+write('win/floor.gd', 'a, b TARGET\n');
+write('win/one.gd', 'TARGET only\n');
+write('win/han.md', '甲乙丙丁 TARGET 戊己庚辛\n');
+const capView = await run('replace_in_files', { dir: 'win', ext: '.gd', match: 'TARGET', replacement: 'NEW', preview: true });
+const capLine = capView.text.split('\n').find((row) => row.indexOf('cap.gd') >= 0);
+check('preview: each side caps at 7 words', capLine, '  win/cap.gd:1  …w2 w3 w4 w5 w6 w7 w8 ⟦TARGET⟧→⟦NEW⟧ w9 w10 w11 w12 w13 w14 w15…');
+check('preview: writes nothing', read('win/cap.gd'), 'w1 w2 w3 w4 w5 w6 w7 w8 TARGET w9 w10 w11 w12 w13 w14 w15 w16\n');
+const noReplacement = await run('replace_in_files', { dir: 'win', ext: '.gd', match: 'TARGET' });
+check('preview: a missing replacement fails loud instead of deleting', noReplacement.text.includes('replacement must be a string unless preview is true'), true);
+const barePreview = await run('replace_in_files', { dir: 'win', ext: '.gd', match: 'TARGET', preview: true });
+check('preview: replacement may be omitted when previewing', barePreview.text.startsWith('would replace: 4 hit(s)'), true);
+const cutLine = capView.text.split('\n').find((row) => row.indexOf('cut.gd') >= 0);
+check('preview: punctuation cuts once the side holds 3 words', cutLine, '  win/cut.gd:1  …p1 p2 p3 ⟦TARGET⟧→⟦NEW⟧ q1 q2 q3…');
+const floorLine = capView.text.split('\n').find((row) => row.indexOf('floor.gd') >= 0);
+check('preview: punctuation before 3 words is ignored', floorLine, '  win/floor.gd:1  a, b ⟦TARGET⟧→⟦NEW⟧');
+const oneLine = capView.text.split('\n').find((row) => row.indexOf('one.gd') >= 0);
+check('preview: a one-word side is shown whole', oneLine, '  win/one.gd:1  ⟦TARGET⟧→⟦NEW⟧ only');
+const hanView = await run('replace_in_files', { dir: 'win', ext: '.md', match: 'TARGET', replacement: 'NEW', preview: true });
+check('preview: one Han character is one word', hanView.text.split('\n')[1], '  win/han.md:1  甲乙丙丁 ⟦TARGET⟧→⟦NEW⟧ 戊己庚辛');
+const hanReplace = await run('replace_in_files', { dir: 'win', ext: '.md', match: '丙丁', replacement: '丙', preview: false });
+check('preview: a Han spelling matches inside a longer run', hanReplace.text.startsWith('1 replacement(s)'), true);
 // --- copy_block ---
 write('cp/a.txt', 'a1\na2\na3\na4\na5\n');
 write('cp/b.txt', 'b1\nb2\nb3\n');
@@ -94,32 +131,7 @@ check('move cross dst', read('mv/a.txt'), 'l1\nm1\nm2\nl4\nl5\nl2\nl3\n');
 check('move cross src', read('mv/b.txt'), 'm3\n');
 check('move into own block rejected', (await run('move_block', { src: 'mv/a.txt', src_start: 2, src_end: 3, dst: 'mv/a.txt', dst_line: 3 })).text.startsWith('error:'), true);
 
-// --- swap_blocks (owner ruling: target line returns to the block first-line slot) ---
-write('sw/a.txt', 'X\nA1\nA2\nY\nL\nZ\n');
-await run('swap_blocks', { src: 'sw/a.txt', src_start: 2, src_end: 3, dst: 'sw/a.txt', dst_line: 5 });
-check('swap below block', read('sw/a.txt'), 'X\nL\nY\nA1\nA2\nZ\n');
-await run('swap_blocks', { src: 'sw/a.txt', src_start: 4, src_end: 5, dst: 'sw/a.txt', dst_line: 2 });
-check('swap above block', read('sw/a.txt'), 'X\nA1\nA2\nY\nL\nZ\n');
-write('sw/b.txt', 'B1\nB2\nB3\n');
-await run('swap_blocks', { src: 'sw/b.txt', src_start: 1, src_end: 2, dst: 'sw/a.txt', dst_line: 6 });
-check('swap cross src', read('sw/b.txt'), 'Z\nB3\n');
-check('swap cross dst', read('sw/a.txt'), 'X\nA1\nA2\nY\nL\nB1\nB2\n');
-check('swap overlapping rejected', (await run('swap_blocks', { src: 'sw/a.txt', src_start: 2, src_end: 4, dst: 'sw/a.txt', dst_line: 3 })).text.startsWith('error:'), true);
 
-// --- find_sentences ---
-let rows = [];
-for (let i = 1; i <= 23; i += 1) rows.push('line ' + i + ' has needle here. trailing words\n');
-write('sn/many.txt', rows.join(''));
-write('sn/other.txt', 'first. needle only once, then more.\n');
-const page1 = await run('find_sentences', { dir: 'sn', ext: '.txt', needle: 'needle' });
-check('page header', page1.text.split('\n')[0], 'page 1/3 - 24 sentence(s) in 2 file(s)');
-check('page size', page1.text.split('\n').filter((line) => line.startsWith('  ')).length, 10);
-check('page groups by file', page1.text.split('\n')[1], 'sn/many.txt');
-check('sentence cuts at punctuation', page1.text.split('\n')[2], '  1: line 1 has needle here');
-const page3 = await run('find_sentences', { dir: 'sn', ext: '.txt', needle: 'needle', page: 3 });
-check('page 3 keeps remainder', page3.text.split('\n')[0], 'page 3/3 - 24 sentence(s) in 2 file(s)');
-check('page 3 includes other file', page3.text.includes('sn/other.txt'), true);
-check('case sensitive', (await run('find_sentences', { dir: 'sn', ext: '.txt', needle: 'Needle' })).text.startsWith('no match'), true);
 
 // --- CRLF and mixed endings ---
 write('crlf/a.txt', 'c1\r\nc2\r\nc3\r\n');
@@ -131,10 +143,6 @@ const mixed = await run('copy_block', { src: 'mx/a.txt', src_start: 1, src_end: 
 check('mixed eol refused', mixed.text.startsWith('error:') && mixed.text.includes('mixed line endings'), true);
 check('mixed eol untouched', read('mx/a.txt'), 'a\r\nb\nc\n');
 
-// --- sentences verbatim ---
-const longLine = 'x'.repeat(120) + ' needle ' + 'y'.repeat(120);
-write('sn/long.txt', longLine + '\n');
-check('long sentence kept whole', (await run('find_sentences', { dir: 'sn', ext: '.txt', needle: 'needle' })).text.includes(longLine), true);
 
 // --- rollback and outside saves ---
 write('rb/first.txt', 'F1\nF2\n');
@@ -160,7 +168,198 @@ const card = definition.presentResult({}, { isError: false, meta: { diffs: [{ pa
 check('diff card shape', card, { card: 'diff', title: 'Copy block', diffs: [{ path: 'x.gd', oldText: 'a', newText: 'b' }], locations: [{ path: 'x.gd' }] });
 check('no card without diffs', definition.presentResult({}, { isError: false, meta: undefined }), undefined);
 
+// --- context_copy: copy conversation text without retyping it ---
+const mkSession = (entries) => ({
+  surface: { nodes: entries.map((entry) => entry.seq) },
+  eventAt(seq) { return entries.find((entry) => entry.seq === seq); },
+  deriveEventMessage(event) { return event.type === 'user/message' ? event.data : event.data.message; },
+});
+const transcriptAgent = {
+  session: mkSession([
+    { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'first ask' }] } },
+    { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'first answer' }] } } },
+    { seq: 3, type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'tool output here' }] } } },
+    { seq: 4, type: 'user/message', data: { content: [{ type: 'text', text: 'second ask' }] } },
+    { seq: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'second answer' }] } } },
+  ]),
+};
+write('ctx/notes.md', 'HEAD\n');
+const ctxCopy = await run('copy_messages', { target: 'ctx/notes.md', seq: 5 }, transcriptAgent);
+check('copy_messages reports the copied span', ctxCopy.text, 'copied 1 message(s) (seq 5, 1 line(s)) into ctx/notes.md (append)');
+check('copy_messages appends verbatim text', read('ctx/notes.md'), 'HEAD\nsecond answer');
+const ctxNoSeq = await run('copy_messages', { target: 'ctx/notes.md' }, transcriptAgent);
+check('copy_messages needs a seq', ctxNoSeq.text.includes('seq is required'), true);
+const ctxMissSeq = await run('copy_messages', { target: 'ctx/miss.md', seq: 99 }, transcriptAgent);
+check('copy_messages writes nothing on a seq miss', ctxMissSeq.text.startsWith('no match'), true);
+check('copy_messages leaves the target alone on a seq miss', fs.existsSync(path.join(root, 'ctx/miss.md')), false);
+const ctxProv = await run('copy_messages', { target: 'ctx/prov.md', seq: 5, provenance: true }, transcriptAgent);
+check('copy_messages stamps provenance', read('ctx/prov.md'), '<!-- seq 5 assistant -->\nsecond answer');
+const ctxNoSession = await run('copy_messages', { target: 'ctx/none.md', seq: 1 });
+check('copy_messages needs a session', ctxNoSession.text.includes('no live session'), true);
+write('ctx/seq.md', 'HEAD\n');
+const ctxReplace = await run('copy_messages', { target: 'ctx/seq.md', seq: 4, mode: 'overwrite', start: 1, end: 1 }, transcriptAgent);
+check('copy_messages overwrites a line range', read('ctx/seq.md'), 'second ask\n');
+const ctxNoBounds = await run('copy_messages', { target: 'ctx/seq.md', seq: 4, mode: 'overwrite' }, transcriptAgent);
+check('copy_messages overwrite needs both bounds', ctxNoBounds.text.includes('overwrite needs integer start and end'), true);
+write('ctx/insert.md', 'A\nB\nC\n');
+await run('copy_messages', { target: 'ctx/insert.md', seq: 5, mode: 'insert', line: 2 }, transcriptAgent);
+check('copy_messages inserts at a line', read('ctx/insert.md'), 'A\nsecond answer\nB\nC\n');
+const insertErr = await run('copy_messages', { target: 'ctx/insert.md', seq: 5, mode: 'insert' }, transcriptAgent);
+check('copy_messages insert without line is refused', insertErr.text, 'error: insert needs line');
+write('ctx/locked.md', 'KEEP\n');
+const realRead = fsService.readText;
+fsService.readText = async (target, signal) => { if (target.abs.split(path.sep).join('/').endsWith('ctx/locked.md')) throw new Error('EACCES: denied'); return realRead(target, signal); };
+const ctxLocked = await run('copy_messages', { target: 'ctx/locked.md', seq: 5 }, transcriptAgent);
+fsService.readText = realRead;
+check('copy_messages refuses an unreadable target', ctxLocked.text.includes('could not be read'), true);
+check('copy_messages leaves an unreadable target alone', read('ctx/locked.md'), 'KEEP\n');
+const errorAgent = { session: mkSession([
+  { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'ask' }] } },
+  { seq: 2, type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'fine output' }] } } },
+  { seq: 3, type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'error: boom' }], isError: true } } },
+]) };
+const findErr = await run('find_messages', { from: 'last_error' }, errorAgent);
+check('last_error picks the failed result', findErr.text, 'seq 3 tool · 1 line(s), showing 1-1\n  1  error: boom');
+const findTool = await run('find_messages', { from: 'last_tool' }, errorAgent);
+check('last_tool picks the newest tool result', findTool.text, 'seq 3 tool · 1 line(s), showing 1-1\n  1  error: boom');
+const noticeAgent = { session: mkSession([
+  { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'real question' }] } },
+  { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: '[budget-watch] 62% used' }] } },
+  { seq: 3, type: 'user/message', data: { content: [{ type: 'text', text: 'Time sampled while preparing turn 3' }] } },
+]) };
+const findHuman = await run('find_messages', { from: 'last_human' }, noticeAgent);
+check('last_human skips harness notices', findHuman.text, 'seq 1 user · 1 line(s), showing 1-1\n  1  real question');
+const findPlain = await run('find_messages', { from: 'last_user' }, noticeAgent);
+check('last_user still takes the newest user message', findPlain.text.includes('Time sampled while preparing turn 3'), true);
+const grownAgent = { session: mkSession([
+  { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'first ask' }] } },
+  { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'first answer' }] } } },
+  { seq: 3, type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'tool output here' }] } } },
+  { seq: 4, type: 'user/message', data: { content: [{ type: 'text', text: 'second ask' }] } },
+  { seq: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'second answer' }] } } },
+  { seq: 6, type: 'user/message', data: { content: [{ type: 'text', text: 'third ask' }] } },
+  { seq: 7, type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'later output' }] } } },
+]) };
+const findStable = await run('find_messages', { seq: 4 }, grownAgent);
+check('seq picks the same message after new messages arrive', findStable.text, 'seq 4 user · 1 line(s), showing 1-1\n  1  second ask');
+const findDrift = await run('find_messages', { from: 'last_user', back: 3 }, grownAgent);
+check('back drifts once messages arrive', findDrift.text.includes('first ask'), true);
+const findSearch = await run('find_messages', { needle: 'answer' }, transcriptAgent);
+check('find_messages reports hits over scanned messages', findSearch.text.split('\n')[0], '2 hit(s) in 5 message(s)');
+check('find_messages lists a hit with seq and line', findSearch.text.split('\n')[1], '  seq 2 assistant L1/1: first answer');
+const findRead = await run('find_messages', { seq: 3 }, transcriptAgent);
+check('find_messages expands a message by seq', findRead.text, 'seq 3 tool · 1 line(s), showing 1-1\n  1  tool output here');
+const findNone = await run('find_messages', { needle: 'zzz-not-there' }, transcriptAgent);
+check('find_messages reports no match', findNone.text, 'no match: 0 hit(s) in 5 message(s)');
+const stepAgent = { session: mkSession([
+  { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'ask' }] } },
+  { seq: 2, type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'old output' }] } } },
+  { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'answer' }] } } },
+  { seq: 4, type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'current step output' }] } } },
+]) };
+const findRev = await run('find_messages', { from: 'last_tool', back: 1 }, stepAgent);
+check('find_messages reads the previous step in reverse', findRev.text, 'seq 2 tool · 1 line(s), showing 1-1\n  1  old output');
+const findCurrent = await run('find_messages', { seq: 4 }, stepAgent);
+check('explicit seq still reaches the current step', findCurrent.text, 'seq 4 tool · 1 line(s), showing 1-1\n  1  current step output');
+const findRevMiss = await run('find_messages', { from: 'last_error' }, transcriptAgent);
+check('find_messages reports an empty reverse read', findRevMiss.text, 'no match: 0 message(s) of that kind');
+check('copy_messages refuses an unreadable target', ctxLocked.text.includes('could not be read'), true);
+check('copy_messages leaves an unreadable target alone', read('ctx/locked.md'), 'KEEP\n');
+const ctxCard = tools.get('copy_messages').presentResult({}, { isError: false, meta: { diffs: [{ path: 'a.md', oldText: '', newText: 'x' }] } });
+check('context_copy reports a diff card', ctxCard.title, 'Copy from conversation');
+
+// --- replace_lines: range overwrite that never restates the old lines ---
+// --- replace_lines: 等量行修改（Owner 定：区间几行就只写几行）---
+write('rl/a.txt', 'one\ntwo\nthree\nfour\n');
+const rl1 = await run('replace_lines', { target: 'rl/a.txt', start: 2, end: 3, text: 'TWO\nTHREE' });
+check('replace_lines overwrites a range', read('rl/a.txt'), 'one\nTWO\nTHREE\nfour\n');
+check('replace_lines reports the span', rl1.text, 'wrote 2 line(s) into lines 2-3 (2 line slot(s)) of rl/a.txt from inline text via edit');
+write('rl/b.txt', 'a\nb\nc\n');
+const rlInsert = await run('replace_lines', { target: 'rl/b.txt', start: 2, end: 1, text: 'INSERTED' });
+check('a 0-slot range writes nothing', read('rl/b.txt'), 'a\nb\nc\n');
+check('an insert reports the trimmed write', rlInsert.text.includes('1 line(s) were trimmed from the write'), true);
+write('rl/c.txt', 'p\nq\nr\n');
+const rlDel = await run('replace_lines', { target: 'rl/c.txt', start: 2, end: 3, text: '' });
+check('a short write leaves blank lines instead of deleting', read('rl/c.txt'), 'p\n\n\n');
+check('a delete reports the blank lines', rlDel.text.includes('2 blank line(s) were left in rl/c.txt'), true);
+write('rl/src.txt', 'from\nsource\n');
+write('rl/dst.txt', 'k1\nk2\nk3\n');
+const rlSrc = await run('replace_lines', { target: 'rl/dst.txt', start: 2, end: 2, src: 'rl/src.txt', src_start: 1, src_end: 2 });
+check('a src block is trimmed to the slot count', read('rl/dst.txt'), 'k1\nfrom\nk3\n');
+check('a trimmed src block says so', rlSrc.text.includes('were trimmed from the write'), true);
+write('rl/e.txt', 'only\n');
+const rlMissing = await run('replace_lines', { target: 'rl/e.txt', start: 2, end: 2, text: 'x' });
+check('replace_lines refuses a range past the end', rlMissing.text.includes('exceeds file length'), true);
+const rlBoth = await run('replace_lines', { target: 'rl/e.txt', start: 1, end: 1, text: 'x', src: 'rl/src.txt', src_start: 1, src_end: 1 });
+check('replace_lines refuses text and src together', rlBoth.text.includes('not both'), true);
+const rlNeither = await run('replace_lines', { target: 'rl/e.txt', start: 1, end: 1 });
+check('replace_lines refuses an empty replacement', rlNeither.text.includes('nothing to insert'), true);
+// 等量行规则下本工具不再负责造文件：空文件没有行槽位，写进去必被裁掉。
+const rlFresh = await run('replace_lines', { target: 'rl/fresh.txt', start: 1, end: 0, text: 'born\n' });
+check('replace_lines cannot create a file any more', rlFresh.text.includes('were trimmed from the write'), true);
+const rlCard = tools.get('replace_lines').presentResult({}, { isError: false, meta: { diffs: [{ path: 'a', oldText: 'x', newText: 'y' }] } });
+check('replace_lines reports a diff card', rlCard.title, 'Replace lines');
+
+// --- read & write shaping (迁自 dsh-exploration-guard / godot-creator) ---
+// 锚定 Owner 原话：「把.md和.gd的读写功能优化全部汇总到高级文段工具插件，并写出其配置项。」
+const shaping = await import('../lib/shaping/register.js');
+check('shaping defaults are all present', Object.keys(shaping.SHAPING_DEFAULTS).length, 12);
+check('unknown shaping keys are dropped, bad values fall back', shaping.normalizeShaping({ mdOutline: 'yes', minLines: -5, nope: 1 }), (() => { const d = { ...shaping.SHAPING_DEFAULTS }; return d; })());
+// 每种整形只在比原文更省时才生效；这里用一个小文件验证 never-worse 的放行分支。
+let handler;
+const fakeCtxShaping = { on: (event, fn) => { if (event === 'tools/post-execute') handler = fn; return () => {}; }, get: () => undefined };
+shaping.registerShaping(fakeCtxShaping, {});
+check('shaping registers exactly one post-execute hook', typeof handler, 'function');
+write('shape/small.md', '# T\nbody\n');
+const mdDecision = { kind: 'accept', content: [{ type: 'text', text: '1: # T\n2: body\n' }] };
+const mdOut = await handler({ name: 'read', arguments: { file_path: 'shape/small.md' }, agent: { session: { header: { cwd: root } } } }, { content: mdDecision.content }, async () => mdDecision);
+check('a small .md read is left alone (never-worse)', mdOut, mdDecision);
+const windowDecision = { kind: 'accept', content: [{ type: 'text', text: '1: x\n' }] };
+const windowOut = await handler({ name: 'read', arguments: { file_path: 'shape/small.md', offset: 1 }, agent: { session: { header: { cwd: root } } } }, { content: windowDecision.content }, async () => windowDecision);
+check('an explicit window is never reshaped', windowOut, windowDecision);
+// 标签署名：整形结果自称哪个插件给的（归属迁走后不能再挂着旧名字）
+write('shape/big.md', Array.from({ length: 120 }, (_, k) => (k % 20 === 0 ? '## S' + k : 'body ' + k)).join('\n'));
+const bigDecision = { kind: 'accept', content: [{ type: 'text', text: Array.from({ length: 120 }, (_, k) => (k + 1) + ': l' + k).join('\n') }] };
+const bigOut = await handler({ name: 'read', arguments: { file_path: 'shape/big.md' }, agent: { session: { header: { cwd: root } } } }, { content: bigDecision.content }, async () => bigDecision);
+check('a large .md read is shaped', bigOut !== bigDecision, true);
+check('the outline names dsh-file-ops as its owner', /\[file-ops outline\]/.test(bigOut.content[0].text), true);
+check('the outline never names the old plugins', /exploration-guard|godot-creator/.test(bigOut.content[0].text), false);
+check('a plugin without an event bus gets a no-op disposer', typeof shaping.registerShaping({}, {}), 'function');
+// --- insert_line ---
+// 锚定 Owner 原话：「插入点只是一个行号……会返回写入的内容的总行数，并输出下方行的前五个字符。」
+write('ins/a.txt', 'one\ntwo\nthree\n');
+const insMid = await run('insert_line', { target: 'ins/a.txt', line: 2, text: 'NEW1\nNEW2' });
+check('insert_line pushes the target line down', read('ins/a.txt'), 'one\nNEW1\nNEW2\ntwo\nthree\n');
+check('insert_line reports the inserted line count', insMid.text.startsWith('inserted 2 line(s)'), true);
+check('insert_line reports the shifted line head', insMid.text.includes('starts with "two"'), true);
+write('ins/b.txt', 'head\ntail\n');
+const insAppend = await run('insert_line', { target: 'ins/b.txt', line: 3, text: 'last' });
+check('line = last + 1 appends', read('ins/b.txt'), 'head\ntail\nlast\n');
+check('an append has nothing below it', insAppend.text.includes('nothing below it'), true);
+write('ins/c.txt', 'abcde\n');
+const insHead = await run('insert_line', { target: 'ins/c.txt', line: 1, text: 'X' });
+check('the shifted head is capped at five characters', insHead.text.includes('starts with "abcde"'), true);
+check('a line past the end is refused', (await run('insert_line', { target: 'ins/c.txt', line: 99, text: 'x' })).text.includes('exceeds file length + 1'), true);
+check('an empty insert is refused', (await run('insert_line', { target: 'ins/c.txt', line: 1, text: '' })).text.includes('nothing to insert'), true);
+// --- delete_lines ---
+// 锚定 Owner 原话：「edit 传空串仅对短字符成立，对长段不合适。move_block需要临时文件，不合适。」
+write('del/a.txt', 'one\ntwo\nthree\nfour\n');
+const delMid = await run('delete_lines', { target: 'del/a.txt', start: 2, end: 3 });
+check('delete_lines removes the range', read('del/a.txt'), 'one\nfour\n');
+check('delete_lines reports the removed count', delMid.text.startsWith('deleted 2 line(s) 2-3'), true);
+check('delete_lines reports the remaining count', delMid.text.includes('2 line(s) remain'), true);
+check('delete_lines shows the new occupant head', delMid.text.includes('starts with "four"'), true);
+check('delete_lines emits a diff', delMid.diffs.length, 1);
+write('del/b.txt', 'a\nb\nc\n');
+const delTail = await run('delete_lines', { target: 'del/b.txt', start: 2 });
+check('omitting end deletes to the end of the file', read('del/b.txt'), 'a\n');
+check('deleting to the end reports nothing below', delTail.text.includes('nothing follows it'), true);
+check('a range past the end is refused', (await run('delete_lines', { target: 'del/b.txt', start: 5, end: 9 })).text.startsWith('error:'), true);
+check('a start past end is refused', (await run('delete_lines', { target: 'del/b.txt', start: 3, end: 1 })).text.startsWith('error:'), true);
+check('a missing file is refused', (await run('delete_lines', { target: 'del/none.txt', start: 1, end: 1 })).text.startsWith('error:'), true);
+write('del/c.txt', 'keep\n');
+check('deleting nothing leaves the file alone', (await run('delete_lines', { target: 'del/c.txt', start: 2, end: 1 })).text.startsWith('error:'), true);
+check('the refused delete wrote nothing', read('del/c.txt'), 'keep\n');
 fs.rmSync(root, { recursive: true, force: true });
-console.log('checks=' + checks + ' failed=' + failed);
 console.log('RESULT dsh-file-ops: pass=' + (checks - failed) + ' fail=' + failed);
 if (failed > 0) process.exitCode = 1;

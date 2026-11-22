@@ -1,6 +1,6 @@
 {
   "name": "dsh-file-ops",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Structured text operations over one file or a whole tree — whole-word replace across a tree, block copy/move/swap, and paged sentence lookup. Every write goes through the host read/write/edit tools, so each edit renders as a GUI diff and passes the tool guard.",
   "author": "Dinwlooc",
   "license": "MIT",
