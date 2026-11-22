@@ -1,6 +1,7 @@
 {
   "name": "dsh-prompt-trim",
   "version": "0.1.0",
+  "private": true,
   "description": "Empty-text shadow for shipped system-prompt sections that tool schemas and tool results already carry: drops ~760 tokens of per-turn prompt weight in the godot-creator preset.",
   "author": "Dinwlooc",
   "license": "MIT",
