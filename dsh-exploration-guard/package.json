@@ -1,7 +1,7 @@
 {
   "name": "dsh-exploration-guard",
-  "version": "0.5.4",
-  "description": "Progress-gated exploration brake for DeepSeek Harness: counts agent-loop steps since the last task-node advance and denies tool calls when the model keeps exploring without moving the task list or goal; optionally reshapes full-file reads into an outline, an edit-verification window, or a grep match index.",
+  "version": "0.9.0",
+  "description": "Progress-gated exploration brake for DeepSeek Harness: counts agent-loop steps since the last task-node advance and denies tool calls when the model keeps exploring without moving the task list or goal; ",
   "author": "Dinwlooc",
   "keywords": [
     "dsh-plugin",
@@ -25,7 +25,6 @@
   "files": [
     "messages.js",
     "index.js",
-    "shape.js",
     "client.js",
     "cordis.patch.yml",
     "README.md",

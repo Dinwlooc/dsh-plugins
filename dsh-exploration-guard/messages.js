@@ -11,26 +11,23 @@ export const MESSAGES = Object.freeze({
         + 'Only honest progress passes: mark a genuinely finished item completed, update_goal blocked, or ask the Owner '
         + '— never mark work complete just to unblock.',
     // 会话内首次越过软阈值：一次性长告警，等于在软档"软加载"插件提示词库；
-    // 之后再越线只追加短提醒（ptcSoftNotice），不为重复的长文案每步付费。
+    // 之后再越线只发短提醒（ptcSoftNotice），不为重复的长文案每步付费。
+    // 两条都由 index.js 以 developer/message 注入（v0.7.0），不挂在工具输出上。
+    // 文案由 Owner 2026-11-15 定稿：只讲计数口径、硬阈值后果与三条重置路径，不写理由与自省。
     ptcFirstSoftNotice:
-        'Progress warning: {steps} step(s) since the last completed todo (soft={soft}, hard={hard}, completed={done}). '
-        + 'The program you just ran finished normally and run_code stays open. This is the first soft-threshold warning in this session, so read it once.\n'
-        + 'Why it exists: exploration without a plan burns steps and ends at hard={hard} step(s), where run_code itself stops opening. '
-        + 'The only way back is genuine progress, so every batch you line up after that point never starts. '
-        + 'Expect it before it happens: plan before you explore and add the next concrete step as you learn, '
-        + 'instead of wandering first and repairing the todo list only after a warning.\n'
-        + 'Three honest resets: 1) todo_write with a genuinely finished item (a content signature not seen before); '
-        + '2) update_goal to a terminal state (complete or blocked); 3) ask the Owner. Rewriting the same list does not count. '
-        + 'Later steps above the soft threshold append the short reminder, not this text.',
+        '[exploration-guard] {steps} step(s) since the last completed todo.\n'
+        + 'Exploration that does not advance a todo is counted. At the hard limit ({hard} step(s)) the brake trips and run_code is disabled.\n'
+        + 'Ways to reset the count: 1) write a genuinely completed todo whose content signature has never appeared; '
+        + '2) update the goal to a terminal state (complete or blocked); 3) stop the current loop.',
+    // 短提醒只在该越过软线的**节点**出现一次，不按步重复（Owner 2026-11-12：忽略一次就会一直忽略，
+    // 而它最终总要撞硬阈值——重复只是白付上下文）。因此它只讲"现在该做什么"，具体约束指回首次长提醒。
     ptcSoftNotice:
-        'Progress warning: {steps} step(s) since the last completed todo (soft={soft}, hard={hard}, completed={done}). '
-        + 'The batch you just ran was not interrupted. run_code stays open until the hard threshold. '
-        + 'Next step: mark a genuinely finished item completed, or ask the Owner. Rewriting the same list does not count.',
+        '[exploration-guard] {steps} step(s) since the last completed todo. Update the todo list.',
+    // 硬阈值：锁的是"开始新程序"，正在跑的程序不打断；下一步计数重置即解锁。
     ptcHardBlock:
-        'Blocked: run_code is closed at the hard threshold ({steps} step(s), hard={hard}, completed={done}). '
-        + 'A running program is never interrupted; this lock applies to starting a new one. '
-        + 'Reopen it with genuine progress only: mark a finished item completed, update_goal blocked, or ask the Owner '
-        + '— never mark work complete just to unblock.',
+        '[exploration-guard] The hard limit ({hard} step(s)) is reached. run_code is disabled: '
+        + 'stop the loop and report to the Owner in a short message. '
+        + 'The count resets on the next round and tool calls resume.',
 });
 
 /** 渲染一条模型面文案：单次替换全部占位符。 */

@@ -3,23 +3,18 @@
 // 计数：agent-loop 的 step（agent/pre-step 每次 +1）。
 // 进展：todo_write 的 completed 计数增加（首次建表也算）/ update_goal 终结 / create_goal。
 // soft 步数起否决非进度工具；hard 步数起只放行 allowAlways（记录任务、求助）。
-// 全部走 ctx.tools.guard：同步、单调、不注入消息、不占用户发言位。
+// 否决走 ctx.tools.guard（同步、单调）；PTC 软阈值告警走 agent/request 的 developer/message
+// 注入（独立内容，不追加在工具输出后面，也不占用户发言位）。
 //
 // 设置：宿主暴露 /exploration-guard/api/config（GET/POST），值持久化在
 // $DSH_HOME/exploration-guard/config.json；文件值覆盖 patch 里的初始 config，
 // POST 后即时生效（守卫每次调用读同一份可变 cfg）。
 //
-// v0.4.0 追加子业务 read shaping（同一插件内的独立开关，不改变上面的熔断）：
-// - 无 offset / limit 的全文 read，若目标文件够大：.md → 标题大纲 + 行号，
-//   .gd → 成员声明 + 行号；正文一律不给，改由 offset/limit 取（那条路径不整形）。
-// - 同一会话里刚 edit/write 过的文件再被全文 read：只回编辑窗口 + 总行数 + 指纹。
-// 判定位置是 tools/post-execute 的 waterfall（返回改写后的 decision），
-// 与 ctx.tools.guard（执行前否决）互不重叠；save-token 已按设计豁免 read，不冲突。
-// 安全性：解析失败、文件读不到、结果非文本、行数不够、整形后不比原文省——一律原样放行。
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fingerprint, splitLines, mdOutline, gdMembers, verifyWindow, buildOutlineStub, buildVerifyStub, parseGrepOutput, buildGrepSummaryStub } from './shape.js';
+import { fileURLToPath } from 'node:url';
 import { MESSAGES, render } from './messages.js';
 import { overlayStored, handleSettings } from './settings.js';
 
@@ -34,19 +29,10 @@ const DEFAULTS = Object.freeze({
     allowAlways: Object.freeze(['todo_write', 'get_goal', 'create_goal', 'update_goal', 'ask_user_question', 'meta_route', 'meta_sign']),
     noTaskMode: 'count',
     resetOnIdle: true,
-    // read shaping（v0.4.0）
-    outlineMd: true,
-    outlineGd: true,
-    verifyRegion: true,
-    outlineMinLines: 80,
-    verifyRegionLines: 24,
-    grepSummary: true,
-    grepSummaryAfter: 80,
-    grepPerFile: 3,
-    editAnchorTtlMs: 1200000,
 });
 
 const CONFIG_LOCATION = '$DSH_HOME/exploration-guard/config.json';
+
 
 // 传输工具：PTC 下 run_code 是唯一的模型直呼入口，否决它等于锁死整个会话
 // （连 allowAlways 里的 todo_write 也进不去）。它照常计一次工作量，但永远放行；
@@ -85,23 +71,16 @@ export function normalizeField(key, value) {
     switch (key) {
         case 'enabled':
         case 'resetOnIdle':
-        case 'outlineMd':
-        case 'outlineGd':
-        case 'verifyRegion':
-        case 'grepSummary':
             return typeof value === 'boolean' ? value : undefined;
         case 'softSteps':
         case 'hardSteps':
             return clampInt(value, 1, 500);
-        case 'outlineMinLines':
-        case 'verifyRegionLines':
-            return clampInt(value, 1, 2000);
-        case 'grepSummaryAfter':
-            return clampInt(value, 1, 500);
-        case 'grepPerFile':
-            return clampInt(value, 1, 20);
         case 'noTaskMode':
             return value === 'count' || value === 'skip' ? value : undefined;
+        // 提醒通道（Owner 2026-11-18）：只认 context 与 user。system 会改写系统提示，
+        // 使前缀缓存整体失效，因此不是可选值——写错即忽略，保持原值。
+        case 'noticeChannel':
+            return value === 'user' || value === 'context' ? value : undefined;
         default:
             return undefined;
     }
@@ -122,16 +101,18 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'hardSteps', type: 'number', min: 1, max: 500, label: '硬阈值步数', hint: '到达即要求换策略。' },
     { key: 'resetOnIdle', type: 'boolean', label: '空闲重置', hint: '一轮结束即清零计数。' },
     { key: 'noTaskMode', type: 'enum', options: [{ value: 'count', label: '照常计数' }, { value: 'skip', label: '无任务时跳过' }], label: '无任务模式' },
-    { key: 'outlineMd', type: 'boolean', label: 'md 大纲', hint: '大文件先给标题大纲。' },
-    { key: 'outlineGd', type: 'boolean', label: 'gd 大纲', hint: '脚本文件先给函数大纲。' },
-    { key: 'verifyRegion', type: 'boolean', label: '窗口校验', hint: '读窗口后校验行号区间。' },
+    {
+        key: 'noticeChannel',
+        type: 'enum',
+        label: '提醒通道',
+        hint: 'context=上下文注入行（developer）；user=用户消息。两者都追加在历史末尾、不破坏前缀缓存；system 不开放。',
+        options: [
+            { value: 'context', label: '上下文注入（developer）' },
+            { value: 'user', label: '用户消息（user）' },
+        ],
+    },
     { key: 'progressTools', type: 'stringList', label: '进度工具', hint: '命中即视为有进展的工具名。' },
     { key: 'allowAlways', type: 'stringList', label: '始终放行', hint: '永不熔断的工具名。' },
-    { key: 'outlineMinLines', type: 'number', min: 0, max: 5000, label: '大纲最小行数' },
-    { key: 'verifyRegionLines', type: 'number', min: 0, max: 5000, label: '校验区间行数' },
-    { key: 'grepSummary', type: 'boolean', label: 'grep 汇总' },
-    { key: 'grepPerFile', type: 'number', min: 1, max: 100, label: 'grep 每文件条数' },
-    { key: 'editAnchorTtlMs', type: 'number', min: 0, max: 3600000, label: '锚点有效期(ms)' },
 ]);
 
 export function apply(ctx, config = {}) {
@@ -143,15 +124,9 @@ export function apply(ctx, config = {}) {
         allowAlways: Array.isArray(config.allowAlways) ? config.allowAlways.map(String) : [...DEFAULTS.allowAlways],
         noTaskMode: config.noTaskMode === 'skip' ? 'skip' : 'count',
         resetOnIdle: config.resetOnIdle !== false,
-        outlineMd: config.outlineMd !== false,
-        outlineGd: config.outlineGd !== false,
-        verifyRegion: config.verifyRegion !== false,
-        outlineMinLines: Number.isInteger(config.outlineMinLines) && config.outlineMinLines > 0 ? config.outlineMinLines : DEFAULTS.outlineMinLines,
-        verifyRegionLines: Number.isInteger(config.verifyRegionLines) && config.verifyRegionLines > 0 ? config.verifyRegionLines : DEFAULTS.verifyRegionLines,
-        grepSummary: config.grepSummary !== false,
-        grepSummaryAfter: Number.isInteger(config.grepSummaryAfter) && config.grepSummaryAfter > 0 ? config.grepSummaryAfter : DEFAULTS.grepSummaryAfter,
-        grepPerFile: Number.isInteger(config.grepPerFile) && config.grepPerFile > 0 ? config.grepPerFile : DEFAULTS.grepPerFile,
-        editAnchorTtlMs: Number.isInteger(config.editAnchorTtlMs) && config.editAnchorTtlMs > 0 ? config.editAnchorTtlMs : DEFAULTS.editAnchorTtlMs,
+        // 提醒通道：context = developer/message 注入行；user = user/message。
+        // 两者都追加在既有历史之后，前缀缓存不受影响；system 不开放（改写系统提示会破坏缓存）。
+        noticeChannel: config.noticeChannel === 'user' ? 'user' : 'context',
     };
 
     // 文件值覆盖 patch 初始值（设置界面的写入落在这里）。
@@ -186,10 +161,10 @@ export function apply(ctx, config = {}) {
                     state.completed = -1;
                     state.hasTaskList = false;
                     state.denied = 0;
-                    state.edits = new Map();
                     state.completedKeys = new Set();
                     state.notice = null;
                     state.softWarned = false;
+                    state.noticeArmed = false;
                 }
             }
             state.steps += 1;
@@ -209,6 +184,7 @@ export function apply(ctx, config = {}) {
             state.lastProgress = 0;
             state.calls = 0;
             state.lastProgressCall = 0;
+            state.noticeArmed = false;
         } catch {
             // ignore
         }
@@ -226,6 +202,7 @@ export function apply(ctx, config = {}) {
             if (isProgress(state, toolName, exec?.arguments, cfg)) {
                 state.lastProgress = state.steps;
                 state.lastProgressCall = state.calls;
+                state.noticeArmed = false;
                 return undefined;
             }
             if (cfg.noTaskMode === 'skip' && !state.hasTaskList) return undefined;
@@ -242,7 +219,7 @@ export function apply(ctx, config = {}) {
 
             // PTC 程序内部（exec.parent 存在）：软阈值只挂"返回后告警"，绝不打断正在跑的批量程序。
             if (nested) {
-                if (since >= cfg.softSteps && state.notice === null) state.notice = values;
+                if (since >= cfg.softSteps && state.notice === null && !state.noticeArmed) { state.noticeArmed = true; state.notice = values; }
                 return undefined;
             }
             // 传输工具：软阈值照开（只武装告警），硬阈值才锁；文案与原生拦截不同。
@@ -251,7 +228,7 @@ export function apply(ctx, config = {}) {
                     state.denied += 1;
                     return render(MESSAGES.ptcHardBlock, values);
                 }
-                if (since >= cfg.softSteps && state.notice === null) state.notice = values;
+                if (since >= cfg.softSteps && state.notice === null && !state.noticeArmed) { state.noticeArmed = true; state.notice = values; }
                 return undefined;
             }
             if (since < cfg.softSteps) return undefined;
@@ -264,141 +241,36 @@ export function apply(ctx, config = {}) {
         }
     });
 
-    // read shaping：只改 write/read 的结果形状，不改任何任务计数。
-    // 任何一步不确定就 return decision（原样放行）。
-    ctx.on('tools/post-execute', async (exec, result, next) => {
-        const decision = await next();
+    // PTC 软阈值告警走**独立注入**，不追加在 run_code 结果末尾：
+    // 跟在工具输出后面的提醒会被当成输出的尾巴一并略过，写成 developer/message 才是模型下一步
+    // 请求前单独到达的一条内容（GUI 里是 inject 行，不占用户发言位）。
+    // 写入时机是硬约束：必须是 agent/request——agent loop 在 step() 内触发，此刻 step/start 已落盘，
+    // turn/step 坐标由 payload 给出。写在 agent/pre-step 或 post-execute 都排在 step/start 之前，
+    // 运行时不校验、当场无感，重启加载历史时报「developer/message does not match an open turn and step」。
+    ctx.on('agent/request', (payload, next) => {
         try {
-            if (!cfg.enabled) return decision;
-            const postToolName = typeof exec?.name === 'string' ? exec.name : '';
-            // PTC 软阈值：程序跑完后把警告**追加**到这次 run_code 的结果里。
-            // 不替换返回值、不另发消息、不改任何状态位——原程序输出原样留在前面。
-            if (postToolName === 'run_code' && exec?.parent === undefined && result?.isError !== true) {
-                const postState = stateFor(states, exec?.agent);
-                if (postState !== undefined && postState.notice !== null) {
-                    const blocks = contentOf(decision, result);
-                    if (blocks.length > 0) {
-                        // 会话内首次越软线：长告警一次（软加载插件提示词库）；之后再越线只追加短提醒。
-                        const template = postState.softWarned ? MESSAGES.ptcSoftNotice : MESSAGES.ptcFirstSoftNotice;
-                        const notice = render(template, postState.notice);
-                        // 只有真的追加成功才消费：没送出去的告警留到下一步重试，一次性长文案不会被吞掉。
-                        postState.notice = null;
-                        postState.softWarned = true;
-                        const extended = Object.assign({}, decision, {
-                            content: blocks.concat([{ type: 'text', text: notice }]),
-                        });
-                        return extended;
+            if (cfg.enabled) {
+                const agent = payload?.agent;
+                const reqState = stateFor(states, agent);
+                const pending = reqState === undefined ? null : reqState.notice;
+                if (pending !== null) {
+                    // 会话内首次越软线：长告警一次（软加载插件提示词库）；之后每个越线节点只出一条短提醒。
+                    const values = pending;
+                    const template = reqState.softWarned ? MESSAGES.ptcSoftNotice : MESSAGES.ptcFirstSoftNotice;
+                    // 只有真的送出去才消费：坐标不合法或写入失败，告警留到下一次请求重试。
+                    if (emitNotice(agent, payload?.turn, payload?.step, render(template, values), cfg.noticeChannel)) {
+                        reqState.notice = null;
+                        reqState.softWarned = true;
                     }
                 }
             }
-            if (!decision || decision.kind !== 'accept') return decision;
-            if (Object.prototype.hasOwnProperty.call(decision, 'value')) return decision;
-            if (result !== undefined && result !== null && result.isError === true) return decision;
-            const toolName = typeof exec?.name === 'string' ? exec.name : '';
-
-            // grep 摘要：宽泛搜索的命中太多，改成"每文件计数 + 前几条原文 + 其余行号"，
-            // 全量落到 spill（可用 read 的 offset/limit 原样取回），因此是有损可见、无损可取。
-            if (toolName === 'grep') {
-                if (!cfg.grepSummary) return decision;
-                const fullText = textOf(decision, result);
-                if (fullText === null) return decision;
-                const parsed = parseGrepOutput(fullText);
-                if (parsed === null || parsed.shown < cfg.grepSummaryAfter) return decision;
-                // 超大输出不落盘（省下的上下文换成几 MB 的临时文件不划算）。
-                if (fullText.length > 512 * 1024) return decision;
-                const store = ctx.get('spillStore');
-                if (store === undefined || store === null || typeof store.saveText !== 'function') return decision;
-                const sessionId = exec?.agent?.session?.header?.id ?? exec?.agent?.session?.id;
-                if (typeof sessionId !== 'string') return decision;
-                let ref;
-                try {
-                    ref = await store.saveText({
-                        owner: { sessionId },
-                        source: { toolName: 'grep', callId: exec?.callId, label: 'result' },
-                        suggestedName: 'grep.txt',
-                        content: fullText,
-                    });
-                } catch {
-                    return decision;
-                }
-                if (!ref || typeof ref.locator !== 'string') return decision;
-                const listing = splitLines(fullText);
-                const stub = buildGrepSummaryStub({
-                    shown: parsed.shown,
-                    total: parsed.total,
-                    files: parsed.files,
-                    perFile: cfg.grepPerFile,
-                    locator: ref.locator,
-                    spillPath: parsed.spillPath,
-                    notes: parsed.notes,
-                    hint: ref.retrievalHint,
-                    listingLines: listing === null ? undefined : listing.length,
-                });
-                // never-worse：摘要至少要省下 25%，否则原样给全量更划算。
-                if (stub.length <= fullText.length * 0.75) return replaceText(decision, stub);
-                return decision;
-            }
-
-            const args = exec?.arguments ?? {};
-            const rawPath = typeof args.file_path === 'string' ? args.file_path : '';
-            if (rawPath.length === 0) return decision;
-            const agent = exec?.agent;
-            if (agent === undefined || agent === null) return decision;
-            const state = stateFor(states, agent);
-            if (state === undefined) return decision;
-            const abs = resolveAgainst(agent, rawPath);
-            if (abs === null) return decision;
-
-            if (toolName === 'edit' || toolName === 'write') {
-                recordEdit(state, abs, toolName, args);
-                return decision;
-            }
-            if (toolName !== 'read') return decision;
-            // 显式窗口读（offset / limit）永不被整形：那是模型自己指名的范围。
-            if (args.offset !== undefined || args.limit !== undefined) return decision;
-
-            const ext = path.extname(abs).toLowerCase();
-            const wantsOutline = (ext === '.md' || ext === '.mdx') ? cfg.outlineMd : (ext === '.gd' ? cfg.outlineGd : false);
-            const pending = takeEdit(state, abs, cfg);
-            if (pending === undefined && !wantsOutline) return decision;
-
-            let text;
-            try {
-                text = fs.readFileSync(abs, 'utf8');
-            } catch {
-                return decision;
-            }
-            const lines = splitLines(text);
-            if (lines === null || lines.length === 0) return decision;
-            const originalLen = resultTextLength(decision, result);
-            if (originalLen < 0) return decision;
-            const sha = fingerprint(text);
-            if (sha === null) return decision;
-
-            if (pending !== undefined && cfg.verifyRegion) {
-                // verifyRegionLines 就是窗口总行数（面板这么写的），不再是单侧行数。
-                const window = verifyWindow(lines, pending.anchor, cfg.verifyRegionLines);
-                if (window !== null) {
-                    const stub = buildVerifyStub({ total: lines.length, sha, anchor: pending.anchor, window, lines });
-                    // never-worse：窗口不比整文件省就别换。
-                    if (stub.length <= originalLen * 0.7) return replaceText(decision, stub);
-                }
-            }
-
-            if (wantsOutline && lines.length >= cfg.outlineMinLines) {
-                const outline = ext === '.gd' ? gdMembers(lines) : mdOutline(lines);
-                if (outline !== null) {
-                    const stub = buildOutlineStub({ kind: ext === '.gd' ? 'gd' : 'md', total: lines.length, sha, outline });
-                    if (stub.length <= originalLen * 0.6) return replaceText(decision, stub);
-                }
-            }
-            return decision;
         } catch {
-            // 整形失败绝不影响主流程。
-            return decision;
+            // 提醒失败绝不影响 agent 流程。
         }
+        return next();
     });
 
+    // read shaping：只改 write/read 的结果形状，不改任何任务计数。
     // 设置界面后端：GET 读当前值；POST 局部更新并落盘，即时生效。
     ctx.effect(() => {
         const handler = async (req, res) => {
@@ -444,10 +316,10 @@ export function apply(ctx, config = {}) {
             }
         };
         overlayStored('exploration-guard', SETTINGS_FIELDS, cfg);
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/exploration-guard/config', handler: (req, res) => handleSettings('exploration-guard', SETTINGS_FIELDS, cfg, req, res) }), 'exploration-guard: settings');
-
-    return ctx.webServer.register({ kind: 'prefix', path: '/exploration-guard', handler });
+        return ctx.webServer.register({ kind: 'prefix', path: '/exploration-guard', handler });
     }, 'exploration-guard: settings API');
+
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/exploration-guard/config', handler: (req, res) => handleSettings('exploration-guard', SETTINGS_FIELDS, cfg, req, res) }), 'exploration-guard: settings');
 }
 
 function snapshot(cfg) {
@@ -457,14 +329,6 @@ function snapshot(cfg) {
         hardSteps: cfg.hardSteps,
         noTaskMode: cfg.noTaskMode,
         resetOnIdle: cfg.resetOnIdle,
-        outlineMd: cfg.outlineMd,
-        outlineGd: cfg.outlineGd,
-        verifyRegion: cfg.verifyRegion,
-        outlineMinLines: cfg.outlineMinLines,
-        verifyRegionLines: cfg.verifyRegionLines,
-        grepSummary: cfg.grepSummary,
-        grepSummaryAfter: cfg.grepSummaryAfter,
-        grepPerFile: cfg.grepPerFile,
     };
 }
 
@@ -477,83 +341,59 @@ function stateFor(states, agent) {
     if (agent === undefined || agent === null) return undefined;
     let state = states.get(agent);
     if (state === undefined) {
-        state = { sessionId: undefined, steps: 0, lastProgress: 0, calls: 0, lastProgressCall: 0, completed: -1, completedKeys: new Set(), hasTaskList: false, denied: 0, edits: new Map(), notice: null, softWarned: false };
+        state = { sessionId: undefined, steps: 0, lastProgress: 0, calls: 0, lastProgressCall: 0, completed: -1, completedKeys: new Set(), hasTaskList: false, denied: 0, edits: new Map(), notice: null, softWarned: false, noticeArmed: false };
         states.set(agent, state);
     }
     return state;
 }
 
-/** 取结果的内容块：先看 decision 上是否已被上游改写，再退回原始 result。 */
-function contentOf(decision, result) {
-    const fromDecision = decision?.content;
-    if (Array.isArray(fromDecision) && fromDecision.length > 0) return fromDecision;
-    const fromResult = result?.content;
-    if (Array.isArray(fromResult) && fromResult.length > 0) return fromResult;
-    return [];
-}
-
-/** 取结果里第一个 text 块的字符串；没有就 null。 */
-function textOf(decision, result) {
-    for (const block of contentOf(decision, result)) {
-        if (block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') return block.text;
-    }
-    return null;
-}
-
-/** 结果里第一个 text 块的长度；没有文本块返回 -1（调用方据此放弃整形）。 */
-function resultTextLength(decision, result) {
-    const text = textOf(decision, result);
-    return text === null ? -1 : text.length;
-}
-
-/** 只替换文本块，其余 decision 字段（kind 等）原样保留。 */
-function replaceText(decision, text) {
-    return Object.assign({}, decision, { content: [{ type: 'text', text }] });
+/** 注入内容本体：role=developer 是会话里的 inject 行，不是 Owner 的发言。 */
+function developerNotice(text) {
+    return {
+        role: 'developer',
+        id: crypto.randomUUID(),
+        content: [{ type: 'text', text }],
+        source: { kind: 'cordis-host-runner' },
+    };
 }
 
 /**
- * 相对路径只按会话工作区解析（agent.session.header.cwd）。
- * 工作区未知时不猜进程 cwd——猜错会把别处的同名文件当成这次读的文件。
+ * 把一条提示写进当前已打开的 step。坐标未知或非法就不写（宁可这一步不提醒，也不伪造 turn/step
+ * 制造格式违规）；写入失败同样返回 false，由调用方保留告警重试。
  */
-function resolveAgainst(agent, rawPath) {
+/** 用户消息通道：role=user，source.kind 标明来自插件，不冒充 Owner。 */
+function userNotice(text) {
+    return {
+        role: 'user',
+        id: crypto.randomUUID(),
+        content: [{ type: 'text', text }],
+        source: { kind: 'exploration-guard', form: 'notice' },
+    };
+}
+
+/**
+ * 注入一条提醒。通道由 cfg.noticeChannel 决定：context 写 developer/message，user 写 user/message。
+ * 两者都是追加在先有历史之后，前缀缓存不受影响；system 通道会改写系统提示、破坏缓存，故不提供。
+ */
+function emitNotice(agent, turn, step, text, channel = 'context') {
+    const session = agent?.session;
+    if (!session || typeof session.append !== 'function') return false;
+    if (!Number.isInteger(turn) || !Number.isInteger(step) || turn < 1 || step < 1) return false;
     try {
-        if (path.isAbsolute(rawPath)) return path.normalize(rawPath);
-        const base = agent?.session?.header?.cwd;
-        if (typeof base !== 'string' || base.length === 0) return null;
-        return path.resolve(base, rawPath);
+        if (channel === 'user') {
+            // user/message 的 data 就是消息本体（该事件无 turn/step 字段）。
+            session.append('user/message', userNotice(text), { surfaceOp: 'append' });
+        } else {
+            session.append('developer/message', {
+                turn,
+                step,
+                message: developerNotice(text),
+            }, { surfaceOp: 'append' });
+        }
+        return true;
     } catch {
-        return null;
+        return false;
     }
-}
-
-const EDIT_ANCHOR_LIMIT = 16;
-
-/** 记下 edit/write 的锚点：edit 用 new_string 的第一条非空行；write 记空锚点（整文件）。 */
-function recordEdit(state, abs, toolName, args) {
-    if (!(state.edits instanceof Map)) state.edits = new Map();
-    let anchor = '';
-    if (toolName === 'edit' && typeof args.new_string === 'string') {
-        const first = args.new_string.split('\n').find((line) => line.trim().length > 0);
-        anchor = first === undefined ? '' : first.trim();
-    }
-    // 同一路径后写覆盖前写；Map 保序，超限淘汰最旧的。
-    if (state.edits.has(abs)) state.edits.delete(abs);
-    state.edits.set(abs, { anchor, tool: toolName, at: Date.now() });
-    while (state.edits.size > EDIT_ANCHOR_LIMIT) {
-        const oldest = state.edits.keys().next();
-        if (oldest.done) break;
-        state.edits.delete(oldest.value);
-    }
-}
-
-/** 取出并消费该路径的编辑锚点（一次性）；过期视为没有。 */
-function takeEdit(state, abs, cfg) {
-    if (!(state.edits instanceof Map)) return undefined;
-    const entry = state.edits.get(abs);
-    if (entry === undefined) return undefined;
-    state.edits.delete(abs);
-    if (Date.now() - entry.at > cfg.editAnchorTtlMs) return undefined;
-    return entry;
 }
 
 function completedCount(todos) {

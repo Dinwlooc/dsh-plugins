@@ -49,7 +49,17 @@ function mount(config = {}, services = {}) {
         }
         return out === undefined ? defaultDecision : out;
     };
-    return { step, idle, call, post };
+    // agent/request：注入通道的写入时机（step 已打开）。next 默认放行。
+    const request = async (agent, turn, step) => {
+        let out;
+        for (const fn of listeners.get('agent/request') ?? []) {
+            const current = out;
+            const next = async () => (current === undefined ? { kind: 'enter' } : current);
+            out = await fn({ agent, turn, step }, next);
+        }
+        return out;
+    };
+    return { step, idle, call, post, request };
 }
 
 /** 带 session.append 探针的 agent：developer/message 走这条通道。 */
@@ -200,7 +210,7 @@ const tick = async (h, n, agent = A) => {
     assert.equal(got3.config.enabled, true);
 }
 
-// 10) PTC 批量：soft 不打断正在跑的程序；警告**追加**在 run_code 结果末尾
+// 10) PTC 批量：soft 不打断正在跑的程序；告警走**独立注入**，不改 run_code 结果
 {
     // 夹具 9 把 softSteps/noTaskMode 落了盘，而落盘值优先于 patch：先清掉它。
     fs.rmSync(path.join(TEST_HOME, 'exploration-guard', 'config.json'), { force: true });
@@ -210,48 +220,129 @@ const tick = async (h, n, agent = A) => {
     for (let i = 0; i < 12; i++) {
         assert.equal(h.call('read', { p: i }, ag, { parent: { token: 'p1' } }), undefined, 'nested call ' + i + ' must not be interrupted');
     }
-    const decision = await h.post({ name: 'run_code', agent: ag }, { kind: 'accept', content: [{ type: 'text', text: 'program output' }] });
-    assert.ok(Array.isArray(decision.content), 'decision still carries content');
-    assert.equal(decision.content.length, 2, 'warning is appended, not replacing');
-    assert.equal(decision.content[0].text, 'program output', 'original output kept verbatim');
-    assert.match(decision.content[1].text, /Progress warning/);
-    assert.match(decision.content[1].text, /step\(s\)/);
-    assert.ok(!/Blocked:/.test(decision.content[1].text), 'a warning is not a denial');
-    assert.equal(ag.notices.length, 0, 'no separate developer message: only the result is extended');
+    const original = { kind: 'accept', content: [{ type: 'text', text: 'program output' }] };
+    const decision = await h.post({ name: 'run_code', agent: ag }, original);
+    assert.deepEqual(decision, original, 'tool result is never rewritten: the warning is not a tail of the output');
+    assert.equal(ag.notices.length, 0, 'post-execute writes nothing by itself');
+    await h.request(ag, 1, 4);
+    assert.equal(ag.notices.length, 1, 'the warning arrives as its own injected content');
+    const sent = ag.notices[0];
+    assert.equal(sent.type, 'developer/message');
+    assert.equal(sent.opts.surfaceOp, 'append');
+    assert.equal(sent.data.turn, 1, 'written into the open turn');
+    assert.equal(sent.data.step, 4, 'written into the open step the coordinates name');
+    assert.equal(sent.data.message.role, 'developer', 'an inject row, never an Owner turn');
+    const text = sent.data.message.content[0].text;
+    assert.match(text, /\[exploration-guard\] \d+ step\(s\) since the last completed todo/);
+    assert.match(text, /step\(s\)/);
+    assert.ok(!/Blocked:/.test(text), 'a warning is not a denial');
+    assert.ok(!/program output/.test(text), 'does not echo the program result');
 }
 
-// 10c) 结果没有内容块时不碰返回值（宁可不告警，也不伪造结果）
+// 10c) 坐标不可用就不写、不伪造：告警留在队列里，下一次请求重试
 {
     const h = mount({ softSteps: 1, hardSteps: 9 });
-    await tick(h, 2);
-    assert.equal(h.call('run_code', { code: 'x' }, A), undefined, 'soft only arms the notice');
-    const decision = await h.post({ name: 'run_code', agent: A }, { kind: 'accept' });
-    assert.deepEqual(decision, { kind: 'accept' }, 'no content → decision untouched');
-    // 没有内容块时告警没送出去 → 一次性长文案不能被提前消费
-    const next = await h.post({ name: 'run_code', agent: A }, { kind: 'accept', content: [{ type: 'text', text: 'out' }] });
-    assert.match(next.content[1].text, /Three honest resets/, 'unsent warning keeps the one-shot long text');
+    const ag = mkAgent();
+    await tick(h, 2, ag);
+    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'soft only arms the notice');
+    await h.request(ag, undefined, undefined);
+    assert.equal(ag.notices.length, 0, 'no forged turn/step: nothing is written');
+    await h.request(ag, 1, 2);
+    assert.equal(ag.notices.length, 1, 'the unsent warning is retried on the next request');
+    assert.match(ag.notices[0].data.message.content[0].text, /Ways to reset the count/, 'unsent warning keeps the one-shot long text');
 }
 
-// 10d) 每会话首次越软线 = 一次长告警（软加载插件提示词库）；之后越线只追加短提醒
+// 10e) 提醒通道开关：user 时写 user/message 且标记来源；system 不是可选值
+{
+    fs.rmSync(path.join(TEST_HOME, 'exploration-guard', 'config.json'), { force: true });
+    const h = mount({ softSteps: 1, hardSteps: 9, noticeChannel: 'user' });
+    const ag = mkAgent();
+    await tick(h, 2, ag);
+    // 与 10c 同构：要先有一次工具调用把告警挂上，request 才有东西可注入。
+    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'soft only arms the notice');
+    await h.request(ag, 1, 2);
+    assert.equal(ag.notices.length, 1);
+    assert.equal(ag.notices[0].type, 'user/message', 'user channel writes user/message');
+    assert.equal(ag.notices[0].data.role, 'user');
+    assert.equal(ag.notices[0].data.source.kind, 'exploration-guard', 'the plugin is the source, not the Owner');
+    assert.equal(ag.notices[0].opts.surfaceOp, 'append');
+    const text = ag.notices[0].data.content[0].text;
+    assert.match(text, /\[exploration-guard\] \d+ step\(s\)/);
+}
+{
+    fs.rmSync(path.join(TEST_HOME, 'exploration-guard', 'config.json'), { force: true });
+    const h = mount({ softSteps: 1, hardSteps: 9, noticeChannel: 'system' });
+    const ag = mkAgent();
+    await tick(h, 2, ag);
+    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'soft only arms the notice');
+    await h.request(ag, 1, 2);
+    assert.equal(ag.notices.length, 1);
+    assert.equal(ag.notices[0].type, 'developer/message', 'system is refused, falls back to developer');
+}
+// 10d) 每会话首次越软线 = 一次长注入；之后每个越线节点只注入一次短提醒，同节点内不重复
 {
     const h = mount({ softSteps: 2, hardSteps: 9 });
     const ag = mkAgent();
     await tick(h, 2, ag);
     assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'soft only arms the notice');
-    const first = await h.post({ name: 'run_code', agent: ag }, { kind: 'accept', content: [{ type: 'text', text: 'out1' }] });
-    assert.equal(first.content.length, 2, 'warning appended');
-    assert.match(first.content[1].text, /Progress warning/);
-    assert.match(first.content[1].text, /plan before you explore/i);
-    assert.match(first.content[1].text, /Three honest resets/);
-    assert.match(first.content[1].text, /update_goal to a terminal state/);
+    await h.request(ag, 1, 3);
+    assert.equal(ag.notices.length, 1, 'the first crossing injects exactly once');
+    const first = ag.notices[0].data.message.content[0].text;
+    // 锚：Owner 2026-11-15 定稿文案——计数口径 + 硬阈值后果 + 三条重置路径，别无旁枝
+    assert.match(first, /^\[exploration-guard\] 2 step\(s\) since the last completed todo\./);
+    assert.match(first, /run_code is disabled/);
+    assert.match(first, /Ways to reset the count: 1\)/);
+    assert.match(first, /content signature has never appeared/);
+    assert.match(first, /update the goal to a terminal state \(complete or blocked\)/);
+    assert.match(first, /stop the current loop/);
+    assert.ok(!/plan before you explore/i.test(first), 'no self-improvement lecture in the notice');
     await tick(h, 1, ag);
     assert.equal(h.call('run_code', { code: 'y' }, ag), undefined, 'second step above soft still opens');
-    const second = await h.post({ name: 'run_code', agent: ag }, { kind: 'accept', content: [{ type: 'text', text: 'out2' }] });
-    assert.equal(second.content[0].text, 'out2', 'later batch output untouched');
-    assert.match(second.content[1].text, /Progress warning/);
-    assert.ok(!/Three honest resets/.test(second.content[1].text), 'long text appears once per session');
-    assert.ok(second.content[1].text.length < first.content[1].text.length, 'later reminder is the short one');
+    await h.request(ag, 1, 4);
+    assert.equal(ag.notices.length, 1, 'no repeat on the next step: one reminder per crossing');
+    // 进展复位（节点移位）后重新越线：这次是短文案
+    h.call('todo_write', { todos: [{ content: 'done-1', status: 'completed' }] }, ag);
+    await tick(h, 2, ag);
+    assert.equal(h.call('run_code', { code: 'z' }, ag), undefined);
+    await h.request(ag, 1, 7);
+    assert.equal(ag.notices.length, 2, 'a fresh crossing fires again');
+    const third = ag.notices[1].data.message.content[0].text;
+    assert.match(third, /^\[exploration-guard\] \d+ step\(s\) since the last completed todo\. Update the todo list\.$/);
+    assert.ok(!/Ways to reset the count/.test(third), 'long text appears once per session');
+    assert.ok(third.length < first.length, 'later reminder is the short one');
 }
+
+
+
+// 10e) 每个越线节点只注入一次；短提醒点名"把接下来要跑的步骤写成 todo"，具体约束指回首次长提醒
+{
+    const h = mount({ softSteps: 1, hardSteps: 9 });
+    const ag = mkAgent();
+    await tick(h, 2, ag);
+    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined);
+    await h.request(ag, 1, 2); // 消费掉首次长文案
+    assert.equal(ag.notices.length, 1);
+    for (let i = 0; i < 3; i++) {
+        await tick(h, 1, ag);
+        assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'run_code stays open');
+        await h.request(ag, 1, 3 + i);
+        assert.equal(ag.notices.length, 1, 'no repeated reminder inside one crossing (' + i + ')');
+    }
+    // 节点移位（真进展）后再越线：一次短提醒
+    h.call('todo_write', { todos: [{ content: 'p1', status: 'completed' }] }, ag);
+    await tick(h, 1, ag);
+    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined);
+    await h.request(ag, 1, 8);
+    assert.equal(ag.notices.length, 2, 'one reminder at the new node');
+    const short = ag.notices[1].data.message.content[0].text;
+    assert.match(short, /^\[exploration-guard\] \d+ step\(s\) since the last completed todo\. Update the todo list\.$/, 'short reminder is one line and asks for the todo update');
+    await tick(h, 1, ag);
+    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined);
+    await h.request(ag, 1, 9);
+    assert.equal(ag.notices.length, 2, 'silent until the next node');
+}
+
+
 
 // 10b) 软档下 run_code 照常开跑（它是唯一的模型直呼入口）
 {
@@ -278,9 +369,12 @@ const tick = async (h, n, agent = A) => {
     await tick(h, 6);
     const reason = h.call('run_code', { code: 'x' }, A);
     assert.equal(typeof reason, 'string', 'run_code is closed at hard');
-    assert.match(reason, /run_code is closed at the hard threshold/);
-    assert.match(reason, /hard=4/);
-    assert.match(reason, /never mark work complete just to unblock/);
+    // 锚：Owner 2026-11-15 定稿——硬阈值文案只管「已禁用 + 停止 loops + 短回报」，
+    // 不再复述"别为解封而假完成"（软档长文案已讲过），也不冒充嵌套拦截图。
+    assert.match(reason, /^\[exploration-guard\] The hard limit \(4 step\(s\)\) is reached\./);
+    assert.match(reason, /run_code is disabled/);
+    assert.match(reason, /report to the Owner in a short message/);
+    assert.match(reason, /count resets on the next round and tool calls resume/);
     assert.ok(!/Nested calls are refused/.test(reason), 'PTC 文案不复用原生拦截措辞');
     assert.equal(h.call('todo_write', { todos: [] }, A), undefined, 'progress tools stay open');
 }
@@ -333,318 +427,13 @@ function fakeRead(lines) {
     return { kind: 'accept', content: [{ type: 'text', text: lines.map((line, i) => `${i + 1}: ${line}`).join('\n') + '\n' }] };
 }
 const execRead = (rel, agent = SA, extra = {}) => ({ name: 'read', arguments: Object.assign({ file_path: rel }, extra), agent });
-
-// 10) .md 全文读 → 标题大纲；围栏里的伪标题不算；正文不外泄
-{
-    const h = mount({});
-    const mdLines = ['# Doc title', ''];
-    for (let i = 0; i < 80; i += 1) {
-        mdLines.push(`## Section ${i}`, '', `BODYMARKER line ${i}`, '');
-        if (i === 10) mdLines.push('```md', '# fenced pseudo heading', '```', '');
-    }
-    writeDoc('docs/big.md', mdLines);
-    const original = fakeRead(mdLines);
-    const shaped = await h.post(execRead('docs/big.md'), original);
-    const text = shaped.content[0].text;
-    assert.match(text, /NOT file text/, 'says it is not file text');
-    assert.match(text, /## Section 0/, 'heading lines verbatim');
-    assert.match(text, /sha256:[0-9a-f]{12}/, 'carries a fingerprint');
-    assert.match(text, /^ {3}1- {3}2: # Doc title$/m, 'first heading carries its range');
-    assert.match(text, /Read one section by its line range/, 'states the selective-read intent');
-    assert.ok(!text.includes('BODYMARKER'), 'no body text leaks');
-    assert.ok(!text.includes('fenced pseudo heading'), 'fenced block is not a heading');
-    assert.ok(text.length < original.content[0].text.length * 0.6, 'strictly cheaper');
-}
-
-// 11) .gd 全文读 → 成员表；缩进在函数体内的局部变量不算
-{
-    const h = mount({});
-    const gdLines = ['class_name Big', 'extends Node', '', 'signal died', '', 'var hp: int = 10', ''];
-    for (let i = 0; i < 30; i += 1) gdLines.push(`func f${i}() -> void:`, '\tvar local := 1', '\tprint(local)', '');
-    writeDoc('scripts/big.gd', gdLines);
-    const shaped = await h.post(execRead('scripts/big.gd'), fakeRead(gdLines));
-    const text = shaped.content[0].text;
-    assert.match(text, /GDScript/, 'names the language');
-    assert.match(text, /func f0\(\) -> void:/, 'member line verbatim');
-    assert.match(text, /var hp: int = 10/);
-    assert.ok(!text.includes('var local'), 'indented locals are not members');
-    assert.ok(!text.includes('print(local)'));
-}
-
-// 12) 小文件、显式窗口读、错误结果、非文本结果、读不到的文件——全部原样放行
-{
-    const h = mount({});
-    const small = ['# a', '', '## b', '', '## c', '', 'body', '', 'body', '', 'body'];
-    writeDoc('docs/small.md', small);
-    const original = fakeRead(small);
-    assert.equal(await h.post(execRead('docs/small.md'), original), original, 'below line floor');
-
-    const big = fs.readFileSync(path.join(WS, 'docs/big.md'), 'utf8').split('\n');
-    const bigRead = fakeRead(big);
-    assert.equal(await h.post(execRead('docs/big.md', SA, { offset: 5 }), bigRead), bigRead, 'offset read untouched');
-    assert.equal(await h.post(execRead('docs/big.md', SA, { limit: 50 }), bigRead), bigRead, 'limit read untouched');
-    assert.equal(await h.post(execRead('docs/big.md'), bigRead, { isError: true }), bigRead, 'error result untouched');
-
-    const imageOnly = { kind: 'accept', content: [{ type: 'image', data: 'x' }] };
-    assert.equal(await h.post(execRead('docs/big.md'), imageOnly), imageOnly, 'non-text result untouched');
-    assert.equal(await h.post(execRead('docs/missing.md'), bigRead), bigRead, 'unreadable path untouched');
-    assert.equal(await h.post(execRead('docs/big.md', NO_CWD), bigRead), bigRead, 'no session cwd → no guessing');
-}
-
-// 13) 编辑后重读 → 只回编辑窗口 + 总行数 + 指纹，且锚点逐字可见
-{
-    const h = mount({});
-    const lines = [];
-    for (let i = 0; i < 200; i += 1) lines.push(`line ${i} MARKER${i}`);
-    const edited = lines.map((line) => (line.startsWith('line 120 ') ? 'line 120 EDITED anchor text' : line));
-    writeDoc('docs/edited.md', lines);
-    await h.post({ name: 'edit', arguments: { file_path: 'docs/edited.md', old_string: 'line 120 MARKER120', new_string: 'line 120 EDITED anchor text' }, agent: SA },
-        { kind: 'accept', content: [{ type: 'text', text: 'updated' }] });
-    writeDoc('docs/edited.md', edited);
-
-    const shaped = await h.post(execRead('docs/edited.md'), fakeRead(edited));
-    const text = shaped.content[0].text;
-    assert.match(text, /verifyRead/, 'names the verification read');
-    assert.match(text, /200 lines/, 'states the real total');
-    assert.match(text, /EDITED anchor text/, 'anchor line is shown verbatim');
-    assert.ok(!text.includes('MARKER190'), 'far region is not shipped');
-    assert.match(text, /sha256:[0-9a-f]{12}/);
-    assert.ok(!text.includes('offset=1 limit='), 'does not teach a whole-file re-read');
-    // verifyRegionLines 是窗口总行数（默认 24），不是单侧行数。
-    const numbered = text.split('\n').filter((line) => /^\s*\d+: /.test(line)).length;
-    assert.equal(numbered, 24, 'window is exactly verifyRegionLines');
-
-    // 锚点只用一次：紧接着的全文读回到大纲/原文口径（此处是 .md → 下一条分支不适用，故原样）
-    const again = await h.post(execRead('docs/edited.md'), fakeRead(edited));
-    assert.ok(!again.content[0].text.includes('verifyRead'), 'anchor is consumed once');
-}
-
-// 14) 三个开关各自可关；配置 API 往返这几个键
-{
-    const off = mount({ outlineMd: false, outlineGd: false, verifyRegion: false });
-    const big = fs.readFileSync(path.join(WS, 'docs/big.md'), 'utf8').split('\n');
-    const original = fakeRead(big);
-    assert.equal(await off.post(execRead('docs/big.md'), original), original, 'switches off → untouched');
-
-    const gdOnly = mount({ outlineMd: false });
-    const gd = fs.readFileSync(path.join(WS, 'scripts/big.gd'), 'utf8').split('\n');
-    assert.match((await gdOnly.post(execRead('scripts/big.gd'), fakeRead(gd))).content[0].text, /GDScript/);
-    assert.equal(await gdOnly.post(execRead('docs/big.md'), original), original, 'md switch works independently');
-
-    // verifyRegion 单独关：有未消费锚点也不出窗口（H 终审指出此前只在全关 mount 里验过）
-    const noVerify = mount({ verifyRegion: false });
-    await noVerify.post({ name: 'edit', arguments: { file_path: 'docs/edited2.md', old_string: 'a', new_string: 'line 40 EDITED two' }, agent: SA },
-        { kind: 'accept', content: [{ type: 'text', text: 'updated' }] });
-    const lines2 = [];
-    for (let i = 0; i < 120; i += 1) lines2.push(i === 40 ? 'line 40 EDITED two' : `line ${i} filler text here`);
-    writeDoc('docs/edited2.md', lines2);
-    const untouchedRead = fakeRead(lines2);
-    // .md 无标题 → 大纲也不适用，因此这条读必须原样
-    assert.equal(await noVerify.post(execRead('docs/edited2.md'), untouchedRead), untouchedRead, 'verifyRegion off → no window');
-
-    const routes = [];
-    const ctx = {
-        tools: { guard: () => {} },
-        on: () => {},
-        effect: (fn) => fn(),
-        webServer: { register: (route) => { routes.push(route); return () => {}; } },
-    };
-    apply(ctx, {});
-    const settingsRoute = routes.find((r) => r.path === '/exploration-guard');
-    const mkRes = () => ({ status: 0, body: '', writeHead(s) { this.status = s; }, end(t) { this.body = t; } });
-    const mkReq = (method, url, payload) => ({
-        method,
-        url,
-        async *[Symbol.asyncIterator]() { if (payload !== undefined) yield Buffer.from(JSON.stringify(payload), 'utf8'); },
-    });
-    const res1 = mkRes();
-    await settingsRoute.handler(mkReq('GET', '/exploration-guard/api/config'), res1);
-    const got = JSON.parse(res1.body).config;
-    assert.equal(got.outlineMd, true);
-    assert.equal(got.outlineMinLines, 80);
-    assert.equal(got.verifyRegionLines, 24);
-
-    const res2 = mkRes();
-    await settingsRoute.handler(mkReq('POST', '/exploration-guard/api/config', { outlineMd: false, outlineMinLines: 120, verifyRegionLines: 40 }), res2);
-    const applied = JSON.parse(res2.body).config;
-    assert.equal(applied.outlineMd, false);
-    assert.equal(applied.outlineMinLines, 120);
-    assert.equal(applied.verifyRegionLines, 40);
-}
-
-// 15) BOM 文件的第一行标题不能丢（实测事故：PowerShell 5.1 写出的 .md 带 BOM）
-{
-    // 上一组夹具把 outlineMd=false 写进了共享的持久化文件；本组要的是出厂默认，
-    // 先清掉持久化（等价于新装一次）。
-    fs.rmSync(path.join(TEST_HOME, 'exploration-guard', 'config.json'), { force: true });
-    const h = mount({});
-    const lines = ['# BOM title', ''];
-    for (let i = 0; i < 40; i += 1) {
-        lines.push(`## B${i}`, '');
-        for (let k = 0; k < 6; k += 1) lines.push(`body ${k} of section ${i} with some words to make the outline cheaper`);
-        lines.push('');
-    }
-    const abs = path.join(WS, 'docs/bom.md');
-    fs.writeFileSync(abs, '\uFEFF' + lines.join('\n') + '\n', 'utf8');
-    const shaped = await h.post(execRead('docs/bom.md'), fakeRead(lines));
-    const text = shaped.content[0].text;
-    assert.match(text, /^\[exploration-guard outline\]/, 'outline header first');
-    assert.match(text, /1-\s*2: # BOM title/, 'BOM does not hide the first heading');
-    assert.match(text, /3-\s*11: ## B0/, 'heading carries its section range');
-    assert.match(text, /354-\s*362: ## B39/, 'last range ends at the file tail');
-}
-
-// 16) write（整文件）后的验证读：走头部窗口，文案不能说成 "edited region"
-{
-    const h = mount({});
-    const lines = [];
-    for (let i = 0; i < 200; i += 1) lines.push(`written line ${i} with a little padding text`);
-    writeDoc('docs/written.txt', lines);
-    await h.post({ name: 'write', arguments: { file_path: 'docs/written.txt', content: lines.join('\n') }, agent: SA },
-        { kind: 'accept', content: [{ type: 'text', text: 'created' }] });
-    const shaped = await h.post(execRead('docs/written.txt'), fakeRead(lines));
-    const text = shaped.content[0].text;
-    assert.match(text, /verifyRead/, 'write also gets a verification read');
-    assert.match(text, /after your write returned ONLY the file head/, 'head window is described honestly');
-    assert.ok(!text.includes('edited region'), 'does not claim an edited region for a whole-file write');
-    const numbered = text.split('\n').filter((line) => /^\s*\d+: /.test(line)).length;
-    assert.equal(numbered, 24, 'head window honours verifyRegionLines');
-    assert.match(text, /^\[exploration-guard verifyRead\][\s\S]*showing lines 1-24:/);
-}
-
-// ---------- v0.4.1：grep 摘要 ----------
-function grepText(fileCount, perFile) {
-    const files = [];
-    let total = 0;
-    for (let f = 0; f < fileCount; f += 1) {
-        const lines = [`src/file${f}.gd`];
-        for (let i = 0; i < perFile; i += 1) {
-            lines.push(`Line ${i * 7 + 1}: var field_${f}_${i}: int = ${i}  # padding to look real`);
-            total += 1;
-        }
-        files.push(lines.join('\n'));
-    }
-    return `Found ${total} match${total === 1 ? '' : 'es'}\n\n${files.join('\n\n')}\n`;
-}
-function fakeStore() {
-    const saved = [];
-    return {
-        saved,
-        async saveText(request) {
-            saved.push(request);
-            return { locator: 'C:/tmp/spill/grep-1.txt', retrievalHint: 'stored by test store' };
-        },
-    };
-}
-const execGrep = (agent = SA) => ({ name: 'grep', arguments: { pattern: 'var ' }, agent, callId: 'c1' });
-
-// 17) 超过阈值 → 摘要索引；全量进 spill；行号全保留
-{
-    const store = fakeStore();
-    const h = mount({}, { spillStore: store });
-    const full = grepText(20, 6); // 120 matches
-    const shaped = await h.post(execGrep(), { kind: 'accept', content: [{ type: 'text', text: full }] });
-    const text = shaped.content[0].text;
-    assert.match(text, /^\[exploration-guard grepSummary\] Index, NOT all matches: 120 matches in 20 files/);
-    assert.match(text, /This listing saved to: C:\/tmp\/spill\/grep-1\.txt/);
-    assert.match(text, /src\/file0\.gd \(6 matches\)/);
-    assert.match(text, /Line 1: var field_0_0: int = 0/, 'first matches verbatim');
-    assert.match(text, /\+3 more at lines 22, 29, 36/, 'remaining line numbers kept');
-    assert.match(text, /offset=1 limit=\d+/, 'copy-pasteable escape hatch with the real line count');
-    assert.equal(store.saved.length, 1, 'full output spilled once');
-    assert.equal(store.saved[0].content, full, 'spill gets the byte-identical full text');
-    assert.equal(store.saved[0].source.toolName, 'grep');
-    assert.equal(store.saved[0].owner.sessionId, 's-shape');
-    assert.ok(text.length < full.length * 0.75, 'strictly cheaper');
-}
-
-// 18) 低于阈值 / 无 spillStore / 计数不符 / 未知形态 / 开关关 → 原样
-{
-    const store = fakeStore();
-    const h = mount({}, { spillStore: store });
-    const small = grepText(5, 4); // 20 matches < 80
-    const smallDecision = { kind: 'accept', content: [{ type: 'text', text: small }] };
-    assert.equal(await h.post(execGrep(), smallDecision), smallDecision, 'below threshold untouched');
-    assert.equal(store.saved.length, 0, 'no spill when not shaping');
-
-    const noStore = mount({});
-    const big = grepText(20, 6);
-    const bigDecision = { kind: 'accept', content: [{ type: 'text', text: big }] };
-    assert.equal(await noStore.post(execGrep(), bigDecision), bigDecision, 'no spillStore → untouched');
-
-    const mismatched = big.replace(/^Found \d+ matches/, 'Found 999 matches');
-    const mismatchDecision = { kind: 'accept', content: [{ type: 'text', text: mismatched }] };
-    assert.equal(await h.post(execGrep(), mismatchDecision), mismatchDecision, 'count mismatch → untouched');
-
-    const alien = { kind: 'accept', content: [{ type: 'text', text: 'some other tool output\nwith lines' }] };
-    assert.equal(await h.post(execGrep(), alien), alien, 'unknown shape → untouched');
-
-    const off = mount({ grepSummary: false }, { spillStore: fakeStore() });
-    assert.equal(await off.post(execGrep(), bigDecision), bigDecision, 'switch off → untouched');
-}
-
-// 19) 工具自身截断的形态（Found 250 of 769）也要能摘要，且保留工具的 spill 路径
-{
-    const store = fakeStore();
-    const h = mount({}, { spillStore: store });
-    const body = grepText(20, 12).replace(/^Found \d+ matches\n\n/, ''); // 240 行明细
-    const truncated = `Found 240 of 769 matches\n\n${body}\n(Full grep result stored at: C:\\tmp\\tool-spill\\grep.txt)\n`;
-    const shaped = await h.post(execGrep(), { kind: 'accept', content: [{ type: 'text', text: truncated }] });
-    const text = shaped.content[0].text;
-    assert.match(text, /240 of 769 matches shown, 20 files in this slice/);
-    assert.match(text, /Full 769-match list \(tool spill\): C:\\tmp\\tool-spill\\grep\.txt/, 'keeps the tool own spill path');
-    // 工具截断时明细条数必须与 "of" 前的数字一致，否则不Shape
-    const broken = truncated.replace('Found 240 of 769', 'Found 250 of 769');
-    const brokenDecision = { kind: 'accept', content: [{ type: 'text', text: broken }] };
-    assert.equal(await h.post(execGrep(), brokenDecision), brokenDecision, 'shown-count mismatch → untouched');
-
-    // 工具括注（完整结果未能保存）不能被当成"文件"
-    const withNote = `Found 240 of 769 matches\n\n${body}(The complete result could not be saved; narrow the search.)\n`;
-    const noted = await h.post(execGrep(), { kind: 'accept', content: [{ type: 'text', text: withNote }] });
-    const noteText = noted.content[0].text;
-    assert.match(noteText, /^\(The complete result could not be saved/m, 'tool note carried verbatim');
-    assert.ok(!/could not be saved[^\n]*\(0 matches\)/.test(noteText), 'note is not mistaken for a file');
-}
-
-// 20) 稠密文件与文件数上限：索引自身必须小（否则会被 save-token 的 240 行窗口二次裁掉）
-{
-    const store = fakeStore();
-    const h = mount({}, { spillStore: store });
-    const parts = ['Found 160 matches', ''];
-    // 一个 120 命中的稠密文件：只给行号，不给样例
-    parts.push('src/dense.gd');
-    for (let i = 0; i < 120; i += 1) parts.push(`Line ${i + 1}: var dense_${i}: int`);
-    // 一个 30 命中的中稠密文件：只留 1 条样例
-    parts.push('', 'src/mid.gd');
-    for (let i = 0; i < 30; i += 1) parts.push(`Line ${i + 1}: var mid_${i}: int`);
-    // 一个 10 命中的普通文件：perFile=3
-    parts.push('', 'src/normal.gd');
-    for (let i = 0; i < 10; i += 1) parts.push(`Line ${i + 1}: var normal_${i}: int`);
-    const full = `${parts.join('\n')}\n`;
-    const shaped = await h.post(execGrep(), { kind: 'accept', content: [{ type: 'text', text: full }] });
-    const text = shaped.content[0].text;
-    assert.ok(!/src\/dense\.gd[\s\S]{0,80}Line \d+: var dense_/.test(text), 'dense file ships no samples');
-    assert.match(text, /src\/dense\.gd \(120 matches\)\n\+120 more at lines /, 'dense file is line numbers only');
-    const midSamples = text.split('\n').filter((line) => /^Line \d+: var mid_/.test(line)).length;
-    assert.equal(midSamples, 1, 'mid-dense file keeps exactly one sample');
-    const normalSamples = text.split('\n').filter((line) => /^Line \d+: var normal_/.test(line)).length;
-    assert.equal(normalSamples, 3, 'normal file keeps perFile samples');
-    assert.ok(text.split('\n').length <= 210, `index stays small (${text.split('\n').length} lines)`);
-}
-
-// 21) 文件数超过上限：只列前 40 个文件，其余一句带过并指向 locator
-{
-    const store = fakeStore();
-    const h = mount({}, { spillStore: store });
-    const full = grepText(60, 6); // 360 matches over 60 files
-    const shaped = await h.post(execGrep(), { kind: 'accept', content: [{ type: 'text', text: full }] });
-    const text = shaped.content[0].text;
-    const listed = text.split('\n').filter((line) => /^src\/file\d+\.gd \(\d+ matches\)$/.test(line)).length;
-    assert.ok(listed <= 40, `lists at most 40 files (${listed})`);
-    assert.match(text, /^\+\d+ more files \(not listed here\)/m, 'says the rest are not listed');
-    assert.match(text, /offset=1 limit=\d+/, 'still gives the concrete way to the full listing');
-}
-
-// 收尾链（check/_tool_plugins.py）读末行 RESULT 判绿，缺行即判红——本文件必须自报计数。
-console.log('PASS dsh-exploration-guard: 14 guard fixtures + 12 read/grep shaping fixtures');
-console.log('RESULT run.mjs: pass=26 fail=0');
+/** 模拟宿主 read 的完整结果（content + value）：PTC 下程序读的是 value，整形必须改它。 */
+const fakeResult = (rel, lines) => ({
+    value: { path: path.join(WS, rel), offset: 1, lines: lines.map((text, i) => ({ number: i + 1, text })), totalLines: lines.length },
+    content: [{ type: 'text', text: lines.map((line, i) => `${i + 1}: ${line}`).join('\n') + '\n' }],
+});
+// 收尾链（check/checks.py --op plugins）读末行 RESULT 判绿，缺行即判红——本文件必须自报计数。
+// read/grep 整形（.md 大纲、.gd 成员表、编辑后验窗、grep 索引）已迁至 dsh-file-ops：
+// 本插件只剩熔断，整形用例与开关都在那边的夹具里。
+console.log('PASS dsh-exploration-guard: 15 guard fixtures');
+console.log('RESULT run.mjs: pass=15 fail=0');
