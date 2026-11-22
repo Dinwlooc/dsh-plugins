@@ -35,6 +35,7 @@ import { Buffer } from "node:buffer";
 import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createConnection } from "node:net";
 import { createProjectFilesTool } from "./project-files.js";
 
 export const name = "godot-creator-ui";
@@ -62,6 +63,7 @@ const DEFAULTS = Object.freeze({
     capabilityTtlMs: 60000,
     // How long to stop probing after the server reports MCP_SESSION_LIMIT_REACHED.
     sessionLimitBackoffMs: 60000,
+    leaseCapacity: 32,
     cacheTtlMs: 1500,
     timeoutMs: 5000,
     mcpClientName: "godot-creator-ui",
@@ -113,6 +115,7 @@ function normalizeConfig(raw) {
         discoverTtlMs: num("discoverTtlMs", DEFAULTS.discoverTtlMs),
         capabilityTtlMs: num("capabilityTtlMs", DEFAULTS.capabilityTtlMs),
         sessionLimitBackoffMs: num("sessionLimitBackoffMs", DEFAULTS.sessionLimitBackoffMs),
+        leaseCapacity: num("leaseCapacity", DEFAULTS.leaseCapacity),
         cacheTtlMs: Number.isFinite(Number(config.cacheTtlMs)) && Number(config.cacheTtlMs) >= 0 ? Number(config.cacheTtlMs) : DEFAULTS.cacheTtlMs,
         timeoutMs: num("timeoutMs", DEFAULTS.timeoutMs),
         mcpClientName: str("mcpClientName", DEFAULTS.mcpClientName),
@@ -456,6 +459,26 @@ function createProbe(cfg) {
         return value;
     }
 
+/**
+ * Whether anything accepts a TCP connection on the probe port. Used only after both
+ * probes failed, to tell "service not started" from "the port belongs to something else".
+ */
+function probePort(host, port, timeoutMs) {
+    return new Promise((resolve) => {
+        const socket = createConnection({ host, port });
+        const finish = (value) => {
+            socket.removeAllListeners();
+            socket.destroy();
+            resolve(value);
+        };
+        socket.setTimeout(timeoutMs);
+        socket.once("connect", () => finish(true));
+        socket.once("timeout", () => finish(false));
+        socket.once("error", () => finish(false));
+    });
+}
+
+
     async function probeBackend(statusUrl, capability) {
         const backend = { reachable: false, url: statusUrl };
         try {
@@ -539,12 +562,32 @@ function createProbe(cfg) {
             }
         }
 
+        // Occupancy is a third fact, not a third probe: only when BOTH sources failed
+        // does an accepted TCP connection mean "someone else is listening".
+        const answered = backend.reachable === true || editor.error === undefined;
+        const portOpen = answered ? true : await probePort(cfg.host, port, cfg.timeoutMs);
+        const leaseCount = typeof backend.activeLeaseCount === "number" ? backend.activeLeaseCount : undefined;
+        const heldByProbe = editor.sessionHeld === true ? 1 : 0;
+
         return {
             checkedAt: new Date().toISOString(),
             presetId: PRESET_ID,
             // The integration is reachable when either source answered; the chip uses this,
             // so a renamed/absent status endpoint never renders as "offline".
             reachable: backend.reachable === true || editor.error === undefined,
+            // Connection and occupancy in one place: the chip and the Settings card both
+            // read this, so neither re-derives what "occupied" means.
+            service: {
+                connected: backend.reachable === true && editor.error === undefined,
+                mcpConnected: editor.error === undefined,
+                portOpen,
+                // Listening but answering neither endpoint: a foreign process owns the port.
+                foreign: portOpen === true && answered === false,
+                leaseCount,
+                leaseCapacity: cfg.leaseCapacity,
+                heldByProbe,
+                othersOccupying: leaseCount === undefined ? undefined : Math.max(0, leaseCount - heldByProbe),
+            },
             config: {
                 host: cfg.host,
                 port,
@@ -552,6 +595,7 @@ function createProbe(cfg) {
                 statusPath: cfg.statusPath,
                 mcpPath: cfg.mcpPath,
                 sessionTool: cfg.sessionTool,
+                leaseCapacity: cfg.leaseCapacity,
                 capabilityDir: cfg.capabilityDir ?? null,
             },
             auth:
@@ -606,7 +650,7 @@ export function apply(ctx, config) {
     const cfg = normalizeConfig(config);
     const probe = createProbe(cfg);
 
-    // Smart project find + guarded recycle-bin delete (design paper public/插件/0017).
+    // Smart project find + guarded recycle-bin delete (design paper public/plugin/0017).
     ctx.effect(() => ctx.tools.register(createProjectFilesTool(probe)), "godot-creator-ui: project_files tool");
 
     ctx.effect(() => {

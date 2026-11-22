@@ -320,6 +320,29 @@ console.log("--- A. transport adaptation ---");
     await close(server);
 }
 
+console.log("--- A10. occupancy ---");
+{
+    const { server } = makeBackend({ sessions: [SESSION], statusPayload: { name: "godot-ai", server_version: "9.9.9", active_lease_count: 3, attach_protocol_version: 1 } });
+    const port = await listen(server);
+    const snapshot = await probe(hostHarness({ port, fallbackPort: 1, capabilityDir: "" }).handler);
+    check("A10 lease count and capacity are published", snapshot.service.leaseCount === 3 && snapshot.service.leaseCapacity === 32, JSON.stringify(snapshot.service));
+    check("A10 own held session is counted apart from others", snapshot.service.heldByProbe === 1 && snapshot.service.othersOccupying === 2);
+    check("A10 a live service is connected and its port open", snapshot.service.connected === true && snapshot.service.portOpen === true && snapshot.service.foreign === false);
+    await close(server);
+
+    const foreign = createServer((req, res) => { res.writeHead(404, { "content-type": "text/plain" }); res.end("nope"); });
+    const foreignPort = await listen(foreign);
+    const foreignSnapshot = await probe(hostHarness({ port: foreignPort, fallbackPort: 1, capabilityDir: "" }).handler);
+    check("A10 foreign listener is not mistaken for a stopped service", foreignSnapshot.service.portOpen === true && foreignSnapshot.service.foreign === true && foreignSnapshot.reachable === false, JSON.stringify(foreignSnapshot.service));
+    await close(foreign);
+
+    const idle = createServer(() => {});
+    const idlePort = await listen(idle);
+    await close(idle);
+    const idleSnapshot = await probe(hostHarness({ port: idlePort, fallbackPort: 1, capabilityDir: "" }).handler);
+    check("A10 a closed port reports no listener", idleSnapshot.service.portOpen === false && idleSnapshot.service.foreign === false, JSON.stringify(idleSnapshot.service));
+}
+
 console.log("--- S. MCP session lifecycle ---");
 {
     const { server, state } = makeBackend({ sessions: [SESSION] });
@@ -439,16 +462,30 @@ console.log("--- C. client half ---");
     const limitedCard = render(card);
     const labels = limitedCard.children[1].children.filter((node) => node.type === "dt").map((node) => node.children[0]);
     check("C3 card exposes the session channel row", labels.includes("会话通道"), labels.join("/"));
+    current = { ...base, service: { connected: true, mcpConnected: true, portOpen: true, foreign: false, leaseCount: 3, leaseCapacity: 32, heldByProbe: 1, othersOccupying: 2 } };
+    const occupiedChip = render(chip);
+    const leaseNode = occupiedChip.children.find((node) => node !== null && node !== undefined && node.props.className === "gcu-chip-lease");
+    check("C4 chip shows the MCP lease readout", leaseNode !== undefined && leaseNode.children[0] === "MCP 3/32", JSON.stringify(leaseNode));
+    check("C4 hover names the other occupants", occupiedChip.props.title.includes("其他客户端 2") && occupiedChip.props.title.includes("MCP 连接: 已连接"), occupiedChip.props.title.split("\n")[0]);
+    const occupiedCard = render(card);
+    const occupiedLabels = occupiedCard.children[1].children.filter((node) => node.type === "dt").map((node) => node.children[0]);
+    check("C4 card exposes connection and occupancy rows", occupiedLabels.includes("MCP 连接") && occupiedLabels.includes("MCP 占用"), occupiedLabels.join("/"));
+
+    current = { ...base, reachable: false, service: { connected: false, mcpConnected: false, portOpen: true, foreign: true, leaseCapacity: 32, heldByProbe: 0 }, backend: { reachable: false, error: "HTTP 404" }, editor: { connected: false, sessions: [], error: "HTTP 404" } };
+    const foreignChip = render(chip);
+    const foreignLabel = foreignChip.children.find((node) => node !== null && node !== undefined && node.props.className === "gcu-chip-project");
+    check("C4 foreign port gets its own label", foreignLabel !== undefined && foreignLabel.children[0] === "端口被占用" && foreignChip.props.title.includes("其他程序占用"), foreignChip.props.title.split("\n")[0]);
+
 }
 
-// ---- P: project_files tool (design paper public/插件/0017, v1 scope; renamed from project_fs per Owner 2026-10-25) ----
+// ---- P: project_files tool (design paper public/plugin/0017, v1 scope; renamed from project_fs per Owner 2026-10-25) ----
 {
     const { symlink, writeFile: wf, mkdir: md } = await import("node:fs/promises");
     const root = await mkdtemp(join(tmpdir(), "project-files-"));
     // Fixture tree per paper §6: noise, typed files, an unreferenced script, a paper, a non-paper md.
     await md(join(root, "scripts"), { recursive: true });
     await md(join(root, ".godot"), { recursive: true });
-    await md(join(root, ".dsh", "public", "插件"), { recursive: true });
+    await md(join(root, ".dsh", "public", "plugin"), { recursive: true });
     await wf(join(root, "project.godot"), "config_version=5\n", "utf8");
     await wf(join(root, "a.tscn"), '[gd_scene load_steps=1 format=3]\n[ext_resource path="res://scripts/b.gd" id="1"]\n', "utf8");
     await wf(join(root, "scripts", "b.gd"), "extends Node\n", "utf8");
@@ -458,7 +495,7 @@ console.log("--- C. client half ---");
     await wf(join(root, "a.tscn.uid"), "uid://x", "utf8");
     await wf(join(root, ".godot", "cache.bin"), "x", "utf8");
     await wf(
-        join(root, ".dsh", "public", "插件", "0100-夹具论文.md"),
+        join(root, ".dsh", "public", "plugin", "0100-夹具论文.md"),
         "# 夹具\n\n**模型**：test\n**状态**：active\n**版号**：v1.0\n\n正文\n",
         "utf8",
     );

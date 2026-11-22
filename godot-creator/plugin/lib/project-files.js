@@ -1,7 +1,7 @@
 /**
  * project_files — find & delete files in the Godot project tree.
  *
- * Design paper: .dsh/public/插件/0017-智能查询与删除工具设计.md (v1 scope).
+ * Design paper: .dsh/public/plugin/0017-智能查询与删除工具设计.md (v1 scope).
  * Renamed from project_fs (ops query/remove → find/delete) per Owner 2026-10-25;
  * the rename is mechanical — guardrail semantics are unchanged.
  *

@@ -36,6 +36,7 @@ window.__ModuleLoader__.load({
 .gcu-chip[data-tone=denied] .gcu-dot{background:var(--dsw-alias-state-error-primary,#d2544d)}
 .gcu-chip-label{font-weight:650;flex:none}
 .gcu-chip-project{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary,#5b6673);font-size:11px}
+.gcu-chip-lease{flex:none;font-size:11px;color:var(--dsw-alias-label-secondary,#5b6673);font-variant-numeric:tabular-nums}
 .gcu-card{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:12px;background:var(--dsw-alias-bg-l1,transparent)}
 .gcu-head{display:flex;align-items:flex-start;gap:8px}
 .gcu-head-text{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
@@ -93,6 +94,51 @@ window.__ModuleLoader__.load({
             return snapshot !== undefined && snapshot.auth !== undefined && snapshot.auth.rejected === true;
         }
 
+        /** Connection and occupancy come from the host; older payloads are derived. */
+        function serviceOf(snapshot) {
+            const service = snapshot !== undefined ? snapshot.service : undefined;
+            if (service !== undefined && service !== null && typeof service === "object") return service;
+            const mcpConnected = snapshot !== undefined && snapshot.editor !== undefined ? snapshot.editor.error === undefined : undefined;
+            return {
+                connected: reachableOf(snapshot) === true && mcpConnected === true,
+                mcpConnected,
+                portOpen: reachableOf(snapshot) === true ? true : undefined,
+                leaseCount: snapshot?.backend?.activeLeaseCount,
+                leaseCapacity: snapshot?.config?.leaseCapacity,
+                heldByProbe: snapshot?.editor?.sessionHeld === true ? 1 : 0,
+            };
+        }
+
+        function leaseText(service) {
+            if (typeof service.leaseCount !== "number") return undefined;
+            const capacity = typeof service.leaseCapacity === "number" ? `/${service.leaseCapacity}` : "";
+            return `MCP ${service.leaseCount}${capacity}`;
+        }
+
+        function connectionLine(snapshot, service) {
+            const port = snapshot?.config?.port ?? "?";
+            if (service.foreign === true) return `MCP 连接: 端口 ${port} 被其他程序占用（应答的不是 godot-ai）`;
+            if (service.portOpen === false) return `MCP 连接: 无监听（端口 ${port} 上没有服务，未启动）`;
+            if (service.mcpConnected === true) {
+                const protocol = snapshot?.editor?.mcpProtocolVersion;
+                return `MCP 连接: 已连接${protocol === undefined ? "" : ` · 协议 ${protocol}`}`;
+            }
+            if (service.mcpConnected === false) return `MCP 连接: 未连接（${snapshot?.editor?.error ?? "未知原因"}）`;
+            return "MCP 连接: 检测中";
+        }
+
+        function occupancyLine(service) {
+            if (typeof service.leaseCount !== "number") return "MCP 占用: 未知（后端未报告租约数）";
+            const capacity = typeof service.leaseCapacity === "number" ? `/${service.leaseCapacity}` : "";
+            const others = typeof service.othersOccupying === "number"
+                ? service.othersOccupying
+                : Math.max(0, service.leaseCount - (service.heldByProbe ?? 0));
+            const held = service.heldByProbe === 1 ? " · 本探测持有 1 个（复用）" : " · 本探测未持有会话";
+            const other = others > 0 ? ` · 其他客户端 ${others}` : " · 无其他占用";
+            return `MCP 占用: ${service.leaseCount}${capacity}${held}${other}`;
+        }
+
+
         function toneOf(snapshot, error) {
             if (snapshot === undefined) return error !== undefined ? "offline" : "pending";
             // Authenticated transports (Godot AI 4.3.0+) answer 401 without the capability:
@@ -128,6 +174,13 @@ window.__ModuleLoader__.load({
                 };
             }
             if (tone === "offline") {
+                const service = serviceOf(snapshot);
+                if (service.foreign === true) {
+                    return {
+                        label: "端口被占用",
+                        detail: `端口 ${snapshot?.config?.port ?? "?"} 有程序在监听，但它不是 godot-ai：status 与 MCP 两个端点都不应答。多为旧服务残留或其他程序占用该端口。`,
+                    };
+                }
                 const reason = failureReason(snapshot, error);
                 return { label: "未连接", detail: `godot-ai 不可达${reason ? `（${reason}）` : ""}` };
             }
@@ -173,7 +226,10 @@ window.__ModuleLoader__.load({
             const backend = snapshot.backend;
             const config = snapshot.config ?? {};
             const auth = snapshot.auth ?? {};
+            const service = serviceOf(snapshot);
             const lines = [
+                connectionLine(snapshot, service),
+                occupancyLine(service),
                 `端点: ${config.host ?? "127.0.0.1"}:${config.port ?? "?"}（来源：${shortSource(config.portSource) ?? "?"}）· 工具名 ${config.sessionTool ?? "session_manage"}`,
                 `传输凭证: ${auth.mode === "bearer" ? `Bearer（${shortSource(auth.source) ?? "已加载"}）` : "无（该版本不需要或未发布）"}${auth.rejected === true ? " · 被拒绝" : ""}${auth.retried === true ? " · 已重读一次" : ""}`,
                 `后端: godot-ai ${backend?.serverVersion ?? "?"} · WS ${backend?.wsPort ?? "?"} · 租约 ${backend?.activeLeaseCount ?? "?"}`,
@@ -235,6 +291,8 @@ window.__ModuleLoader__.load({
         function GodotStatusChip() {
             const { snapshot, error, refresh } = useSnapshot(POLL_MS);
             const tone = toneOf(snapshot, error);
+            const service = serviceOf(snapshot);
+            const lease = leaseText(service);
             const summary = summaryOf(snapshot, error);
             return h(
                 "button",
@@ -247,6 +305,7 @@ window.__ModuleLoader__.load({
                 },
                 h("span", { className: "gcu-dot" }),
                 h("span", { className: "gcu-chip-label" }, "Godot"),
+                lease === undefined ? null : h("span", { className: "gcu-chip-lease" }, lease),
                 h("span", { className: "gcu-chip-project" }, summary.label),
             );
         }
@@ -262,6 +321,7 @@ window.__ModuleLoader__.load({
             const summary = summaryOf(snapshot, error);
             const sessions = sessionsOf(snapshot);
             const backend = snapshot?.backend;
+            const service = serviceOf(snapshot);
 
             const config = snapshot?.config ?? {};
             const auth = snapshot?.auth ?? {};
@@ -284,6 +344,8 @@ window.__ModuleLoader__.load({
                             ? "已持有"
                             : "未建立",
                 ),
+                Row("MCP 连接", connectionLine(snapshot, service)),
+                Row("MCP 占用", occupancyLine(service)),
                 Row("status 端点", backend?.reachable === true ? `可达 ${config.statusPath ?? "/godot-ai/status"}` : `不可达${backend?.error ? `：${backend.error}` : ""}`),
                 Row("后端", backend?.reachable === true ? `godot-ai ${backend.serverVersion ?? "?"}` : "—"),
                 Row("后端详情", backend?.reachable === true ? `工具面 ${backend.toolSurface ?? "?"} · 租约 ${backend.activeLeaseCount ?? "?"} · WS ${backend.wsPort ?? "?"}` : "—"),

@@ -1,7 +1,9 @@
 # godot-creator-ui bundle patch — carries BOTH halves of the Godot Creator mode:
 #
 #   1. row `godot-creator-ui`     — the Host half (status route for the UI halves)
-#   2. row `preset-godot-creator` — the Agent preset declaration
+#   2. row `preset-godot-creator` — the Agent preset declaration, provided by
+#      ./lib/preset-safe.js instead of the official row: same register surface,
+#      but unusable rows are dropped after the registry's own audit
 #   3. row `agent-preset-registry` — the default-preset selection (pre-update behaviour)
 #
 # Carrying the preset HERE (not in the profile patch layer) is deliberate: the DSH
@@ -55,7 +57,7 @@
         default: standard
         selectedDefault: godot-creator
     - id: preset-godot-creator
-      name: '@deepseek-ai/dsh-agent-preset'
+      name: 'godot-creator-ui/preset-safe'
       config:
         id: godot-creator
         name: Godot Creator

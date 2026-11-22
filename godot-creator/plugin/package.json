@@ -12,7 +12,10 @@
     "./client": {
       "default": "./lib/client.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./preset-safe": {
+      "default": "./lib/preset-safe.js"
+    }
   },
   "files": [
     "lib",

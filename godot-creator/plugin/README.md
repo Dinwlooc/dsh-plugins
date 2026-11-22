@@ -4,7 +4,7 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 
 | 界面件 | 挂载点 | 内容 |
 | --- | --- | --- |
-| 状态芯片 | `conversation.session.header.actions` | 状态点 + `Godot` + `项目 · 场景`；悬停看诊断，点击刷新 |
+| 状态芯片 | `conversation.session.header.actions` | 状态点 + `Godot` + `MCP N/32` 占用读数 + `项目 · 场景`；悬停看诊断（首两行是 MCP 连接与占用），点击刷新 |
 | 集成诊断卡 | `settings.general.item` | 后端版本/工具面、attach 协议、MCP 服务版本、会话列表、检查时间 |
 
 状态点：`ready` / `playing`（呼吸）/ `warn`（无编辑器）/ `offline`（不可达）/ `denied`（缺凭证）/ `pending`。
@@ -22,7 +22,14 @@ plugin/
 └─ lib/{index.js,client.js,project-files.js}
 ```
 
-## 数据来源
+## GDScript 成员大纲已迁出
+
+`.gd` 全文读的成员大纲（成员 + 紧贴上方的 `##` 文档注释）现在归 `dsh-file-ops` 的整形层：
+本插件不再挂 `tools/post-execute`，也不再持有 `outlineGd` / `outlineMinLines` /
+`outlineDocComments` 三个配置键。改写规则、配置键与夹具见 `dsh-file-ops` 的 README。
+
+为什么搬：同一份 read 结果原先有两个改写者（本插件管 `.gd`，探索熔断管 `.md`），
+谁先跑决定模型看到什么；现在只有一个宿主，判定顺序不再依赖插件装配次序。
 
 | 用途 | 调用 | 必需性 |
 | --- | --- | --- |
@@ -43,6 +50,14 @@ plugin/
 | 会话额度用尽 | "会话额度用尽"，按 `sessionLimitBackoffMs` 退避 |
 | 会话被回收 | 本次探测重建一次 |
 | 两个来源都不可达 | `offline`，诊断卡列出两个原因 |
+| 端口被其他程序占用 | 芯片「端口被占用」，悬停说明两个端点都不应答 |
+
+## 连接与占用
+
+- 载荷新增 `service` 块：`connected`（后端可达且会话探测成功）、`mcpConnected`、`portOpen`、`foreign`（端口有监听但两个端点都不应答）、`leaseCount`/`leaseCapacity`（默认 32，配置键 `leaseCapacity`）、`heldByProbe`、`othersOccupying`。
+- 芯片在 `Godot` 后追加 `MCP N/32`；悬停与诊断卡首行给「MCP 连接」，次行给「MCP 占用」。
+- `othersOccupying = leaseCount - heldByProbe`：本插件全程只持有 1 个会话，其余即他方占用。
+- 判据：`node test/audit.mjs` 的 A10 与 C4 覆盖租约、他方占用、端口被占与端口无监听。
 
 ## MCP 会话额度（4.3.0）
 
@@ -50,7 +65,7 @@ plugin/
 
 ## 项目文件工具 `project_files`
 
-设计论文：`public/插件/0017`（v1.3，含执行记录与未完成项）。**注册表会话启动定型：实装后需重启会话才在工具面可见。**（2026-10-25 由 `project_fs` 改名：ops `query`/`remove` → `find`/`delete`，参数 `remove_rest` → `continue_on_block`；护栏语义未变。）
+设计论文：`public/plugin/0017`（v1.3，含执行记录与未完成项）。**注册表会话启动定型：实装后需重启会话才在工具面可见。**（2026-10-25 由 `project_fs` 改名：ops `query`/`remove` → `find`/`delete`，参数 `remove_rest` → `continue_on_block`；护栏语义未变。）
 
 - **`op=find`**：类型感知检索。噪声默认在遍历层滤掉（`.uid`/`.import`/`.godot/`/`.trash/`/`*.tmp`）；`type` 多值过滤（scene/script/csharp/resource/texture/audio/md/meta-md/other，未知扩展归 other）；`type=meta-md` 检索 `.dsh/public` 论文（`NNNN-` 前缀 + frontmatter 解析，`state` 白名单 active/superseded/refuted，非法值报 USAGE）。输出不回传绝对路径。
 - **`op=delete`**：删除至**系统回收站**（PowerShell VisualBasic）。护栏：lexical+realpath 双重根禁闭；保护清单（项目根/`project.godot`/`.godot/`）；symlink 只删链接（junction 判定修复待办，见论文）；静态 `res://` 引用拦截（`force` 绕过）；批量首 blocked 即停（`continue_on_block` 继续）。`root` 参数不在 schema（fail-closed，仅测试直调）。
