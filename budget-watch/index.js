@@ -1,8 +1,10 @@
 // dsh-budget-watch（原名 nfm-budget-watch）— DSH 只提醒、不中断的 token 预算看门狗。
 //
-// 口径（Owner 2026-10-25 修订）：预算不按 provider 原始总值计，而按「计费消费 + 套餐消费」之和评估——
-//   · 直计费模型（如 Deepseek）：未命中缓存输入 + 输出（billed）；
-//   · 套餐总量模型（如 GLM）：输入+输出+缓存读写全量（quota，模型名含 planModelHints 即判）。
+// 口径（Owner 2026-10-25 修订，2026-11-18 补折算）：所有档位一律先折算成「等效未命中 token」，
+// 预算 = 直计费的折算量 + 套餐的折算量之和：
+//   · 直计费模型（如 Deepseek）：未命中 + 输出×out价 + 缓存读×hit价 + 缓存写（billed、weighted）；
+//   · 套餐模型（GLM 与 *token-plan* provider）：同样按上述比例折算（quota）。
+// 只有折算不可用（价目表与 models.dev 都查不到该模型）时，才退回 provider 报的原始总量。
 // 每一笔 Owner 发放（"+tok"）都从当前实际示数重计：granted=本次发放额，忽略超额与余额，无追加语义。
 // 默认预算经验值 1M tok（原 10M 是 Deepseek 时代经验值，弃用）。
 // 设计红线：永不 reject、永不 throw、永不拦工具——只在下一个请求前追加一条很短的 developer 消息。
@@ -35,16 +37,25 @@ const DEFAULTS = Object.freeze({
     panelThresholds: Object.freeze([0.05, 0.10]),
     homeDir: '',
     debugProbe: false,
+    // 提醒通道（Owner 2026-11-18）：context = developer/message 上下文注入行；
+    // user = user/message，模型侧表现为一条用户消息。两者都追加在既有历史之后，前缀缓存不受影响。
+    // 不提供 system 通道——它改写系统提示，破坏前缀缓存。
+    noticeChannel: 'context',
     // 模型名含这些子串 → 按套餐总量（quota）计；否则按直计费（billed）计。
     planModelHints: ['glm'],
+    // provider 名含这些子串 → 同为额度套餐。外部 API 路由把套餐名放在 provider 上
+    // （如 qwen-token-plan-cn），模型名里看不到，只查模型名会漏判成直计费。
+    planProviderHints: ['token-plan', '-plan', 'coding-plan'],
     // 金钱锚点（Owner 2026-10-27）：分档单价，¥/1M token，按模型名子串匹配（首个命中）。
     // 三档 = 缓存命中输入(hit) / 缓存未命中输入(miss) / 输出(out)；cacheWrite 按 miss 价计。
     // 来源：api-docs.deepseek.com/quick_start/pricing（USD/1M；此处按 ¥7.1/$ 折成人民币峰值价）。
     //   V4.1-Flash: hit $0.006 / miss $0.30 / out $1.20
     //   V4-Pro    : hit $0.044 / miss $1.32 / out $3.96
     // 套餐模型用 { subscription: true }：订阅制，不可折算，单列不参与求和。
+    // 顺序即优先级（首个命中），长前缀写在短前缀之前。
     prices: [
         ['deepseek-v4-pro', { hit: 0.31, miss: 9.37, out: 28.12 }],
+        ['deepseek-v4.1-flash', { hit: 0.043, miss: 2.13, out: 8.52 }],
         ['deepseek-flash', { hit: 0.043, miss: 2.13, out: 8.52 }],
         ['glm', { subscription: true }],
     ],
@@ -82,6 +93,9 @@ function normalizeConfig(raw) {
     if (cfg.thresholds.length === 0) cfg.thresholds = [...DEFAULT_THRESHOLDS];
 
     cfg.autoRegister = cfg.autoRegister !== false;
+    // 通道枚举收口（Owner 2026-11-18）：只认 context 与 user。system 会改写系统提示、
+    // 使前缀缓存整体失效，因此不是可选值——写错即退回默认，不静默放行。
+    cfg.noticeChannel = cfg.noticeChannel === 'user' ? 'user' : 'context';
     const autoTokens = Number(cfg.autoRegisterTokens);
     cfg.autoRegisterTokens = Number.isSafeInteger(autoTokens) && autoTokens > 0
         ? autoTokens
@@ -384,6 +398,31 @@ function peekLedger(config, sessionId) {
     }
 }
 
+/** 父会话为后续子代理预置的预算：写在 ledgerDir 下，子账本首次建立时继承一次。 */
+function seedPath(config) {
+    return path.join(ledgerDir(config), 'subagent-seed.json');
+}
+
+function readSeed(config) {
+    try {
+        const raw = JSON.parse(fs.readFileSync(seedPath(config), 'utf8'));
+        if (!raw || !Number.isSafeInteger(raw.tokens) || raw.tokens <= 0) return null;
+        return raw;
+    } catch {
+        return null;
+    }
+}
+
+function writeSeed(config, seed) {
+    try {
+        fs.mkdirSync(ledgerDir(config), { recursive: true });
+        fs.writeFileSync(seedPath(config), JSON.stringify(seed, null, 2) + '\n', 'utf8');
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function loadLedger(config, sessionId) {
     const file = ledgerFileFor(config, sessionId);
     if (ledgerCache.has(file)) return ledgerCache.get(file);
@@ -393,7 +432,12 @@ function loadLedger(config, sessionId) {
         // 文件里记录的 sessionId 才是这个账本的真实身份（可能带/不带 session- 前缀）。
         ledger = normalizeLedger(raw, typeof raw?.sessionId === 'string' && raw.sessionId ? raw.sessionId : sessionId);
     } catch {
-        // 无账本文件：用内存空账本
+        // 无账本文件：新账本继承父会话预置的子代理预算（一次性，写入后即成为该子会话的登记额）
+        const seed = readSeed(config);
+        if (seed) {
+            applyGrant(ledger, seed.tokens, 'seed:' + (seed.from || 'parent'));
+            saveLedger(config, ledger);
+        }
     }
     ledgerCache.set(file, ledger);
     return ledger;
@@ -412,16 +456,49 @@ function saveLedger(config, ledger) {
     }
 }
 
+// 外部 API 路由的 usage 字段名不统一：OpenAI 兼容端点给 prompt_tokens_details.cached_tokens，
+// Anthropic 端点给 cache_read_input_tokens。按别名顺序取第一个有限数，取不到才算 0。
+const INPUT_KEYS = ['inputTokens', 'prompt_tokens', 'input_tokens'];
+const OUTPUT_KEYS = ['outputTokens', 'completion_tokens', 'output_tokens'];
+const CACHE_READ_KEYS = ['cacheReadTokens', 'cache_read_input_tokens', 'cachedInputTokens'];
+const CACHE_WRITE_KEYS = ['cacheWriteTokens', 'cache_creation_input_tokens'];
+
+/**
+ * 按别名顺序取第一个有效数值。`detailsKey` 指定时再取一层嵌套字段
+ * （OpenAI 兼容端点把缓存读放在 prompt_tokens_details.cached_tokens）。
+ * 只有缓存读走这层嵌套——把它套到别的档位上会把同一个数记两次。
+ */
+function firstNumber(usage, keys, detailsKey) {
+    for (const key of keys) {
+        const v = Number(usage[key]);
+        if (Number.isFinite(v) && v >= 0) return v;
+    }
+    if (detailsKey) {
+        const details = usage.prompt_tokens_details;
+        if (details && typeof details === 'object') {
+            const v = Number(details[detailsKey]);
+            if (Number.isFinite(v) && v >= 0) return v;
+        }
+    }
+    return 0;
+}
+
 /** Provider usage record → 双口径消费 + 三档分词（hit/miss/out/write）。 */
-function usageSplit(usage, config) {
+function usageSplit(usage, config, hint = {}) {
     const hints = Array.isArray(config.planModelHints) ? config.planModelHints : DEFAULTS.planModelHints;
+    const planHints = Array.isArray(config.planProviderHints) ? config.planProviderHints : DEFAULTS.planProviderHints;
     const u = usage && typeof usage === 'object' ? usage : {};
-    const model = String(u.model || u.modelName || u.provider || '').toLowerCase();
-    const isPlan = hints.some((h) => model.includes(String(h).toLowerCase()));
-    const input = Number(u.inputTokens) || 0;
-    const output = Number(u.outputTokens) || 0;
-    const cacheRead = Number(u.cacheReadTokens) || 0;
-    const cacheWrite = Number(u.cacheWriteTokens) || 0;
+    const model = String(u.model || u.modelName || u.provider || hint.model || '').toLowerCase();
+    // usage chunk 本身不带 provider（实测 usageKeys 只有五个 token 字段），
+    // 套餐名只出现在 llm/stream 的 options.provider 上，必须由调用方透传。
+    const providerName = String(u.provider || hint.provider || '').toLowerCase();
+    // 套餐判定看两处：模型名命中 planModelHints，或 provider 是额度套餐（planProviderHints）。
+    const isPlan = hints.some((h) => model.includes(String(h).toLowerCase()))
+        || planHints.some((h) => providerName.includes(String(h).toLowerCase()));
+    const input = firstNumber(u, INPUT_KEYS);
+    const output = firstNumber(u, OUTPUT_KEYS);
+    const cacheRead = firstNumber(u, CACHE_READ_KEYS, 'cached_tokens');
+    const cacheWrite = firstNumber(u, CACHE_WRITE_KEYS);
     // 两种 provider 字段语义并存（2026-10-30 实测）：
     //   · 分离式：inputTokens 只算未命中，totalTokens = input + cacheRead + output + write
     //     （DeepSeek 实测：20873516 = 134724 + 20604672 + 134120，逐事件成立）；
@@ -462,13 +539,27 @@ function sessionIdOf(agent) {
     return safeSessionId(agent?.session?.id) || 'unknown';
 }
 
-/** 阈值文案分层：>=1 中止文件输出；>=0.6 压缩步数；其余走通用提醒（兼容自定义阈值）。 */
-function warningText(used, crossed = []) {
-    const formatted = String(Math.max(0, Math.round(used))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+/**
+ * 阈值文案分层（Owner 2026-11-18）：会话内首次越线给全文（含该做什么），
+ * 之后只报预算到哪了——重复的建议每步都要付费，且被忽略一次就会被忽略到底。
+ * @param used 已用折算量；granted 本次发放额；crossed 本次越过的阈值；first 是否首次提醒。
+ */
+function warningText(used, granted, crossed = [], first = true) {
+    const values = {
+        used: fmtCount(used),
+        granted: fmtCount(granted),
+        pct: granted > 0 ? Math.round((used / granted) * 100) + '%' : 'n/a',
+    };
+    if (!first) return render(MESSAGES.noticeBrief, values);
     const top = Math.max(0, ...crossed);
-    if (top >= 1) return render(MESSAGES.warnStop, { used: formatted });
-    if (top >= 0.6) return render(MESSAGES.warnAccelerate, { used: formatted });
-    return render(MESSAGES.warnThreshold, { used: formatted });
+    if (top >= 1) return render(MESSAGES.warnStopFirst, values);
+    if (top >= 0.6) return render(MESSAGES.warnAccelerateFirst, values);
+    return render(MESSAGES.warnThresholdFirst, values);
+}
+
+/** 千分位；0 与非法值都按 0 呈现，绝不显示 NaN。 */
+function fmtCount(value) {
+    return String(Math.max(0, Math.round(Number(value) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 /**
@@ -491,17 +582,43 @@ function developerNotice(text) {
     };
 }
 
-function emitNotice(agent, turn, step, text) {
+/**
+ * 用户消息通道：一条 role=user 的追加消息，source.kind 标明来自插件，
+ * 不冒充 Owner（GUI 与导出一眼能看出是谁写的）。
+ */
+function userNotice(text) {
+    return {
+        role: 'user',
+        id: crypto.randomUUID(),
+        content: [{ type: 'text', text }],
+        source: { kind: 'budget-watch', form: 'notice' },
+    };
+}
+
+/**
+ * 注入一条提醒。通道由 config.noticeChannel 决定：
+ *   · `context`（默认）—— developer/message，上下文注入行；
+ *   · `user` —— user/message，模型侧表现为一条用户消息。
+ * 两者都是**追加在先有历史之后**，前缀缓存不受影响；system 通道会改写系统提示，破坏缓存，
+ * 因此不提供该选项（见 normalizeConfig 的枚举校验）。
+ */
+function emitNotice(agent, turn, step, text, channel = 'context') {
     const session = agent?.session;
     if (!session || typeof session.append !== 'function') return false;
     // 坐标未知或非法就不写：宁可这一步不提醒，也不伪造 turn/step 制造格式违规。
     if (!Number.isInteger(turn) || !Number.isInteger(step) || turn < 1 || step < 1) return false;
     try {
-        session.append('developer/message', {
-            turn,
-            step,
-            message: developerNotice(text),
-        }, { surfaceOp: 'append' });
+        if (channel === 'user') {
+            // user/message 的 data 就是消息本体（实测该事件无 turn/step 字段），
+            // turn/step 只对 developer/message 的落位校验有意义。
+            session.append('user/message', userNotice(text), { surfaceOp: 'append' });
+        } else {
+            session.append('developer/message', {
+                turn,
+                step,
+                message: developerNotice(text),
+            }, { surfaceOp: 'append' });
+        }
         return true;
     } catch {
         return false;
@@ -641,13 +758,14 @@ function createRegisterTool(ctx, config) {
             'Register the token budget the Owner just granted (raw tokens; 1M = 1000000). Call once per grant. '
             + 'Every grant re-baselines from the current reading: granted = this grant, no top-up. '
             + 'Ledgers are per session (this call writes the calling session); pass sessionId only to target another session explicitly. '
-            + 'Meter = weighted miss-equivalents (every tier folded through the price table, time factors included) plus quota for plan models; sub-agent spend may leak in.',
+            + 'Meter = weighted miss-equivalents: every tier (cache read, cache miss, output, cache write) is folded through the price table, for direct-billed and plan models alike. Only an unknown model falls back to raw totals; sub-agent spend may leak in.',
         parameters: {
             type: 'object',
             additionalProperties: false,
             properties: {
-                tokens: { type: 'integer', minimum: 1, description: 'Grant amount in raw tokens, e.g. 1000000 for "+1M tok".' },
+                tokens: { type: 'integer', minimum: 0, description: 'Grant amount in raw tokens, e.g. 1000000 for "+1M tok"; 0 with `to: "subagents"` clears the pre-placed seed.' },
                 note: { type: 'string', description: 'Optional note: which task/owner message this grant came from.' },
+                to: { type: 'string', enum: ['self', 'subagents'], description: 'subagents pre-places this grant for child sessions started after this call: each new child ledger inherits it once. Defaults to self.' },
                 sessionId: { type: 'string', description: 'Optional explicit session id. Omit to target the calling session (recommended).' },
             },
             required: ['tokens'],
@@ -661,8 +779,17 @@ function createRegisterTool(ctx, config) {
             if (target.error) return `[budget-watch] ${target.error}`;
             const sessionId = target.id;
             const tokens = args?.tokens;
-            if (!Number.isSafeInteger(tokens) || tokens <= 0) {
+            if (!Number.isSafeInteger(tokens) || tokens < 0 || (tokens === 0 && args?.to !== 'subagents')) {
                 return '[budget-watch] tokens 必须是正的安全整数（例：1000000 表示 1M）。';
+            }
+            if (args?.to === 'subagents' && tokens === 0) {
+                try { fs.unlinkSync(seedPath(config)); } catch { /* already absent */ }
+                return '[budget-watch] 已清除子代理预算预置。';
+            }
+            if (args?.to === 'subagents') {
+                const ok = writeSeed(config, { tokens, note: typeof args?.note === 'string' ? args.note.slice(0, 200) : '', at: new Date().toISOString(), from: sessionId });
+                if (!ok) return '[budget-watch] 预置子代理预算失败：种子文件不可写。';
+                return `[budget-watch] 已为后续子代理预置 granted=${fmt(tokens)}（来源会话 ${sessionId}），每个新建子会话账本继承一次。`;
             }
             const ledger = loadLedger(config, sessionId);
             // Owner 规则：每一笔 "+tok" 都从当前实际示数重计，忽略超额与余额——没有追加语义。
@@ -767,13 +894,15 @@ export function loopOnRequest(config, agent, turn, step) {
     const crossed = thresholds.filter((t) => loop.stepPct >= t && !loop.announced[String(t)]);
     saveLedger(config, ledger);
     if (crossed.length === 0) return null;
-    const pct = (loop.stepPct * 100).toFixed(1);
+    const pct = (loop.stepPct * 100).toFixed(1) + '%';
     const top = Math.max(...crossed);
-    const text = top >= 0.10
-        ? render(MESSAGES.panelStop, { pct })
-        : render(MESSAGES.panelStep, { pct });
-    if (!emitNotice(agent, turn, step, text)) return null;
+    const first = loop.panelFullSent !== true;
+    const text = first
+        ? (top >= 0.10 ? render(MESSAGES.panelStopFirst, { pct }) : render(MESSAGES.panelStepFirst, { pct }))
+        : render(MESSAGES.panelStepBrief, { pct });
+    if (!emitNotice(agent, turn, step, text, config.noticeChannel)) return null;
     for (const t of crossed) loop.announced[String(t)] = true;
+    loop.panelFullSent = true;
     saveLedger(config, ledger);
     return text;
 }
@@ -873,6 +1002,16 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'autoRegister', type: 'boolean', label: '自动发放', hint: '新会话自动登记一次；超量后连续两轮无登记再补发。' },
     { key: 'autoRegisterTokens', type: 'number', min: 1000, max: 10000000, label: '自动发放额度', hint: 'raw token，默认 100000。' },
     { key: 'thresholds', type: 'numberList', min: 0, max: 1, label: '提醒阈值', hint: '如 0.6,1.0 —— 占已发放额度的比例。' },
+    {
+        key: 'noticeChannel',
+        type: 'enum',
+        label: '提醒通道',
+        hint: 'context=上下文注入行（developer）；user=用户消息。两者都追加在历史末尾、不破坏前缀缓存；system 会改写系统提示，故不提供。',
+        options: [
+            { value: 'context', label: '上下文注入（developer）' },
+            { value: 'user', label: '用户消息（user）' },
+        ],
+    },
     { key: 'remindUnregistered', type: 'boolean', label: '未登记提醒', hint: '没有预算登记时也提醒。' },
     { key: 'debugProbe', type: 'boolean', label: '调试探针', hint: '额外诊断输出。' },
     { key: 'panelThresholds', type: 'numberList', min: 0, max: 1, label: '面板阈值', hint: '单步占冷启动的比例阈值。' },
@@ -1052,15 +1191,17 @@ function noticeOnRequest(config, agent, turn, step) {
         const used = Math.max(0, ledger.cost.weighted - (ledger.task.baselineWeighted || 0))
             + Math.max(0, ledger.cost.quota - base.quota);
         crossed = config.thresholds.filter((t) => used / ledger.task.granted >= t && !ledger.task.announced[String(t)]);
-        if (crossed.length > 0) text = warningText(used, crossed);
+        // 首次越线给全文（含该做什么），此后只报位置——与探索熔断同一口径。
+        if (crossed.length > 0) text = warningText(used, ledger.task.granted, crossed, !ledger.task.noticeFullSent);
     } else if (config.remindUnregistered && ledger.sessionTotal > 0 && !ledger.unregisteredNotified) {
-        text = '[budget-watch] 本会话尚未登记预算。Owner 用自然语言发放后，请调用 budget_register 填报（如 tokens=1000000）；插件只提醒、不中断。';
+        text = render(MESSAGES.statusUnregistered, { total: fmt(ledger.sessionTotal) });
     }
 
     if (text === null) return;
-    if (!emitNotice(agent, turn, step, text)) return;
+    if (!emitNotice(agent, turn, step, text, config.noticeChannel)) return;
     if (ledger.task) {
         for (const t of crossed) ledger.task.announced[String(t)] = true;
+        ledger.task.noticeFullSent = true;
     } else {
         ledger.unregisteredNotified = true;
     }
@@ -1082,7 +1223,7 @@ async function* meterStream(config, options, upstream) {
             if (sessionId && chunk && chunk.type === 'usage' && chunk.usage) {
                 try {
                     const ledger = loadLedger(config, sessionId);
-                    const split = usageSplit(chunk.usage, config);
+                    const split = usageSplit(chunk.usage, config, { model: optModel, provider: optProvider });
                     if (config.debugProbe) {
                         try {
                             fs.writeFileSync(path.join(baseHome(config), 'budget-watch', 'probe.json'), JSON.stringify({
@@ -1107,31 +1248,38 @@ async function* meterStream(config, options, upstream) {
                     acc.write += split.mix.write;
                     ledger.models[key] = acc;
                     // 双口径累计：直计费模型计 billed，套餐模型计 quota；预算按两者之和评估。
-                    if (split.isPlan) ledger.cost.quota += split.quota;
+                    // **两者都先折算成「等效未命中 token」**：套餐按 token 计量，但缓存读、输出
+                    // 与未命中的单价不同，直接累加总量会把 1 个缓存读算成 1 个未命中，额度虚高数十倍。
+                    const w = weightedOf(config, split.mix, key);
+                    const folded = w !== null ? w : null;
+                    if (split.isPlan) {
+                        // 折算不可用（套餐价未收录）时退回原始总量：宁可高估，不假装免费。
+                        ledger.cost.quota += folded !== null ? folded : split.quota;
+                    }
                     else {
                         ledger.cost.billed += split.billed;
-                        const w = weightedOf(config, split.mix, key);
-                        if (w !== null) ledger.cost.weighted += w;
+                        if (folded !== null) ledger.cost.weighted += folded;
                         // 未知模型（价目表与 models.dev 都没有）：按总量计，不折算（Owner 2026-11-06）。
                         else ledger.cost.quota += split.quota;
-                        const wh = hitWeightedOf(config, split.mix, key);
-                        if (wh !== null) {
-                            ledger.cost.hitWeighted = (Number(ledger.cost.hitWeighted) || 0) + wh;
-                            // 「本次请求读了多大的缓存」本身就是该测度的分子：覆盖而不是累加。
-                            ledger.loop = ledger.loop || {};
-                            ledger.loop.lastHit = wh;
-                            ledger.loop.lastHitTokens = Math.max(0, Number(split.mix.hit) || 0);
-                            ledger.loop.lastWeighted = w;
-                        }
-                        else {
-                            // 未知模型不折算：清掉上一笔的命中折算值，避免面板显示陈旧的 stepPct。
-                            ledger.loop = ledger.loop || {};
-                            ledger.loop.lastHit = 0;
-                            ledger.loop.lastHitTokens = 0;
-                        }
+                    }
+                    // 缓存读取测度对两种口径同样成立：面板的「本步缓存读取比例」用的就是它。
+                    const wh = hitWeightedOf(config, split.mix, key);
+                    if (wh !== null) {
+                        ledger.cost.hitWeighted = (Number(ledger.cost.hitWeighted) || 0) + wh;
+                        // 「本次请求读了多大的缓存」本身就是该测度的分子：覆盖而不是累加。
+                        ledger.loop = ledger.loop || {};
+                        ledger.loop.lastHit = wh;
+                        ledger.loop.lastHitTokens = Math.max(0, Number(split.mix.hit) || 0);
+                        ledger.loop.lastWeighted = folded;
+                    }
+                    else {
+                        // 未知模型不折算：清掉上一笔的命中折算值，避免面板显示陈旧的 stepPct。
+                        ledger.loop = ledger.loop || {};
+                        ledger.loop.lastHit = 0;
+                        ledger.loop.lastHitTokens = 0;
                     }
                     // 峰值感知：这一次调用花了多少预算单位（与预算比较同一单位）。
-                    const spend = split.isPlan ? split.quota : split.billed;
+                    const spend = split.isPlan ? (folded !== null ? folded : split.quota) : split.billed;
                     if (!Array.isArray(ledger.burn)) ledger.burn = [];
                     ledger.burn.push(spend);
                     if (ledger.burn.length > 12) ledger.burn.shift();

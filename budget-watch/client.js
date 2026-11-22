@@ -4,7 +4,8 @@
  * Data path: GET/POST /api/budget-watch/config (whole-object patch; unknown keys are rejected).
  */
 window.__ModuleLoader__.load({
-    id: "dsh-budget-watch",
+    // 必须等于 package.json 的 name：宿主按包名把 client 工厂挂进模块表。
+    id: "@dinwlooc/dsh-budget-watch",
     factory: (require) => {
         const react = require("react");
         const h = react.createElement;

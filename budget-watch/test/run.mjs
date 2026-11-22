@@ -3,7 +3,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { apply } from '../index.js';
+// 隔离（2026-11-20）：插件在模块顶层解析 DSH_HOME，必须先设环境再 import——
+// 否则本套件读的是真实 ~/.dsh/budget-watch/config.json，用户把 noticeChannel 设成 user 时，
+// 提醒通道与 turn/step 坐标两族用例会误红（S005「夹具的隔离顺序」）。
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-home-'));
+process.env.DSH_HOME = HOME;
+const { apply } = await import('../index.js');
 
 const results = [];
 function check(name, ok, detail = '') {
@@ -90,7 +95,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     await meter(stream, 's80', usage(400));
     const res = await runRequest(request, agent, { turn: 3, step: 7 });
     const events = agent.session.events;
-    const expected = '[budget-watch] 已用 900 tok（≥60%）。压缩步数：合并调用、减少探索、能问 Owner 就别猜。';
+    const expected = '[budget-watch] 90% of the budget is used (900/1,000). Compress steps: batch calls, cut exploration, ask the Owner instead of guessing.';
     check('60% accelerate warning', events.length === 1
         && events[0].type === 'developer/message'
         && events[0].data.message.content[0].text === expected
@@ -113,7 +118,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     await meter(stream, 's100', usage(1100));
     await runRequest(request, agent, { turn: 1, step: 2 });
     const events = agent.session.events;
-    const expected = '[budget-watch] 预算已用尽（≥100%）。停止文件输出工作：先向 Owner 报告现状与剩余事项，等新预算。';
+    const expected = '[budget-watch] Budget exhausted (110%, 1,100/1,000). Stop file output: report status and remaining work to the Owner, then wait for a new grant.';
     check('100% stop-output warning', events.length === 1
         && events[0].data.message.content[0].text === expected, events[0]?.data?.message?.content?.[0]?.text);
 }
@@ -308,7 +313,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
         apply({ tools: { register(t) { tools.push(t); return () => {}; } }, on(e, h) { handlers[e] = h; return () => {}; }, get() { return undefined; } }, { homeDir: home2 });
         out = await tools.find((t) => t.name === 'budget_status').execute({}, { agent: agentWith('slegacy') });
     } catch (e) { threw = true; out = 'THREW:' + e.message; }
-    check('legacy ledger without models', !threw && /未登记预算/.test(out) && !/session=/.test(out), out.split('\n')[0]);
+    check('legacy ledger without models', !threw && /No budget registered/.test(out) && !/session=/.test(out), out.split('\n')[0]);
 }
 // 15) prices 脏行被丢弃并给出警告（NaN 不得毒化求和）
 {
@@ -356,20 +361,20 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     const out = await status.execute({}, { agent: agentWith('legacyx') });
     await register.execute({ tokens: 1000 }, { agent: agentWith('legacyx') });
     const after = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
-    check('legacy session- file readable by bare id', /本会话累计 777 tok/.test(out), out.split('\n')[0]);
+    check('legacy session- file readable by bare id', /this session has used 777 tok/.test(out), out.split('\n')[0]);
     check('write stays in same legacy file (no split)', after.task?.granted === 1000 && !fs.existsSync(path.join(dir, 'legacyx.json')), 'granted=' + after.task?.granted);
 }
 // 19) 非法/穿越 sessionId 被拒（不回退当前会话）
 {
     const { status } = makeEnv(home);
     const out = await status.execute({ sessionId: '../evil' }, { agent: agentWith('sessA') });
-    check('path traversal sessionId rejected', /sessionId 非法/.test(out), out.slice(0, 60));
+    check('path traversal sessionId rejected', /sessionId invalid/.test(out), out.slice(0, 60));
 }
 // 20) 无归属会话时失败关闭（不写 unknown 账）
 {
     const { status } = makeEnv(home);
     const out = await status.execute({}, { agent: {} });
-    check('missing session fails closed', /没有归属会话/.test(out), out.slice(0, 60));
+    check('missing session fails closed', /No owning session/.test(out), out.slice(0, 60));
 }
 
 // 21) 输出是 token 钟：登记后 ≤3 行、无单价表/账本明细（Owner 2026-10-29）
@@ -434,7 +439,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     // 80% 阈值提醒也会写入同一通道：这里只数「自动登记」这一类，且必须只有一条。
     const autoNotices = agent.session.events
         .filter((e) => e.type === 'developer/message')
-        .filter((e) => /已自动登记/.test(e.data.message.content[0].text));
+        .filter((e) => /auto-registered granted=/.test(e.data.message.content[0].text));
     check('auto: exactly one explanation notice', autoNotices.length === 1, String(autoNotices.length));
 }
 
@@ -465,7 +470,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     await runRequest(request, agent, { turn: 1, step: 2 });
     const events = agent.session.events;
     check('panel: 5% notice on first edit step',
-        events.length === 1 && /已达冷启动的 6\.0%/.test(events[0].data.message.content[0].text),
+        events.length === 1 && /This step cost 6\.0% of the cold-start baseline\. Compress steps/.test(events[0].data.message.content[0].text),
         events[0]?.data?.message?.content?.[0]?.text);
 
     const readState = async () => {
@@ -484,12 +489,148 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     await meter(stream, 'spanel', usage(0, 0, 5945));
     await runRequest(request, agent, { turn: 1, step: 4 });
     check('panel: 12% stop notice',
-        agent.session.events.length === 2 && /停止文件输出工作/.test(agent.session.events[1].data.message.content[0].text),
+        // 第二次越线走简报：只报位置，不再携带提示句段。
+        agent.session.events.length === 2 && /This step cost 12\.0% of the cold-start baseline\.$/.test(agent.session.events[1].data.message.content[0].text),
         agent.session.events[1]?.data?.message?.content?.[0]?.text);
     const st2 = await readState();
     check('panel: level becomes stop', st2.level === 'stop', st2.level);
 }
 
+// 15b) ¥ 归因：deepseek-v4.1-flash 必须命中自己的价目行，否则 attr 永远 0%
+// 锚定实测：本会话 models 桶是 deepseek-v4.1-flash，但 prices 只有 'deepseek-flash' 前缀，
+// 旧的子串匹配覆盖不到，行首 ¥ 全部按 defaultRates 估、attr 标 0%。
+{
+    const { status, stream } = makeEnv(home);
+    const agent = agentWith('sattr');
+    const upstream = async function* () {
+        yield { type: 'usage', usage: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1_000_000 } };
+    };
+    for await (const _c of stream({ sessionId: 'sattr', model: 'deepseek-v4.1-flash', provider: 'deepseek-account' }, upstream)) { /* drain */ }
+    const out = await status.execute({}, { agent });
+    check('v4.1-flash is a priced row (no attr marker)', !/attr \d+%/.test(out) && /money≈¥2\.13/.test(out), out);
+}
+// 15c) 前缀顺序：v4-pro 不能被 v4.1-flash 抢走
+{
+    const { status, stream } = makeEnv(home);
+    const agent = agentWith('sorder');
+    const upstream = async function* () {
+        yield { type: 'usage', usage: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1_000_000 } };
+    };
+    for await (const _c of stream({ sessionId: 'sorder', model: 'deepseek-v4-pro', provider: 'deepseek-account' }, upstream)) { /* drain */ }
+    const out = await status.execute({}, { agent });
+    check('v4-pro keeps its own price row', /money≈¥9\.37/.test(out), out);
+}
+// 16) 套餐 provider（额度套餐）按 quota 计，不按直计费
+// 锚定 Owner 原话：「qwen-token-plan-cn是额度套餐，所以它按token计价口径折算是正确的行为。」
+{
+    const { status, stream } = makeEnv(home);
+    const agent = agentWith('splantok');
+    const upstream = async function* () {
+        // 真实形状：usage chunk 只有五个 token 字段，模型与 provider 都在 options 上
+        yield { type: 'usage', usage: { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1010 } };
+    };
+    for await (const _c of stream({ sessionId: 'splantok', provider: 'qwen-token-plan-cn', model: 'deepseek-v4.1-flash' }, upstream)) { /* drain */ }
+    const led = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'splantok.json'), 'utf8'));
+    // 套餐也折算：1000 未命中 + 10 输出（×4）= 1040 等效未命中，而不是原始 1010 总量。
+    check('plan provider folds to miss-equivalents', led.cost.quota === 1040, JSON.stringify(led.cost));
+    check('plan provider stays out of billed/weighted', led.cost.billed === 0 && (led.cost.weighted || 0) === 0, JSON.stringify(led.cost));
+    await status.execute({}, { agent });
+}
+// 17) 外部 API 的缓存读取别名：cached_tokens / cache_read_input_tokens 都要认
+{
+    const { stream } = makeEnv(home);
+    const a = async function* () {
+        yield { type: 'usage', usage: { prompt_tokens: 1000, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 900 } } };
+    };
+    for await (const _c of stream({ sessionId: 'salias1', model: 'deepseek-flash' }, a)) { /* drain */ }
+    const led1 = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'salias1.json'), 'utf8'));
+    check('alias: prompt_tokens_details.cached_tokens counted as cache read',
+        led1.models['deepseek-flash'].hit === 900, JSON.stringify(led1.models));
+    check('alias: prompt_tokens is inclusive, miss = prompt - cached',
+        led1.models['deepseek-flash'].miss === 100, JSON.stringify(led1.models));
+// 16b) 折算的三种档位都要进同一单位：缓存读按比例、输出按倍数、未命中为 1
+// 锚定 Owner 原话：「未将各token折算到未命中缓存。」
+{
+    const { status, stream } = makeEnv(home);
+    const agent = agentWith('sfold');
+    const upstream = async function* () {
+        // 价目表比例：hit=0.043/2.13≈0.0202、out=8.52/2.13=4.0
+        // 9000×0.0202 + 1000×1 + 100×4 ≈ 1582（近似值来自价目表，不取整到 1580）
+        yield { type: 'usage', usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 9000, cacheWriteTokens: 0, totalTokens: 10100 } };
+    };
+    for await (const _c of stream({ sessionId: 'sfold', model: 'deepseek-v4.1-flash', provider: 'deepseek-account' }, upstream)) { /* drain */ }
+    const led = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'sfold.json'), 'utf8'));
+    check('all three tiers fold into miss-equivalents', led.cost.weighted === 1582, JSON.stringify(led.cost));
+    check('raw total is not the budget unit', led.cost.quota === 0, JSON.stringify(led.cost));
+    // 套餐同模型同 usage：进 quota，但同样是折算后的 1580
+    const planUpstream = async function* () {
+        yield { type: 'usage', usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 9000, cacheWriteTokens: 0, totalTokens: 10100 } };
+    };
+    for await (const _c of stream({ sessionId: 'sfoldplan', model: 'deepseek-v4.1-flash', provider: 'qwen-token-plan-cn' }, planUpstream)) { /* drain */ }
+    const led2 = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'sfoldplan.json'), 'utf8'));
+    check('plan folds with the same factors', led2.cost.quota === 1582, JSON.stringify(led2.cost));
+    await status.execute({}, { agent });
+}
+    const b = async function* () {
+        yield { type: 'usage', usage: { input_tokens: 200, output_tokens: 20, cache_read_input_tokens: 800, cache_creation_input_tokens: 0 } };
+// 26) 首次越线给全文，之后只报位置（Owner 2026-11-18）
+{
+    const { request, register, stream } = makeEnv(home);
+    const agent = agentWith('sfbl');
+    await register.execute({ tokens: 1000, newTask: true }, { agent });
+    await meter(stream, 'sfbl', usage(700));
+    await runRequest(request, agent, { turn: 1, step: 1 });
+    const firstText = agent.session.events[0]?.data?.message?.content?.[0]?.text || '';
+    check('first crossing carries the advice', /Compress steps/.test(firstText), firstText);
+    await meter(stream, 'sfbl', usage(400));
+    await runRequest(request, agent, { turn: 1, step: 2 });
+    const secondText = agent.session.events[1]?.data?.message?.content?.[0]?.text || '';
+    check('later crossing is brief only', /^\[budget-watch\] Budget 110% used \(1,100\/1,000\)\.$/.test(secondText), secondText);
+    check('brief carries no advice sentence', !/Compress|Stop file output|report/.test(secondText), secondText);
+}
+// 27) 通道开关：user 时写 user/message，context 时写 developer/message
+{
+    const { request, register, stream } = makeEnv(home, { noticeChannel: 'user' });
+    const agent = agentWith('sch');
+    await register.execute({ tokens: 1000, newTask: true }, { agent });
+    await meter(stream, 'sch', usage(700));
+    await runRequest(request, agent, { turn: 1, step: 1 });
+    const ev = agent.session.events[0];
+    check('user channel writes user/message', ev?.type === 'user/message' && ev?.data?.role === 'user', ev?.type);
+    check('user channel marks the plugin as source', ev?.data?.source?.kind === 'budget-watch', JSON.stringify(ev?.data?.source));
+}
+// 28) system 不是可选通道：写错即退回默认，不静默放行
+{
+    const { request, register, stream } = makeEnv(home, { noticeChannel: 'system' });
+    const agent = agentWith('ssys');
+    await register.execute({ tokens: 1000, newTask: true }, { agent });
+    await meter(stream, 'ssys', usage(700));
+    await runRequest(request, agent, { turn: 1, step: 1 });
+    check('system channel is refused, falls back to developer',
+        agent.session.events[0]?.type === 'developer/message', agent.session.events[0]?.type);
+}
+    };
+    for await (const _c of stream({ sessionId: 'salias2', model: 'deepseek-flash' }, b)) { /* drain */ }
+    const led2 = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'salias2.json'), 'utf8'));
+    check('alias: cache_read_input_tokens counted as cache read',
+        led2.models['deepseek-flash'].hit === 800, JSON.stringify(led2.models));
+}
+// 18) 报价冲突不再整条丢弃：多数投票取一条，且记进 conflicts
+// 锚定 Owner 原话：「qwen-token-plan-cn/deepseek-v4.1-flash 在 models.dev 有 39 个报价不一致的条目。」
+{
+    const { buildRatios } = await import('../rates.js');
+    const api = {
+        'reseller-a': { models: { 'deepseek-v4.1-flash': { cost: { input: 1, output: 4, cache_read: 0.1, cache_write: 1 } } } },
+        'reseller-b': { models: { 'deepseek-v4.1-flash': { cost: { input: 1, output: 16, cache_read: 0.5, cache_write: 1 } } } },
+        'reseller-c': { models: { 'deepseek-v4.1-flash': { cost: { input: 1, output: 16, cache_read: 0.5, cache_write: 1 } } } },
+    };
+    const built = buildRatios(api);
+    const got = built.byModel.get('deepseek-v4.1-flash');
+    check('conflict: model still resolvable', !!got, JSON.stringify([...built.byModel.keys()]));
+    check('conflict: majority vote picks the price two resellers agree on',
+        got && Math.abs(got.out - 16) < 1e-9, got && JSON.stringify(got));
+    check('conflict: still reported for diagnosis', built.conflicts.has('deepseek-v4.1-flash'), [...built.conflicts].join(','));
+}
 const failed = results.filter((r) => !r.ok);
 console.log(`\nRESULT budget-watch test: pass=${results.length - failed.length} fail=${failed.length}`);
 process.exit(failed.length ? 1 : 0);

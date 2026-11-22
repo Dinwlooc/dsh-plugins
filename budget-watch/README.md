@@ -1,6 +1,6 @@
 # @dinwlooc/dsh-budget-watch
 
-DSH 的**只提醒、不中断** token 预算看门狗。预算口径（与项目 `AGENTS.md` 一致）：直计费模型计 `billed = 未命中缓存输入 + 输出`，套餐模型计 `quota = input + output + cacheRead + cacheWrite`，两者之和与 `granted` 比较。**输出是给模型的 token 钟，不是账单**：`budget_status` ≤3 行，不回显单价表与账本内部字段。
+DSH 的**只提醒、不中断** token 预算看门狗。预算口径：**所有档位先折算成「等效未命中 token」**——缓存读乘 hit 比例、输出乘 out 比例、缓存写按未命中计，直计费与套餐用同一套比例。直计费计 `billed + weighted`，套餐计 `quota`（同样是折算后的值），两者之和与 `granted` 比较。只有模型在价目表与 models.dev 都查不到时，才退回 provider 报的原始总量——宁可高估，不假装免费。**输出是给模型的 token 钟，不是账单**：`budget_status` ≤3 行，不回显单价表与账本内部字段。
 
 ## 为什么
 
@@ -11,7 +11,8 @@ AI 自觉查预算在长会话里会静默失效（本项目实测过 +10M 任�
 - **预算由模型填报**：Owner 用自然语言发放预算（如 "+10M tok"）后，模型必须调用 `budget_register({ tokens: 10000000 })`；插件不做自然语言解析。
 - **自动发放（0.3.0）**：① **新会话**（账本里还没有任何发放）在第一次请求时静默按 `autoRegisterTokens`（默认 1M）登记一次；② **超量之后**（超量当轮即计入），若连续 **两轮**（turn，不是 step）没有新的 `budget_register`，就在**下一轮开头的请求**里再自动登记一次，并追加一条短说明（`已自动登记 granted=…`）——说清这是自动兜底，不是新一轮 Owner 发放。轮次只看每轮第一次请求，同一轮里的多个 step 不推进计数；显式 `budget_register` 会清掉计数。
 - **记账**：从 `llm/stream` 的 usage chunk 累加，每会话一本账（`$DSH_HOME/budget-watch/<sessionId>.json`），重启/压缩不丢。
-- **阈值提醒走 developer 通道**：默认只在 **80%** 提醒一次，英文、一句话：`[budget-watch] Used: <已用 token> tokens. Prepare to wrap up.`。写入方式是 `session.append('developer/message', …, {surfaceOp:'append'})`（role=developer），**不写用户消息**——用户通道只留给 Owner。送不出去（无 `session.append` / 抛错）就不标记阈值，下一步重试。**时机有硬约束**：提醒只在 `agent/request` 写入——该事件由 agent loop 在 `step()` 内触发，此时 `step/start` 已落盘。写在 `agent/pre-step` 会排在 `step/start` 之前，V4 校验器判 `developer/message does not match an open turn and step`，重启后整个会话读不出来（实测 264 个会话中 3 个因此损坏）。回归夹具里有 `no agent/pre-step writer` 一条专守此事。不改 system prompt / 工具 schema，前缀缓存不破。
+- **阈值提醒分两段**：会话内首次越线给全文，带该做什么（`[budget-watch] 90% of the budget is used (900/1,000). Compress steps: batch calls, cut exploration, ask the Owner instead of guessing.`）；此后再越线只报位置（`[budget-watch] Budget 110% used (1,100/1,000).`），不再携带提示句段——重复的建议每步都要付费，且被忽略一次就会被忽略到底。
+- **提醒通道可切换**（`noticeChannel`）：`context`（默认）写 `developer/message`，`user` 写 `user/message`。两者都是**追加在既有历史之后**，前缀缓存不受影响。**不提供 `system`**：它改写系统提示，会让整段前缀缓存失效；写错的值一律退回 `context`，不静默放行。送不出去（无 `session.append` / 抛错）就不标记阈值，下一步重试。**时机有硬约束**：提醒只在 `agent/request` 写入——该事件由 agent loop 在 `step()` 内触发，此时 `step/start` 已落盘。写在 `agent/pre-step` 会排在 `step/start` 之前，V4 校验器判 `developer/message does not match an open turn and step`，重启后整个会话读不出来（实测 264 个会话中 3 个因此损坏）。回归夹具里有 `no agent/pre-step writer` 一条专守此事。不改 system prompt / 工具 schema，前缀缓存不破。
 - **永不中断**：不 reject、不 throw、不拦 `llm/stream`、不拦工具；100% 也只是说"必须收尾并汇报"。
 - `budget_status` 是**一行 token 钟**：`session=<id> granted=… used=… remaining=… pct=…`；有模型数据时追加一行 `money≈¥… | <model>=<tok>[hit/miss/out]≈¥/M`。不再回显单价表、baseline、grants、announced 等内部字段。
 - **按会话隔离**：两个工具默认只作用于**调用方会话**；`budget_status({ sessionId })` / `budget_register({ tokens, sessionId })` 可显式指向另一个会话（父会话查子代理账本即走这条），`sessionId` 只接受 `字母数字 . _ : -`，穿越串直接拒绝。
@@ -51,11 +52,13 @@ plugin_manager(action="install_bundle", target="<仓库根>\\.dsh\\budget-watch\
 |---|---|---|
 | `enabled` | true | 总开关 |
 | `thresholds` | `[0.8]` | 插话阈值（每档一次） |
+| `noticeChannel` | `context` | 提醒通道：`context`=developer 注入行，`user`=用户消息。`system` 不在可选值内（改写系统提示会破坏前缀缓存） |
 | `remindUnregistered` | false | 未登记预算时提醒一次（`autoRegister` 打开时基本用不到） |
 | `autoRegister` | true | 自动发放：新会话按默认额度登记；超量后连续两轮无登记则下一轮开头补发 |
 | `autoRegisterTokens` | 1000000 | 自动发放的额度（raw token），如 1M |
 | `homeDir` | `$DSH_HOME` | 账本根目录（账本在 `<homeDir>/budget-watch/<sessionId>.json`） |
-| `prices` | 见下「金钱感知」 | 分档单价表：`[[前缀, {hit,miss,out}]]` 或 `{前缀: {hit,miss,out}}`，`¥/1M token`；套餐模型写 `{subscription:true}` |
+| `planProviderHints` | `['token-plan','-plan','coding-plan']` | provider 名含这些子串即按套餐（quota）计。外部 API 路由把套餐名放在 provider 上（如 `qwen-token-plan-cn`），模型名里看不到，只查模型名会漏判成直计费 |
+| `prices` | 见下「金钱感知」 | 分档单价表（首个前缀命中即用，**长前缀排在短前缀之前**：`deepseek-v4.1-flash` 在 `deepseek-flash` 之前，否则 v4.1 永远匹配不到自己的行）：`[[前缀, {hit,miss,out}]]` 或 `{前缀: {hit,miss,out}}`，`¥/1M token`；套餐模型写 `{subscription:true}` |
 | `defaultRates` | flash 三档价 | 未归因 token（`?` / `provider:xxx`）的估价，**绝不按 ¥0 处理** |
 | `usdToCny` | 7.1 | 仅供文档/换算备注，不参与计算 |
 
@@ -86,7 +89,8 @@ provider 的 usage 有两种语义并存，旧实现只认包含式，遇到分�
 
 - **只取比例，不取金额**：从 `https://models.dev/api.json` 读各模型的 input / cache_read / output / cache_write，除以 input 归一成 `hit / miss=1 / out / write`。币种、每百万单位、高峰倍率在相除时全部抵消——这正是折算需要的口径。
 - **优先级**：`config.prices` 明示 > models.dev 比例。配置里写了价就永远以配置为准，不会被远程数据覆盖。
-- **都没有 → 按总量计，不折算**：未知模型（价目表与 models.dev 都查不到）、报价冲突、缺 `cache_read`、结构不符、拉取失败，一律**不折算**，按原始总量进入 quota 口径（与套餐模型同口径）；折算绝不按 flash 比例冒充。冲突条目数可在 `rates.state()` 看到。
+- **报价冲突按多数票取一条**：同一模型挂在几十个转售商下、各自标价不同是 models.dev 的常态（`deepseek-v4.1-flash` 实测 39 个 provider 条目）。旧实现把整条丢弃，导致 `lookup` 恒为 null、模型只能按总量计。现在取出现次数最多的那组比例（并列取先出现），并仍记入 `conflicts` 供诊断——同一输入必得同一结果，不随机。
+- **都没有 → 按总量计，不折算**：未知模型（价目表与 models.dev 都查不到）、缺 `cache_read`、结构不符、拉取失败，一律**不折算**，按原始总量进入 quota 口径；折算绝不按 flash 比例冒充。冲突条目数可在 `rates.state()` 看到。
 - **quota 口径有三种来源**：套餐模型的全量 token、未知模型/未定价模型的原始总量、以及历史账本里已有的 quota 累积；预算比较只看 `weighted + quota`，三者单位相同、不会重复计入。
 - **展示金额仍是估算**：状态行里的 ¥ 只用于给人看，未知模型按 flash 价估算并标 `attr 0%`；它与折算口径是两件事。
 - **缓存与离线**：比例写 `<home>/budget-watch/rates/rates-cache.json`（独立子目录，避免被账本扫描当成会话账本；默认 TTL 24h，`ratesRefreshHours` 可调）；缓存命中即离线可用。设 `DSH_BUDGET_WATCH_OFFLINE=1` 可完全禁网。
@@ -117,6 +121,7 @@ node test/run.mjs
 - `sessionId` 显式参数只改「看哪本账」，不改归属：无 `session.id` 且未显式传入时，两个工具失败关闭而不是写进共享的 `unknown` 账本。
 - **每模型拆分自升级后开始累计**（`models` 字段）；升级前已用量的 ¥ 会漏计（显示为 `?` 桶），`session_total` 仍是全量。这是记账口径的已知偏差，不是漏账。
 - 模型名取自 `llm/stream` 的 `options.model`（provider usage chunk 本身不含模型名）；拿不到时记 `provider:xxx` 或 `?` 桶，按 `defaultRates` 估价并标 `*`，绝不按 ¥0 处理。
+- **usage 字段名按别名取**：内置路由给 `cacheReadTokens`；外部 API 的 OpenAI 兼容端点给 `prompt_tokens_details.cached_tokens`，Anthropic 端点给 `cache_read_input_tokens`。别名顺序取值，取不到才是 0——否则缓存读取值恒为 0，缓存读取比例也就永远是 0。
 - 插件只提醒；是否收尾、是否申请预算仍由模型/Owner 决定。
 - 提醒的 source 复用 `cordis-host-runner`（`MessageSource` 是闭集，没有插件专用 kind）；会话上下文浏览器里因此显示为 `inject / cordis-host-runner`，不是 `user`。要换标签就得改 Harness 的类型闭集。
 

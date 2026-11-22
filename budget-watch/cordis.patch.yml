@@ -5,7 +5,7 @@
 
 - insert:
     - id: budget-watch
-      name: 'dsh-budget-watch'
+      name: '@dinwlooc/dsh-budget-watch'
       config:
         enabled: true
         thresholds: [0.6, 1.0]

@@ -35,6 +35,24 @@ export function ratiosFromCost(cost) {
 const sameRatios = (a, b) => a.hit === b.hit && a.out === b.out && a.write === b.write;
 
 /**
+ * 报价冲突时的取值：同模型各 provider 报价不一致时，取出现次数最多的那一组比例
+ * （并列时取先出现的）。判据是「多个转售商抄同一官方价，只少数标了别的价」。
+ * 无法投票（行数为 0）返回 null，调用方退回。
+ */
+export function voteRatios(rows, model = '') {
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const groups = [];
+    for (const row of rows) {
+        const hit = groups.find((g) => sameRatios(g.ratios, row.ratios));
+        if (hit) hit.n += 1;
+        else groups.push({ ratios: row.ratios, n: 1 });
+    }
+    // 稳定排序：票数相同时保持先出现的顺序（不引入随机，同一输入必得同一结果）。
+    groups.sort((a, b) => b.n - a.n);
+    return groups[0].ratios;
+}
+
+/**
  * api.json → { byModel: Map<model, ratios>, conflicts: Set<model> }。
  * 同一个 model id 在多个 provider 下出现：优先 PREFERRED_PROVIDERS，
  * 其次只有「所有报价一致」才收录，否则记冲突并丢弃（宁可退回也不猜）。
@@ -62,9 +80,13 @@ export function buildRatios(api, options = {}) {
     for (const [model, rows] of seen) {
         const pickPreferred = rows.find((r) => preferred.includes(r.provider));
         const distinct = rows.filter((r, i) => rows.findIndex((x) => sameRatios(x.ratios, r.ratios)) === i);
-        if (pickPreferred) byModel.set(model, pickPreferred.ratios);
-        else if (distinct.length === 1) byModel.set(model, distinct[0].ratios);
-        else conflicts.add(model);
+        if (pickPreferred) { byModel.set(model, pickPreferred.ratios); continue; }
+        if (distinct.length === 1) { byModel.set(model, distinct[0].ratios); continue; }
+        // 多 provider 报价不一致（models.dev 常态：同一模型挂几十条转售价）时**不再整条丢弃**。
+        // 丢弃会让 lookup 恒为 null，模型只能退回 defaultRates，套餐模型则整段计成 quota，
+        // 表现为「额度瞬间爆表」。改为按证据强度取一条，并照实记进 conflicts 供诊断。
+        const voted = voteRatios(rows, model);
+        if (voted !== null) { byModel.set(model, voted); conflicts.add(model); }
     }
     return { byModel, conflicts };
 }
