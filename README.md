@@ -49,3 +49,7 @@ node dsh-release-notes/test/run.mjs        # 22/22
 ## 许可证
 
 各包均为 MIT，见各自目录下的 `LICENSE`。
+
+仓库根 `LICENSE` 为 MIT 协议原文，**适用于本仓库内所有未在自身目录另附 `LICENSE` 的文件夹**。
+
+已在包内单独附 `LICENSE` 的目录（发布到 npm 的六个包：`budget-watch`、`dsh-exploration-guard`、`dsh-file-ops`、`dsh-release-notes`、`dsh-request-guard`、`meta-tools`）以各自目录下的同名文件为准，内容与根协议一致。
