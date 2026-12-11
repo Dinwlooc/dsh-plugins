@@ -1,6 +1,7 @@
 {
     "name": "@dinwlooc/dsh-budget-watch",
-    "version": "0.6.1",
+    "version": "0.7.0",
+    "keywords": ["dsh-plugin", "deepseek-harness", "budget", "token", "watchdog"],
     "description": "Warn-only token budget watcher for DeepSeek Harness: model-filled grants, deterministic raw-token accounting, appended threshold warnings, never interrupts.",
     "type": "module",
     "main": "./index.js",
@@ -20,6 +21,11 @@
         "settings.js",
         "rates.js"
     ],
+    "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "budget-watch" },
+    "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/budget-watch#readme",
+    "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
+    "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
+    "author": "Dinwlooc",
     "license": "MIT",
     "dsh": {
         "bundle": {

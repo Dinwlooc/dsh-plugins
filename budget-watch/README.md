@@ -1,6 +1,16 @@
 # @dinwlooc/dsh-budget-watch
 
-DSH 的**只提醒、不中断** token 预算看门狗。预算口径：**所有档位先折算成「等效未命中 token」**——缓存读乘 hit 比例、输出乘 out 比例、缓存写按未命中计，直计费与套餐用同一套比例。直计费计 `billed + weighted`，套餐计 `quota`（同样是折算后的值），两者之和与 `granted` 比较。只有模型在价目表与 models.dev 都查不到时，才退回 provider 报的原始总量——宁可高估，不假装免费。**输出是给模型的 token 钟，不是账单**：`budget_status` ≤3 行，不回显单价表与账本内部字段。
+DSH 的**只提醒、不中断** token 预算看门狗。预算口径：**所有档位先折算成「等效未命中 token」**——缓存读乘 hit 比例、输出乘 out 比例、缓存写按未命中计，直计费与套餐用同一套比例。直计费计 `weighted`、套餐计 `quota`（同样是折算后的值），两者之和与 `granted` 比较；`billed` 只留作账单参照，不进预算。模型在价目表与 models.dev 都查不到时，按**回退比例**折算（缓存读×0、输出×2），并在状态行与会话头徽标标出。**输出是给模型的 token 钟，不是账单**：`budget_status` ≤3 行，不回显单价表与账本内部字段。
+
+- **网络出口（唯一一处，务必知情）**：插件会在需要折算时向 `https://models.dev/api.json` 发起一次 GET（默认 24 小时一次，见 `ratesUrl` / `ratesRefreshHours`），只取各模型 hit/out 相对 miss 的倍数，结果缓存在 `$DSH_HOME/budget-watch/rates-cache.json`；取不到就退回 `config.prices` 与 `defaultRates`，不抛错、不重试风暴。要完全禁止外联：设 `DSH_BUDGET_WATCH_OFFLINE=1`（不再发起请求），或把 `ratesUrl` 指到自建镜像。除这一处外，插件不发起任何网络请求。
+
+## 为什么不用计费量做预算指标
+
+预算在这里是**过程控制刻度**，不是账单。同一段过程（读同样多的上下文、走同样多的步）在便宜模型与昂贵模型上应当消耗同一额度；若按金额计，同一额度下昂贵模型会过早收敛、便宜模型会过度发散——刻度随价目表漂移，操作员就无法用「1M tok」这类经验值管理过程。
+
+做法只取**模型内部的折扣比例**：设 miss 恒为 1，hit/out/write 取相对 miss 的倍数，币种、每百万单位与绝对价在相除时全部抵消（`rates.js` 只存比例、不存金额）。只要两家的折扣结构同构，它们就落在同一刻度上；绝对价高 10 倍的模型不会因此 10 倍速逼近阈值。
+
+代价写在「已知缺口」里：模型完全没有比例来源时退回 provider 报的原始总量，此时缓存读按未命中 1:1 计、输出不乘倍数，刻度会偏向高估。
 
 ## 为什么
 
@@ -17,6 +27,10 @@ AI 自觉查预算在长会话里会静默失效（本项目实测过 +10M 任�
 - `budget_status` 是**一行 token 钟**：`session=<id> granted=… used=… remaining=… pct=…`；有模型数据时追加一行 `money≈¥… | <model>=<tok>[hit/miss/out]≈¥/M`。不再回显单价表、baseline、grants、announced 等内部字段。
 - **按会话隔离**：两个工具默认只作用于**调用方会话**；`budget_status({ sessionId })` / `budget_register({ tokens, sessionId })` 可显式指向另一个会话（父会话查子代理账本即走这条），`sessionId` 只接受 `字母数字 . _ : -`，穿越串直接拒绝。
 - `remindUnregistered` 打开时，未登记预算且已有用量会提醒一次 `budget_register`（默认关闭）。
+
+- **手动拨款（0.6.3）**：GUI 与指令集条可 `POST /api/budget-watch/grant {sessionId, tokens, note}`。会话已经开始（账本里已有发放）时复用 `applyGrant` 并置 `topUpPending`，由下一个 `agent/request` 注入一次 `[budget-watch] New grant resets the meter: granted=…, remaining=…`；**会话尚未开始时不再注入通知**，只把额度记进 `auto.grantTokens`，由会话起点那次自动登记按该额度发放——通知若抢在系统提示词之前落盘，会让当天历史重放失败（`system/message requires a protected first surface head`）。自动发放与模型自调 `budget_register` 都不置位，因此不会触发该注入。注入文案末尾明写 `do not call budget_register`：额度已落账，模型若照「收到额度就登记」的习惯再登记一次，会按当前示数重计，把已经花掉的部分一并抹掉。
+- **提醒语义（Owner 2026-12-03）**：注入文案只保证**注入时刻**的状态真实——`granted` 与 `remaining` 取重置瞬间的值。模型读到后自身消耗造成的变化、以及随后的一段思考成本，不在描述承诺范围内。
+
 
 ## 峰值感知（0.1.2）
 
@@ -37,6 +51,10 @@ AI 自觉查预算在长会话里会静默失效（本项目实测过 +10M 任�
 2. **任务难度加权**：没有难度输入，就无法区分"这一峰是任务本来难"还是"这一峰是我自己失控"。缺它，任何阈值都只能给绝对值，无法自适应。
 
 这一层需要先定输入契约（例如 `budget_register({ tokens, difficulty })` 或按任务类型取默认权重），否则任何加权都是拍脑袋。定契约之前不发布。
+
+## 比例抓取故障时的回退
+
+比例来源不可用（models.dev 取不到、模型不在价目表、或多 provider 报价冲突）时，用 `fallbackRatios` 折算而不是退回原始总量：**命中缓存按 0、输出按 2、未命中与写按 1**（默认 `hit=0 / out=2 / write=1 / miss=1`，可在配置里改）。理由：命中的上下文不构成过程成本，一次输出通常换回多步；原始总量把缓存读按未命中 1:1 计，一次长上下文调用（如 Gemini）就能吃满 100k 默认额度。两个可观测面同时报告：`budget_status` 末尾追加 `Rates unavailable for N call(s)…`，会话头预算徽标转为警告色并带「回退」后缀。
 
 ## 安装
 
@@ -135,10 +153,10 @@ node test/run.mjs
 
 ## 缓存命中折算面板（会话标题栏，纯 GUI）
 
-- 客户端 `client.js` 挂在 `conversation.session.header.actions`（渲染回调无 props，与 `godot-creator-ui` 同形），轮询 `/api/budget-watch/panel`，显示「单步缓存命中折算消耗已达冷启动的 x%」（悬停给出冷启动折算值与预算占比）；无冷启动基准时照常显示 0%。
+- 客户端 `client.js` 挂在 `conversation.session.header.actions`（渲染回调无 props，与 `godot-creator-ui` 同形），轮询 `/api/budget-watch/panel`，显示「预算 x%」（悬停给出已用 / 发放的折算读数）；没有发放时显示「预算 —」。
 - 同一模块另挂 `settings.general.item`（id `budget-watch-settings`）：「预算看门狗」卡显示本会话预算、自动发放开关与额度、补发轮数、提醒阈值。
 - 客户端不带会话 id 时只请求 `/api/budget-watch/panel`，宿主回退到最近一次 `agent/request` 的会话；`package.json` 必须导出 `./client`，缺这条时客户端半边根本不加载（头部与设置都不会出现）。
-- 冷启动基准 = 第一次出现「已在动工」的工具调用（编辑类 `write`/`edit`，以及工具检索系列 `tool_search`/`tool_describe`/`tool_call`）那一刻的累计折算值，即这个任务「从准备到动工」的总折算 tokens，即冷启动一次的花费；单步占比 = 本步缓存读取的折算值 ÷ 冷启动基准。
+- 面板状态只含预算读数（`granted` / `used` / `budgetPct` / `level`）；单步占比与冷启动基准已移除，`level` 按 `budgetPct` 与 0.6 / 1.0 两档判定，不再有任何按步注入的提示。
 - 判读方式：占比 10% ⇒ 约 10 步 loops 的开销等于重开一个新会话（Harness 平均每轮 10~11 步），可据此决定是否重启会话。
 - 阈值默认 `[0.05, 0.10]`：5% 提示压缩步数（合并调用、减少探索、多问 Owner），10% 要求停止文件输出；每档每会话提醒一次。
 - 不注册任何模型面工具，面板数据只走 HTTP 路由。

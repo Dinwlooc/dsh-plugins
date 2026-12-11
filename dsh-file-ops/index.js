@@ -9,6 +9,8 @@ import path from 'node:path';
 import { createEngine, minimalChunk, relative, resolvePath } from './lib/engine.js';
 import { formatBlocks, readMessage, searchMessages, selectMessages, splice } from './lib/transcript.js';
 import { normalizeShaping, registerShaping } from './lib/shaping/register.js';
+import { installCompression, normalizeCompress, restoreOriginal } from './lib/shaping/compress.js';
+import { resetStats, RUNTIME, snapshot } from './lib/shaping/telemetry.js';
 
 export const name = 'dsh-file-ops';
 export const inject = ['tools', 'fs', 'workingDirectory'];
@@ -169,17 +171,88 @@ function sessionOf(ctx, exec) {
 
 let ctx_ref = null;
 
+// A bundle reload can apply this plugin again without disposing the previous fiber, and the
+// previous instance then keeps its tool rows, its post-execute hook and its /api route: results are
+// shaped twice and the meter counts two live hosts. The instance therefore registers its own
+// release in a process-wide slot and releases the slot's previous owner before it registers
+// anything, so exactly one host is live whatever the loader does. The slot is per process and the
+// release is idempotent (each disposer is guarded), so a host that does dispose properly still
+// ends with one release and one decrement.
+const INSTANCE_SLOT = Symbol.for('dsh-file-ops/instance/v1');
+
 export function apply(ctx, config = {}) {
   ctx_ref = ctx;
+  const previous = globalThis[INSTANCE_SLOT];
+  if (typeof previous === 'function') { try { previous(); } catch { /* already released */ } }
   const disposers = createTools(ctx).map((definition) => ctx.tools.register(definition));
   // .md/.gd 读写整形：本插件是唯一宿主（见 lib/shaping/register.js 文件头）。
   disposers.push(registerShaping(ctx, normalizeShaping(config.shaping)));
-  return () => { for (const dispose of disposers) dispose(); };
+  // 超大工具结果压缩：与整形同层（见 lib/shaping/compress.js 文件头）。
+  disposers.push(installCompression(ctx, normalizeCompress(config.compression)));
+  disposers.push(registerCompressionApi(ctx));
+  const release = () => { for (const dispose of disposers) { try { dispose(); } catch { /* already gone */ } } };
+  globalThis[INSTANCE_SLOT] = release;
+  return () => {
+    if (globalThis[INSTANCE_SLOT] === release) globalThis[INSTANCE_SLOT] = undefined;
+    release();
+  };
 }
 
 function createTools(ctx) {
   return [createReplace(ctx), createCopy(ctx), createMove(ctx),
-    createReplaceLines(ctx), createInsertLine(), createDeleteLines(), createFindMessages(), createContextCopy()];
+    createReplaceLines(ctx), createInsertLine(), createDeleteLines(), createFindMessages(), createContextCopy(),
+    createRestoreOutput()];
+}
+
+// The panel's data path: one package-private JSON route. The route cannot be registered at apply
+// time: the web server binds asynchronously, so a single `ctx.get('webServer')` sample at apply
+// silently returned undefined and the panel polled a route that never existed. The route is
+// therefore attached from `ctx.inject`, which fires when the service is provided — and is a no-op
+// forever on a headless host that never provides one.
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(payload));
+}
+
+async function readJson(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString('utf8');
+  return raw === '' ? {} : JSON.parse(raw);
+}
+
+export function registerCompressionApi(ctx) {
+  const handler = async (req, res) => {
+    try {
+      if (req.method === 'GET') { sendJson(res, 200, snapshot()); return; }
+      if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: 'GET the snapshot, or POST {enabled, reset}' }); return; }
+      const patch = await readJson(req);
+      if (patch !== null && typeof patch === 'object' && patch.enabled !== undefined) RUNTIME.enabled = patch.enabled === true;
+      if (patch !== null && typeof patch === 'object' && patch.reset === true) resetStats();
+      sendJson(res, 200, snapshot());
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+    }
+  };
+  let attached = false;
+  // Service access rule: a plugin context reads a service property only when it injected it, so
+  // the lookup goes through `get`, whose result is undefined until the providing fiber is active.
+  const lookup = (scope) => {
+    try { return scope && typeof scope.get === 'function' ? scope.get('webServer') : undefined; } catch { return undefined; }
+  };
+  // One boundary for "is the server here yet": the immediate attempt and the deferred injection
+  // share `attached`, so the route is registered exactly once whichever path wins.
+  const attach = (scope, server) => {
+    if (attached) return;
+    if (server === undefined || server === null || typeof server.register !== 'function') return;
+    attached = true;
+    const register = () => server.register({ kind: 'prefix', path: '/api/file-ops', handler });
+    if (typeof scope.effect === 'function') scope.effect(register, 'file-ops: compression panel API');
+    else register();
+  };
+  attach(ctx, lookup(ctx));
+  if (!attached && typeof ctx.inject === 'function') ctx.inject(['webServer'], (scoped) => attach(scoped, lookup(scoped)));
+  return () => { attached = true; };
 }
 
 function blockReport(verb, outcome) {
@@ -378,6 +451,35 @@ function createDeleteLines() {
     }),
   };
 }
+// 取回被压缩掉的工具输出全文。名字即业务：模型在延迟工具面上只看到名字，
+// 抽象名（如 save_token_expand）提不起调用兴趣，所以这里直说「恢复工具输出」。
+function createRestoreOutput() {
+  return {
+    name: 'restore_tool_output',
+    description: 'Use when a tool result you need was shortened: read back the full original text of one compressed tool output, paged with offset/limit, using the content id printed in that output\'s trailer. The id is a hash of the original, so the same output always restores under the same id; a window keeps the call cheap and hasMore tells you when to continue.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: { type: 'string', description: 'The content id from the compressed output trailer (for example "3f9a1c07be22").' },
+        offset: { type: 'integer', description: 'First character of the original to return, 0-based. Defaults to 0.' },
+        limit: { type: 'integer', description: 'How many characters to return, 1..64000. Defaults to 8000.' },
+      },
+      required: ['id'],
+    },
+    output: OUTPUT,
+    execute: wrap(async (args) => {
+      const out = restoreOriginal(args);
+      if (!out.ok) return out.message;
+      const end = out.offset + out.text.length;
+      const where = 'chars ' + out.offset + '-' + end + ' of ' + out.totalChars
+        + (out.hasMore ? ' (more: call again with offset=' + end + ')' : ' (complete)');
+      return 'restored ' + out.tool + ' output ' + out.id + ', ' + where
+        + '\noriginal file: ' + out.locator + '\n\n' + out.text;
+    }),
+  };
+}
+
 function createFindMessages() {
   return {
     name: 'find_messages',

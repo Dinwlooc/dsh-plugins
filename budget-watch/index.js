@@ -32,9 +32,6 @@ const DEFAULTS = Object.freeze({
     // 没有新的 budget_register，就在下一轮开头再自动登记一次。把「忘了发放」变成一次自动兜底。
     autoRegister: true,
     autoRegisterTokens: 100_000,
-    // 面板：被视为「有编辑效果」的工具（首次命中即记冷启动折算值），以及单步占冷启动的比例阈值。
-    panelEdits: Object.freeze(['write', 'edit', 'tool_search', 'tool_describe', 'tool_call']),
-    panelThresholds: Object.freeze([0.05, 0.10]),
     homeDir: '',
     debugProbe: false,
     // 提醒通道（Owner 2026-11-18）：context = developer/message 上下文注入行；
@@ -61,6 +58,9 @@ const DEFAULTS = Object.freeze({
     ],
     // 未能归因到具体模型的 token（'?' 桶 / provider:xxx 标签）按此价估，绝不当作免费。
     defaultRates: { hit: 0.043, miss: 2.13, out: 8.52 },
+    // 回退比例（Owner 2026-12-11）：查不到任何比例来源时按此折算——命中缓存不构成过程成本（0），
+    // 一次输出通常换回多步（2），写按未命中计（1）。旧行为是退回原始总量，一次大上下文就能吃满额度。
+    fallbackRatios: { hit: 0, miss: 1, out: 2, write: 1 },
     // 时段因子（Owner 2026-10-30）：按缓存档位分别乘在价格上，用于闲时/忙时折算。
     // 计权单位是「等效未命中 token」，因此因子只影响折算比例，不改 token 计数。
     timeFactors: { hit: 1, miss: 1, out: 1 },
@@ -136,6 +136,16 @@ function normalizeConfig(raw) {
     } else {
         cfg.defaultRates = dr;
     }
+    // 回退比例（Owner 2026-12-11）：查不到任何比例来源时用它折算，不再退回原始总量。
+    const fb = cfg.fallbackRatios && typeof cfg.fallbackRatios === 'object' ? cfg.fallbackRatios : {};
+    const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
+    cfg.fallbackRatios = {
+        hit: num(fb.hit, DEFAULTS.fallbackRatios.hit),
+        miss: num(fb.miss, DEFAULTS.fallbackRatios.miss),
+        out: num(fb.out, DEFAULTS.fallbackRatios.out),
+        write: num(fb.write, DEFAULTS.fallbackRatios.write),
+    };
+    if (!(cfg.fallbackRatios.miss > 0)) cfg.fallbackRatios.miss = DEFAULTS.fallbackRatios.miss;
     return cfg;
 }
 
@@ -201,8 +211,8 @@ function emptyLedger(sessionId) {
         // 每次 provider 调用的「预算单位」增量（直计费=billed，套餐=quota），最近 12 笔。
         // 存在的理由：累计值只能告诉你「用了多少坐标」，看不出「哪一次烧得凶」。
         burn: [],
-        // 记忆循环面板：coldStart=首次编辑类调用时的折算值(分母)，prev=上一步折算值，stepPct=本步占比。
-        loop: { coldStart: null, prev: null, prevHit: null, stepPct: null, announced: {} },
+        // 走回退比例的 provider 调用次数：>0 说明读数是近似值，UI 与状态行都要标出来。
+        ratesFallback: 0,
     };
 }
 
@@ -255,6 +265,10 @@ function ratioOf(config, model) {
     }
     return null;
 }
+/** 该模型本次是否只能走回退比例（账本标记、状态行与 UI 告警共用）。 */
+function usesFallback(config, model) {
+    return ratioOf(config, model) === null;
+}
 
 /**
  * 计权：把 hit/miss/out/write 全部折算成「等效未命中缓存 token」（Owner 2026-10-30）。
@@ -265,30 +279,21 @@ function weightedOf(config, mix, model) {
     const rates = ratesOf(config, model);
     if (rates && rates.subscription) return null;
     const use = ratioOf(config, model);
-    if (use === null) return null; // 未知模型：不折算，由调用方按总量计
+    // 未知模型（价目表与 models.dev 都没有）：按 fallbackRatios 折算，不再退回原始总量。
+    // Owner 2026-12-11：原始总量把缓存读按未命中 1:1 计，一次大上下文就能吃满额度。
+    const scale = use !== null && use.miss > 0 ? use : config.fallbackRatios;
     const fh = factorOf(config, 'hit');
     const fm = factorOf(config, 'miss');
     const fo = factorOf(config, 'out');
-    const missRate = use.miss * fm;
+    const missRate = scale.miss * fm;
     if (!(missRate > 0)) return null;
-    const amount = (mix.hit / 1e6) * use.hit * fh
-        + (mix.miss / 1e6) * use.miss * fm
-        + (mix.write / 1e6) * use.write * fm
-        + (mix.out / 1e6) * use.out * fo;
+    const amount = (mix.hit / 1e6) * scale.hit * fh
+        + (mix.miss / 1e6) * scale.miss * fm
+        + (mix.write / 1e6) * scale.write * fm
+        + (mix.out / 1e6) * scale.out * fo;
     return Math.round((amount / (missRate / 1e6)));
 }
 
-/** 同一折算口径，只取「命中缓存」那一档：W_hit = hit 金额 / miss 单价。 */
-function hitWeightedOf(config, mix, model) {
-    const rates = ratesOf(config, model);
-    if (rates && rates.subscription) return null;
-    const use = ratioOf(config, model);
-    if (use === null) return null; // 未知模型：不折算
-    const missRate = use.miss * factorOf(config, 'miss');
-    if (!(missRate > 0)) return null;
-    const amount = (mix.hit / 1e6) * use.hit * factorOf(config, 'hit');
-    return Math.round(amount / (missRate / 1e6));
-}
 
 function normalizeMix(value) {
     const raw = value && typeof value === 'object' ? value : {};
@@ -363,6 +368,7 @@ function normalizeTask(value) {
         granted,
         grants,
         announced: value.announced && typeof value.announced === 'object' ? { ...value.announced } : {},
+        topUpPending: value.topUpPending === true,
     };
 }
 
@@ -376,6 +382,7 @@ function normalizeLedger(value, sessionId) {
         models: value.models && typeof value.models === 'object' ? { ...value.models } : {},
         task: normalizeTask(value.task),
         unregisteredNotified: Boolean(value.unregisteredNotified),
+        ratesFallback: Number.isSafeInteger(value.ratesFallback) && value.ratesFallback >= 0 ? value.ratesFallback : 0,
         auto: normalizeAuto(value.auto),
         updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
         burn: Array.isArray(value.burn)
@@ -533,6 +540,15 @@ function fmt(n) {
     if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
     return String(value);
 }
+/** 预算展示口径（Owner 2026-12-03）：操作员只用 K/M/B 三级，整数不带小数。 */
+function fmtUnits(value) {
+    const n = Math.max(0, Math.round(Number(value) || 0));
+    const trim = (x) => String(Math.round(x * 100) / 100);
+    if (n >= 1e9) return trim(n / 1e9) + 'B';
+    if (n >= 1e6) return trim(n / 1e6) + 'M';
+    if (n >= 1e3) return trim(n / 1e3) + 'K';
+    return String(n);
+}
 
 function sessionIdOf(agent) {
     // 只认 session.id：agent.id 与 session.id 形态不同，混用会把同一会话记进两个账本。
@@ -688,6 +704,7 @@ function statusText(ledger, config) {
     }
     const money = moneyLine(config, models, ledger.sessionTotal);
     if (money) lines.push(money);
+    if (Number(ledger.ratesFallback) > 0) lines.push(render(MESSAGES.statusRatesFallback, { calls: ledger.ratesFallback }));
     if (Array.isArray(config.warnings) && config.warnings.length > 0) lines.push(render(MESSAGES.statusWarning, { warnings: config.warnings.join('; ') }));
     return lines.join('\n');
 }
@@ -726,7 +743,7 @@ function usedOf(ledger) {
  * @param ledger - 已加载的账本（就地修改）。
  * @param tokens - 发放额（raw token）。
  * @param note - 来源标注（自动发放写 auto:…，便于回读区分）。
- * @returns 新的 task 记录。
+    return { lastTurn: int(src.lastTurn), overTurn: int(src.overTurn), dry: int(src.dry), grantTokens: int(src.grantTokens) };
  */
 function applyGrant(ledger, tokens, note) {
     const at = new Date().toISOString();
@@ -827,87 +844,77 @@ function createStatusTool(ctx, config) {
         },
     };
 }
+/** 手动拨款路由：载荷式 POST，由面板或指令集插件调用，不注册模型面工具。 */
+const GRANT_ROUTE = '/api/budget-watch/grant';
+
+function readJsonBody(req) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let size = 0;
+        req.on('data', (chunk) => {
+            size += chunk.length;
+            if (size > 16 * 1024) { reject(new Error('body too large')); req.destroy(); return; }
+            chunks.push(chunk);
+        });
+        req.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8').trim();
+            if (text === '') return resolve({});
+            try { resolve(JSON.parse(text)); } catch { reject(new Error('invalid JSON body')); }
+        });
+        req.on('error', reject);
+    });
+}
+
+/**
+ * 手动拨款：复用 applyGrant 写账本，额外置 task.topUpPending。
+ * 与自动发放、budget_register 工具的唯一差别就是这一行标记——注入只对手动口径成立。
+ */
+function createGrantHandler(config) {
+    const send = (res, status, body) => {
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(body));
+    };
+    return async (req, res) => {
+        try {
+            if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method not allowed' });
+            const body = await readJsonBody(req);
+            const sessionId = safeSessionId(body?.sessionId);
+            if (sessionId === null) {
+                return send(res, 400, { ok: false, error: 'sessionId invalid: letters, digits and . _ : - only' });
+            }
+            const tokens = body?.tokens;
+            if (!Number.isSafeInteger(tokens) || tokens <= 0) {
+                return send(res, 400, { ok: false, error: 'tokens must be a positive safe integer' });
+            }
+            const note = typeof body?.note === 'string' && body.note !== '' ? body.note.slice(0, 200) : 'manual: UI grant';
+            const ledger = loadLedger(config, sessionId);
+            // 会话尚未开始（账本里还没有任何发放）：不写通知，改为设定会话起点那次自动登记的额度。
+            if (!ledger.task) {
+                const auto = normalizeAuto(ledger.auto);
+                auto.grantTokens = tokens;
+                ledger.auto = auto;
+                saveLedger(config, ledger);
+                return send(res, 200, { ok: true, sessionId, deferred: true, nextGrantTokens: tokens });
+            }
+            applyGrant(ledger, tokens, note);
+            ledger.task.topUpPending = true;
+            saveLedger(config, ledger);
+            return send(res, 200, { ok: true, sessionId, granted: ledger.task.granted, used: usedOf(ledger) });
+        } catch (error) {
+            return send(res, 500, { ok: false, error: String(error && error.message ? error.message : error) });
+        }
+    };
+}
+
 
 
 /** 面板路由：纯 GUI，不注册任何模型面工具。 */
 export const PANEL_ROUTE = '/api/budget-watch/panel';
 
-function loopOf(ledger) {
-    if (ledger === null || typeof ledger !== 'object') return { coldStart: null, prev: null, stepPct: null, announced: {} };
-    if (ledger.loop === undefined || ledger.loop === null || typeof ledger.loop !== 'object') {
-        ledger.loop = { coldStart: null, prev: null, prevHit: null, stepPct: null, announced: {} };
-    }
-    if (ledger.loop.announced === undefined) ledger.loop.announced = {};
-    return ledger.loop;
-}
 
-/** 当前折算总量（直计费加权 + 套餐量），与预算提醒同一口径。 */
-function meterOf(ledger) {
-    const cost = ledger && ledger.cost ? ledger.cost : {};
-    return Math.max(0, Number(cost.weighted) || 0) + Math.max(0, Number(cost.quota) || 0);
-}
 
-/**
- * 守卫：第一次出现「有编辑效果」的工具调用时，把当前折算值记成冷启动基准。
- * 之后每一步的折算增量除以它，就是「单步记忆循环消耗占冷启动的百分比」。
- */
-export function panelOnGuard(config, agent) {
-    const edits = Array.isArray(config.panelEdits) ? config.panelEdits : DEFAULTS.panelEdits;
-    return (exec) => {
-        try {
-            const name = typeof exec?.name === 'string' ? exec.name : '';
-            if (!edits.includes(name)) return undefined;
-            const sessionId = sessionIdOf(exec?.agent);
-            if (!sessionId || sessionId === 'unknown') return undefined;
-            const ledger = loadLedger(config, sessionId);
-            const loop = loopOf(ledger);
-            if (loop.coldStart === null) {
-                // 冷启动一次的花费 = 「从本次预算发放（任务起点）到第一次动工」这段时间的折算增量。
-                const base = Number(ledger.task && ledger.task.baselineWeighted);
-                const fromTaskStart = meterOf(ledger) - (Number.isFinite(base) ? base : 0);
-                loop.coldStart = fromTaskStart > 0 ? fromTaskStart : meterOf(ledger);
-                loop.prev = loop.coldStart;
-                loop.stepPct = null;
-                saveLedger(config, ledger);
-            }
-        } catch {
-            // 面板统计失败绝不影响工具执行。
-        }
-        return undefined;
-    };
-}
 
-/** 每步结束：算本步折算增量占冷启动的比例，跨 5% / 10% 时各提醒一次。 */
-export function loopOnRequest(config, agent, turn, step) {
-    const sessionId = sessionIdOf(agent);
-    if (!sessionId || sessionId === 'unknown') return null;
-    const ledger = loadLedger(config, sessionId);
-    const loop = loopOf(ledger);
-    if (loop.coldStart === null || !(loop.coldStart > 0)) return null;
-    // Owner 2026-11-04：分子 = 本步「缓存读取值本身」（折算后），不是新增量；分母 = 冷启动基准。
-    const hit = Math.max(0, Number(loop.lastHit) || 0);
-    loop.prev = meterOf(ledger);
-    loop.stepHit = hit;
-    loop.stepHitTokens = Math.max(0, Number(loop.lastHitTokens) || 0);
-    loop.stepPct = loop.stepHit / loop.coldStart;
-    const thresholds = Array.isArray(config.panelThresholds) ? config.panelThresholds : DEFAULTS.panelThresholds;
-    const crossed = thresholds.filter((t) => loop.stepPct >= t && !loop.announced[String(t)]);
-    saveLedger(config, ledger);
-    if (crossed.length === 0) return null;
-    const pct = (loop.stepPct * 100).toFixed(1) + '%';
-    const top = Math.max(...crossed);
-    const first = loop.panelFullSent !== true;
-    const text = first
-        ? (top >= 0.10 ? render(MESSAGES.panelStopFirst, { pct }) : render(MESSAGES.panelStepFirst, { pct }))
-        : render(MESSAGES.panelStepBrief, { pct });
-    if (!emitNotice(agent, turn, step, text, config.noticeChannel)) return null;
-    for (const t of crossed) loop.announced[String(t)] = true;
-    loop.panelFullSent = true;
-    saveLedger(config, ledger);
-    return text;
-}
 
-/** 会话标题栏面板要的唯一一份状态。 */
 /** 最近 5 分钟内被写过的会话数，用于判断「最近活跃」是否足以代表当前页面。 */
 function recentLedgerSessions(config) {
     try {
@@ -928,7 +935,6 @@ function recentLedgerSessions(config) {
 export function panelState(config, sessionId) {
     const ledger = peekLedger(config, sessionId);
     if (ledger === null) return { ok: false, reason: 'no-ledger', sessionId };
-    const loop = loopOf(ledger);
     const task = ledger.task || null;
     const used = task
         ? Math.max(0, ledger.cost.weighted - (task.baselineWeighted || 0)) + Math.max(0, (ledger.cost.quota || 0) - (Number(task.baselineCost && task.baselineCost.quota) || 0))
@@ -936,14 +942,11 @@ export function panelState(config, sessionId) {
     return {
         ok: true,
         sessionId,
-        coldStart: loop.coldStart,
-        stepHit: Number(loop.stepHit) || 0,
-        stepHitTokens: Number(loop.stepHitTokens) || 0,
-        stepPct: loop.stepPct,
         granted: task ? task.granted : null,
         used: Math.round(used),
         budgetPct: task && task.granted > 0 ? used / task.granted : null,
-        level: loop.stepPct === null ? 'idle' : loop.stepPct >= 0.10 ? 'stop' : loop.stepPct >= 0.05 ? 'warn' : 'ok',
+        level: task && task.granted > 0 ? (used / task.granted >= 1.0 ? 'stop' : used / task.granted >= 0.6 ? 'warn' : 'ok') : 'idle',
+        ratesFallback: Number(ledger.ratesFallback) || 0,
         config: {
             autoRegister: config.autoRegister !== false,
             autoRegisterTokens: config.autoRegisterTokens,
@@ -1014,8 +1017,6 @@ export const SETTINGS_FIELDS = Object.freeze([
     },
     { key: 'remindUnregistered', type: 'boolean', label: '未登记提醒', hint: '没有预算登记时也提醒。' },
     { key: 'debugProbe', type: 'boolean', label: '调试探针', hint: '额外诊断输出。' },
-    { key: 'panelThresholds', type: 'numberList', min: 0, max: 1, label: '面板阈值', hint: '单步占冷启动的比例阈值。' },
-    { key: 'panelEdits', type: 'stringList', label: '编辑类工具', hint: '首次命中即记冷启动基准的工具名。' },
     { key: 'planModelHints', type: 'stringList', label: '套餐模型', hint: '模型名含这些子串时按套餐总量计费。' },
 ]);
 
@@ -1043,8 +1044,6 @@ export function apply(ctx, rawConfig) {
     ctx.tools.register(createRegisterTool(ctx, config));
     ctx.tools.register(createStatusTool(ctx, config));
 
-    // 面板：编辑类工具首次出现即记冷启动基准（纯 GUI 统计，不向模型暴露任何工具）。
-    if (typeof ctx.tools.guard === 'function') ctx.tools.guard(panelOnGuard(config));
 
     // 计量：观察每次带 sessionId 的流式模型调用的 provider usage。
     ctx.on('llm/stream', (options, next) => meterStream(config, options, next()));
@@ -1056,12 +1055,11 @@ export function apply(ctx, rawConfig) {
         try {
             noteActiveSession(payload.agent);
             const autoText = autoBudgetOnRequest(config, payload.agent, payload.turn, payload.step);
-            if (autoText !== null) emitNotice(payload.agent, payload.turn, payload.step, autoText);
+            if (autoText !== null) emitNotice(payload.agent, payload.turn, payload.step, autoText, config.noticeChannel);
         } catch {
             // 自动发放失败绝不影响 agent 流程。
         }
         try {
-            loopOnRequest(config, payload.agent, payload.turn, payload.step);
             noticeOnRequest(config, payload.agent, payload.turn, payload.step);
         } catch {
             // 任何异常都不影响 agent 流程：预算看门狗永不阻断。
@@ -1072,26 +1070,8 @@ export function apply(ctx, rawConfig) {
     if (typeof ctx.webServer?.register === 'function' && typeof ctx.effect === 'function') {
         ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PANEL_ROUTE, handler: createPanelHandler(config) }));
         ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/budget-watch/config', handler: (req, res) => handleSettings('budget-watch', SETTINGS_FIELDS, config, req, res) }));
-        // 手动重建冷启动基准：把 loop 清空，下一次编辑类/工具检索类调用会按新口径重记。
-        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/budget-watch/reset-loop', handler: (req, res) => {
-            try {
-                const url = new URL(String(req?.url || '/'), 'http://localhost');
-                const sessionId = url.searchParams.get('session');
-                if (!sessionId) {
-                    res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
-                    res.end(JSON.stringify({ ok: false, error: 'session query parameter is required' }));
-                    return;
-                }
-                const ledger = loadLedger(config, sessionId);
-                ledger.loop = { coldStart: null, prev: null, prevHit: null, stepPct: null, announced: {}, lastHit: null, lastHitTokens: 0, lastWeighted: null };
-                saveLedger(config, ledger);
-                res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-                res.end(JSON.stringify({ ok: true, sessionId }));
-            } catch (error) {
-                res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
-                res.end(JSON.stringify({ ok: false, error: String(error && error.message ? error.message : error) }));
-            }
-        } }));
+        // 手动拨款（Owner 2026-12-03）：面板与指令集直接拨款，是唯一会置 topUpPending 的入口。
+        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: GRANT_ROUTE, handler: createGrantHandler(config) }));
     }
 }
 
@@ -1125,7 +1105,11 @@ function autoBudgetOnRequest(config, agent, turn, step) {
 
     // 规则 1：新会话，静默按默认额度登记。
     if (!ledger.task) {
-        applyGrant(ledger, config.autoRegisterTokens, 'auto: session start');
+        // 会话尚未开始就拨款：额度留到会话起点那次自动登记，避免在系统提示词前插一条通知。
+        const pending = Number(auto.grantTokens);
+        const startTokens = Number.isSafeInteger(pending) && pending > 0 ? pending : config.autoRegisterTokens;
+        applyGrant(ledger, startTokens, 'auto: session start');
+        auto.grantTokens = 0;
         auto.lastTurn = turn;
         ledger.auto = auto;
         saveLedger(config, ledger);
@@ -1183,6 +1167,15 @@ function noticeOnRequest(config, agent, turn, step) {
     if (!session || typeof session.append !== 'function') return;
     const sessionId = sessionIdOf(agent);
     const ledger = loadLedger(config, sessionId);
+    // 手动拨款告知（Owner 2026-12-03）：只由 GRANT_ROUTE 置位，自动发放与模型自调 budget_register 不置位。
+    // 一次有效注入后清标记；送不出去就留着下一步重试。
+    if (ledger.task && ledger.task.topUpPending === true) {
+        const toppedUp = render(MESSAGES.budgetToppedUp, { granted: fmtUnits(ledger.task.granted), remaining: fmtUnits(Math.max(0, ledger.task.granted - usedOf(ledger))) });
+        if (!emitNotice(agent, turn, step, toppedUp, config.noticeChannel)) return;
+        ledger.task.topUpPending = false;
+        saveLedger(config, ledger);
+        return;
+    }
 
     let text = null;
     let crossed = [];
@@ -1252,6 +1245,7 @@ async function* meterStream(config, options, upstream) {
                     // 与未命中的单价不同，直接累加总量会把 1 个缓存读算成 1 个未命中，额度虚高数十倍。
                     const w = weightedOf(config, split.mix, key);
                     const folded = w !== null ? w : null;
+                    if (folded !== null && usesFallback(config, key)) ledger.ratesFallback += 1;
                     if (split.isPlan) {
                         // 折算不可用（套餐价未收录）时退回原始总量：宁可高估，不假装免费。
                         ledger.cost.quota += folded !== null ? folded : split.quota;
@@ -1261,22 +1255,6 @@ async function* meterStream(config, options, upstream) {
                         if (folded !== null) ledger.cost.weighted += folded;
                         // 未知模型（价目表与 models.dev 都没有）：按总量计，不折算（Owner 2026-11-06）。
                         else ledger.cost.quota += split.quota;
-                    }
-                    // 缓存读取测度对两种口径同样成立：面板的「本步缓存读取比例」用的就是它。
-                    const wh = hitWeightedOf(config, split.mix, key);
-                    if (wh !== null) {
-                        ledger.cost.hitWeighted = (Number(ledger.cost.hitWeighted) || 0) + wh;
-                        // 「本次请求读了多大的缓存」本身就是该测度的分子：覆盖而不是累加。
-                        ledger.loop = ledger.loop || {};
-                        ledger.loop.lastHit = wh;
-                        ledger.loop.lastHitTokens = Math.max(0, Number(split.mix.hit) || 0);
-                        ledger.loop.lastWeighted = folded;
-                    }
-                    else {
-                        // 未知模型不折算：清掉上一笔的命中折算值，避免面板显示陈旧的 stepPct。
-                        ledger.loop = ledger.loop || {};
-                        ledger.loop.lastHit = 0;
-                        ledger.loop.lastHitTokens = 0;
                     }
                     // 峰值感知：这一次调用花了多少预算单位（与预算比较同一单位）。
                     const spend = split.isPlan ? (folded !== null ? folded : split.quota) : split.billed;

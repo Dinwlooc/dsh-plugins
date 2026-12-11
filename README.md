@@ -4,10 +4,12 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 
 | 目录 | npm 包 | 状态 | 说明 |
 |---|---|---|---|
-| `dsh-request-guard/` | `dsh-request-guard@0.1.1` | 已发布 | 三层请求守卫：写入层补空 tool-call id、请求层修消息数组、错误层配对 400 重试一次 |
-| `dsh-exploration-guard/` | `dsh-exploration-guard@0.3.0` | 已发布 | 按任务进展熔断探索黑洞（不是按重复判据） |
-| `meta-tools/` | `dsh-meta-tools@0.3.0` | 已发布 | 元层路由 / 签发（项目级开关，关闭不回卸载工具）/ 任务类型注册表 / 模型库身份别名；独立 Meta-tools 配置栏；知识论文不预载，路由后可检索；v3.1 冷启动清单一次给出各类型必读路径 |
-| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 已发布 npm | 只提醒不中断的 token 预算看门狗（模型填报额度、确定性计数、阈值告警，从不中断） |
+| `dsh-request-guard/` | `dsh-request-guard@0.1.2` | 已发布（npm 0.1.1） | 三层请求守卫：写入层补空 tool-call id、请求层修消息数组、错误层配对 400 重试一次 |
+| `dsh-exploration-guard/` | `dsh-exploration-guard@0.9.1` | 已发布（npm 0.9.0） | 按任务进展熔断探索黑洞（不是按重复判据） |
+| `meta-tools/` | `dsh-meta-tools@0.9.0` | 已发布（npm 0.8.0） | 元层路由 / 签发（项目级开关，关闭不回卸载工具）/ 任务类型注册表 / 模型库身份别名；独立 Meta-tools 配置栏；知识论文不预载，路由后可检索；v3.1 冷启动清单一次给出各类型必读路径 |
+| `budget-watch/` | `@dinwlooc/dsh-budget-watch@0.7.0` | 已发布（npm 0.6.1） | 只提醒不中断的 token 预算看门狗（模型填报额度、确定性计数、阈值告警；比例缺失时回退缓存读×0/输出×2） |
+| `dsh-file-ops/` | `dsh-file-ops@0.4.0` | 已发布（npm 0.3.0） | 单文件结构化文本操作（按行号增删改写、批量替换），面向模型的行级工具面 |
+| `dsh-release-notes/` | `dsh-release-notes@0.2.0` | 未发布 | Web GUI 里的只读版本发布说明面板 |
 | `tools/session-repair/` | — | 工具 | 会话日志诊断与修复脚本（不依赖插件） |
 | `godot-creator/`、`harness-skills/` | — | 内部 | Godot 侧插件与技能包 |
 
@@ -33,8 +35,11 @@ dsh plugin --profile desktop add link:/abs/path/to/<pkg>
 
 ```bash
 node dsh-request-guard/test/run.mjs        # 10/10
-node dsh-exploration-guard/test/run.mjs    # 9/9
-node meta-tools/test/run.mjs               # 29/29
+node dsh-exploration-guard/test/run.mjs    # 15/15
+node meta-tools/test/run.mjs               # 30/30
+node budget-watch/test/run.mjs             # 90/90
+node dsh-file-ops/test/run.mjs             # 113/113
+node dsh-release-notes/test/run.mjs        # 22/22
 ```
 
 ## 发布

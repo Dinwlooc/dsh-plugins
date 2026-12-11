@@ -37,17 +37,17 @@ window.__ModuleLoader__.load({
                         if (!state) return null;
             if (state.ok !== true) {
                 const why = state.reason === "ambiguous-session" ? "多会话，无法确定示数" : state.reason === "no-ledger" ? "本会话尚无记录" : "读取失败";
-                return h("span", { className: "bw-chip", "data-tone": "ok", title: why }, h("span", { className: "bw-dot" }), h("span", null, "缓存读取 —"));
+                return h("span", { className: "bw-chip", "data-tone": "ok", title: why }, h("span", { className: "bw-dot" }), h("span", null, "预算 —"));
             }
-            const pct = typeof state.stepPct === "number" ? state.stepPct * 100 : 0;
-            const step = typeof state.stepHit === "number" ? state.stepHit : 0;
-            const tokens = typeof state.stepHitTokens === "number" ? state.stepHitTokens : 0;
-            const coldStart = typeof state.coldStart === "number" ? state.coldStart : 0;
-            const tone = state.level === "stop" ? "stop" : state.level === "warn" ? "warn" : "ok";
-            const budget = typeof state.budgetPct === "number" ? " · 预算 " + Math.round(state.budgetPct * 100) + "%" : "";
-            return h("span", { className: "bw-chip", "data-tone": tone, title: "本步缓存读取 " + Math.round(tokens || 0) + " tok，折算 " + Math.round(step || 0) + " ÷ 冷启动 " + Math.round(coldStart || 0) + (pct > 0 ? "；每 " + Math.round(100 / pct) + " 步 ≈ 一次冷启动" : "") },
-                h("span", { className: "bw-dot" }),
-                h("span", null, "缓存读取 " + pct.toFixed(1) + "%" + budget));
+            const pct = typeof state.budgetPct === "number" ? Math.round(state.budgetPct * 100) : null;
+            const fallback = typeof state.ratesFallback === "number" && state.ratesFallback > 0;
+            const granted = typeof state.granted === "number" ? state.granted : 0;
+            const used = typeof state.used === "number" ? state.used : 0;
+            const tone = state.level === "stop" ? "stop" : state.level === "warn" || fallback ? "warn" : "ok";
+            const text = (pct === null ? "预算 —" : "预算 " + pct + "%") + (fallback ? "·回退" : "");
+            const title = (pct === null ? "本会话尚未发放预算" : "已用 " + used + " / 发放 " + granted + "（折算单位）") + (fallback ? "；比例抓取故障，已回退默认比例（缓存读×0，输出×2）" : "");
+            return h("span", { className: "bw-chip", "data-tone": tone, title },
+                h("span", { className: "bw-dot" }), h("span", null, text));
         }
         function post(patch, done) {
             fetch(API, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(patch) })

@@ -289,7 +289,7 @@ const tick = async (h, n, agent = A) => {
     assert.equal(ag.notices.length, 1, 'the first crossing injects exactly once');
     const first = ag.notices[0].data.message.content[0].text;
     // 锚：Owner 2026-11-15 定稿文案——计数口径 + 硬阈值后果 + 三条重置路径，别无旁枝
-    assert.match(first, /^\[exploration-guard\] 2 step\(s\) since the last completed todo\./);
+    assert.match(first, /^\[Warning\] \[exploration-guard\] 2 step\(s\) since the last completed todo\./);
     assert.match(first, /run_code is disabled/);
     assert.match(first, /Ways to reset the count: 1\)/);
     assert.match(first, /content signature has never appeared/);
@@ -307,9 +307,11 @@ const tick = async (h, n, agent = A) => {
     await h.request(ag, 1, 7);
     assert.equal(ag.notices.length, 2, 'a fresh crossing fires again');
     const third = ag.notices[1].data.message.content[0].text;
-    assert.match(third, /^\[exploration-guard\] \d+ step\(s\) since the last completed todo\. Update the todo list\.$/);
+    assert.match(third, /^\[Warning\] \[exploration-guard\] \d+ step\(s\) since the last completed todo\. Update the todo list\. Act on this now to avoid tools being banned\.$/);
     assert.ok(!/Ways to reset the count/.test(third), 'long text appears once per session');
     assert.ok(third.length < first.length, 'later reminder is the short one');
+    assert.equal(ag.notices[1].type, ag.notices[0].type, 'later reminder uses the same channel as the first');
+    assert.match(third, /to avoid tools being banned/, 'the consequence rides on every reminder');
 }
 
 
@@ -335,7 +337,7 @@ const tick = async (h, n, agent = A) => {
     await h.request(ag, 1, 8);
     assert.equal(ag.notices.length, 2, 'one reminder at the new node');
     const short = ag.notices[1].data.message.content[0].text;
-    assert.match(short, /^\[exploration-guard\] \d+ step\(s\) since the last completed todo\. Update the todo list\.$/, 'short reminder is one line and asks for the todo update');
+    assert.match(short, /^\[Warning\] \[exploration-guard\] \d+ step\(s\) since the last completed todo\. Update the todo list\. Act on this now to avoid tools being banned\.$/, 'short reminder keeps the same warning marker and consequence');
     await tick(h, 1, ag);
     assert.equal(h.call('run_code', { code: 'x' }, ag), undefined);
     await h.request(ag, 1, 9);

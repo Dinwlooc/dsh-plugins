@@ -12,17 +12,18 @@ export const MESSAGES = Object.freeze({
         + '— never mark work complete just to unblock.',
     // 会话内首次越过软阈值：一次性长告警，等于在软档"软加载"插件提示词库；
     // 之后再越线只发短提醒（ptcSoftNotice），不为重复的长文案每步付费。
-    // 两条都由 index.js 以 developer/message 注入（v0.7.0），不挂在工具输出上。
-    // 文案由 Owner 2026-11-15 定稿：只讲计数口径、硬阈值后果与三条重置路径，不写理由与自省。
+    // 两条都由 index.js 以 developer/message 注入（v0.7.0），走同一通道；首次之后被忽略源于短提醒不带后果，
+    // 故两条统一 [Warning] 前缀与 "tools banned" 收尾，差别只在正文详略。
     ptcFirstSoftNotice:
-        '[exploration-guard] {steps} step(s) since the last completed todo.\n'
+        '[Warning] [exploration-guard] {steps} step(s) since the last completed todo.\n'
         + 'Exploration that does not advance a todo is counted. At the hard limit ({hard} step(s)) the brake trips and run_code is disabled.\n'
         + 'Ways to reset the count: 1) write a genuinely completed todo whose content signature has never appeared; '
-        + '2) update the goal to a terminal state (complete or blocked); 3) stop the current loop.',
+        + '2) update the goal to a terminal state (complete or blocked); 3) stop the current loop.\n'
+        + 'Act on this now to avoid tools being banned.',
     // 短提醒只在该越过软线的**节点**出现一次，不按步重复（Owner 2026-11-12：忽略一次就会一直忽略，
     // 而它最终总要撞硬阈值——重复只是白付上下文）。因此它只讲"现在该做什么"，具体约束指回首次长提醒。
     ptcSoftNotice:
-        '[exploration-guard] {steps} step(s) since the last completed todo. Update the todo list.',
+        '[Warning] [exploration-guard] {steps} step(s) since the last completed todo. Update the todo list. Act on this now to avoid tools being banned.',
     // 硬阈值：锁的是"开始新程序"，正在跑的程序不打断；下一步计数重置即解锁。
     ptcHardBlock:
         '[exploration-guard] The hard limit ({hard} step(s)) is reached. run_code is disabled: '

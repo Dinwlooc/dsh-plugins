@@ -23,3 +23,28 @@
           grepPerFile: 3           # hits quoted per file in a grep summary
           editAnchorTtlMs: 1200000 # how long an edit anchor stays eligible for a verify window
           gdDocComments: true      # show the ## doc comment above each .gd member
+        # Oversized tool results: structure-aware compression, lossless TOON first, then the
+        # line window. Reversibility is a precondition: the full original is spilled first and
+        # the trailer carries a content-hash id for restore_tool_output.
+        compression:
+          enabled: true            # master switch for the compression arm
+          minBytes: 1400           # smallest result worth a candidate (bytes)
+          errorMinBytes: 6000      # error results must be this large before they are touched
+          minSavingBytes: 500      # absolute saving a candidate must reach
+          keepRatioMax: 0.72       # candidate must be at most this fraction of the original
+          maxLines: 240            # line window: total lines kept
+          headLines: 140           # line window: verbatim head
+          tailLines: 80            # line window: verbatim tail
+          tabularHeadRows: 60      # pipe-table: verbatim head rows
+          tabularTailRows: 40      # pipe-table: verbatim tail rows
+          tabularStrideSamples: 50 # pipe-table: sampled middle rows
+          longLineChars: 420       # lines longer than this are trimmed
+          jsonMaxParseBytes: 524288 # JSON/TOON routes only below this size
+          jsonlMinLines: 8         # JSONL needs at least this many uniform lines
+          noticeFullTrailerCount: 3 # verbose trailer for the first N adoptions per process
+          dedupeEnabled: true     # pointer dedupe for repeated tool results (front half of the marker)
+          dedupeRecent: 20        # how many recent bodies a pointer may cite
+          dedupeMinLines: 8       # smallest repeated line run worth a pointer
+          dedupeMinChars: 400     # ...and its smallest byte size
+          dedupeMinBytes: 400     # smallest body worth a pointer at all
+          ordinalPrefix: true     # put '⟦n⟧' (metadata marker, never a Markdown heading) on the first line

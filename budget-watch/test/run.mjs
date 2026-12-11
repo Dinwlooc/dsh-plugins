@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 // 隔离（2026-11-20）：插件在模块顶层解析 DSH_HOME，必须先设环境再 import——
 // 否则本套件读的是真实 ~/.dsh/budget-watch/config.json，用户把 noticeChannel 设成 user 时，
 // 提醒通道与 turn/step 坐标两族用例会误红（S005「夹具的隔离顺序」）。
@@ -73,6 +74,28 @@ async function runRequest(request, agent, position = { turn: 1, step: 1 }) {
     const config = { provider: 'test-provider', model: 'test-model' };
     return request({ agent, ...position }, async () => config);
 }
+
+/** 假 HTTP 路由调用器：把 req 当 EventEmitter 喂 body，收 res.end 的 JSON。 */
+function callRoute(routes, path, method, body) {
+    const route = routes.find((r) => r.path === path);
+    if (route === undefined) throw new Error('route not registered: ' + path);
+    return new Promise((resolve, reject) => {
+        const req = new EventEmitter();
+        req.method = method;
+        req.url = path;
+        req.destroy = () => {};
+        const res = {
+            status: 0,
+            headers: null,
+            writeHead(status, headers) { this.status = status; this.headers = headers; },
+            end(text) { resolve({ status: this.status, body: JSON.parse(text === '' ? '{}' : text) }); },
+        };
+        Promise.resolve(route.handler(req, res)).catch(reject);
+        if (body !== undefined) req.emit('data', Buffer.from(JSON.stringify(body)));
+        req.emit('end');
+    });
+}
+
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
 
@@ -259,14 +282,16 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     check('three-tier money (hit/miss/out)', /¥6\.4[0-9]?/.test(out), out.split('\n')[2]);
     check('no per-model mix (trimmed)', !/deepseek-flash=/.test(out), out);
 }
-// 11) 未归因桶：折算不参与（按总量计），展示金额仍按 defaultRates 估算并标 attr 0%
+// 11) 未归因桶：不再退回原始总量，按 fallbackRatios 折算（命中 0 / 输出 2）——Owner 2026-12-11
 {
     const { status, stream } = makeEnv(home);
     const agent = agentWith('sunknown');
     await meter(stream, 'sunknown', usage(1_000_000, 0, 0, 0, 'unknown-model'));
     const out = await status.execute({}, { agent });
     const unknownLedger = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'sunknown.json'), 'utf8'));
-    check('unattributed: 折算不计入 weighted（按总量计）', (unknownLedger.cost.weighted || 0) === 0 && (unknownLedger.cost.quota || 0) === 1_000_000, JSON.stringify(unknownLedger.cost));
+    check('unattributed: folded with fallback ratios (miss=1 -> 1.0M)', (unknownLedger.cost.weighted || 0) === 1_000_000 && (unknownLedger.cost.quota || 0) === 0, JSON.stringify(unknownLedger.cost));
+    check('unattributed: fallback calls flagged', unknownLedger.ratesFallback === 1, String(unknownLedger.ratesFallback));
+    check('unattributed: status line warns about fallback', /Rates unavailable/.test(out), out.split('\n').pop());
     check('unattributed priced at default (not free)', /attr 0%/.test(out) && /money≈¥2\.13/.test(out) && !/unknown-model=/.test(out), out.split('\n')[2]);
 }
 // 12) 订阅模型：不参与 ¥ 求和，单列 not convertible
@@ -457,22 +482,16 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     check('auto: explicit register resets the dry counter', /granted=50\b/.test(out), out.split('\n')[0]);
 }
 
-// 25) 面板：编辑类工具首次出现记冷启动基准，单步占比跨 5%/10% 各提醒一次
+// 25) 面板：只读预算读数；冷启动/缓存读取测度已移除，不再注入单步提示
 {
     const { guards, routes, request, register, stream } = makeEnv(home);
     check('panel: route registered', routes.some((r) => r.path === '/api/budget-watch/panel'));
+    check('panel: no edit guard is registered any more', guards.length === 0);
     const agent = agentWith('spanel');
-    await register.execute({ tokens: 100000, newTask: true }, { agent });
+    await register.execute({ tokens: 2000, newTask: true }, { agent });
     await meter(stream, 'spanel', usage(1000));
-    guards[0]({ name: 'read', agent });
-    guards[0]({ name: 'write', agent });
-    await meter(stream, 'spanel', usage(0, 0, 2970));
     await runRequest(request, agent, { turn: 1, step: 2 });
-    const events = agent.session.events;
-    check('panel: 5% notice on first edit step',
-        events.length === 1 && /This step cost 6\.0% of the cold-start baseline\. Compress steps/.test(events[0].data.message.content[0].text),
-        events[0]?.data?.message?.content?.[0]?.text);
-
+    check('panel: no step-cost notice is injected', agent.session.events.length === 0, JSON.stringify(agent.session.events));
     const readState = async () => {
         let body = '';
         const res = { status: 0, writeHead(code) { this.status = code; }, end(text) { body = text; } };
@@ -480,20 +499,13 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
         return JSON.parse(body);
     };
     const st = await readState();
-    check('panel: state carries cold start and step pct',
-        st.coldStart === 1000 && Math.abs(st.stepPct - 0.06) < 1e-6 && st.level === 'warn',
-        JSON.stringify(st));
-    await meter(stream, 'spanel', usage(0, 0, 2970));
-    await runRequest(request, agent, { turn: 1, step: 3 });
-    check('panel: 5% band announces once', agent.session.events.length === 1);
-    await meter(stream, 'spanel', usage(0, 0, 5945));
-    await runRequest(request, agent, { turn: 1, step: 4 });
-    check('panel: 12% stop notice',
-        // 第二次越线走简报：只报位置，不再携带提示句段。
-        agent.session.events.length === 2 && /This step cost 12\.0% of the cold-start baseline\.$/.test(agent.session.events[1].data.message.content[0].text),
-        agent.session.events[1]?.data?.message?.content?.[0]?.text);
+    check('panel: state carries the budget only',
+        st.coldStart === undefined && st.stepPct === undefined && st.stepHit === undefined
+        && Math.abs(st.budgetPct - 0.5) < 1e-6 && st.level === 'ok', JSON.stringify(st));
+    await meter(stream, 'spanel', usage(1000));
     const st2 = await readState();
-    check('panel: level becomes stop', st2.level === 'stop', st2.level);
+    check('panel: level becomes stop at the grant line', st2.level === 'stop' && st2.budgetPct >= 1, JSON.stringify(st2));
+    check('panel: still no notice across the run', agent.session.events.length === 0);
 }
 
 // 15b) ¥ 归因：deepseek-v4.1-flash 必须命中自己的价目行，否则 attr 永远 0%
@@ -630,6 +642,69 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     check('conflict: majority vote picks the price two resellers agree on',
         got && Math.abs(got.out - 16) < 1e-9, got && JSON.stringify(got));
     check('conflict: still reported for diagnosis', built.conflicts.has('deepseek-v4.1-flash'), [...built.conflicts].join(','));
+}
+// 29) 手动拨款：会话未开始 → 额度留给起点那次自动登记（不写通知）；已开始 → 下一步注入一次告知
+{
+    const { request, routes } = makeEnv(home, { autoRegister: true, autoRegisterTokens: 100000 });
+    const early = agentWith('searly');
+    const deferred = await callRoute(routes, '/api/budget-watch/grant', 'POST', { sessionId: 'searly', tokens: 1000, note: 'test' });
+    check('grant before session start defers the amount',
+        deferred.status === 200 && deferred.body.deferred === true && deferred.body.nextGrantTokens === 1000, JSON.stringify(deferred.body));
+    await runRequest(request, early, { turn: 1, step: 1 });
+    check('deferred grant never injects before the system prompt', early.session.events.length === 0, JSON.stringify(early.session.events));
+
+    const late = agentWith('slate');
+    await runRequest(request, late, { turn: 1, step: 1 });
+    const manual = await callRoute(routes, '/api/budget-watch/grant', 'POST', { sessionId: 'slate', tokens: 1000, note: 'test' });
+    check('grant after session start applies at once',
+        manual.status === 200 && manual.body.granted === 1000 && manual.body.deferred === undefined, JSON.stringify(manual.body));
+    await runRequest(request, late, { turn: 5, step: 2 });
+    const text = late.session.events[0]?.data?.message?.content?.[0]?.text || '';
+    check('manual grant injects the reset line and forbids re-registering', text === '[budget-watch] New grant resets the meter: granted=1K, remaining=1K. Earlier spend no longer counts. Already applied — do not call budget_register.', text);
+    check('topped-up line rides the context channel', late.session.events[0]?.type === 'developer/message');
+    check('topped-up line carries the open step', late.session.events[0]?.data?.turn === 5 && late.session.events[0]?.data?.step === 2);
+    await runRequest(request, late, { turn: 5, step: 3 });
+    check('topped-up line appears once', late.session.events.length === 1);
+}
+
+// 30) 注入只对手动口径成立：自动发放与模型自调 budget_register 都不注入
+{
+    const { request } = makeEnv(home, { autoRegister: true, autoRegisterTokens: 1000 });
+    const agent = agentWith('sauto');
+    await runRequest(request, agent, { turn: 1, step: 1 });
+    check('auto-register stays silent', agent.session.events.length === 0, JSON.stringify(agent.session.events.map((e) => e.type)));
+}
+
+// 31) 拨款路由拒绝非法输入
+{
+    const { routes } = makeEnv(home);
+    const missing = await callRoute(routes, '/api/budget-watch/grant', 'POST', { sessionId: 'nope!!', tokens: 1000 });
+    check('grant route refuses an unsafe sessionId', missing.status === 400, JSON.stringify(missing.body));
+    const zero = await callRoute(routes, '/api/budget-watch/grant', 'POST', { sessionId: 'smanual', tokens: 0 });
+    check('grant route refuses a non-positive amount', zero.status === 400, JSON.stringify(zero.body));
+}
+
+
+// 32) 回退比例（Owner 2026-12-11）：查不到比例时缓存读×0、输出×2，不再按原始总量
+{
+    const { stream } = makeEnv(home);
+    // inputTokens 为包含式：91000 = 90000 缓存命中 + 1000 未命中
+    await meter(stream, 'sfb', usage(91000, 500, 90000, 0, 'gemini-2.5-pro'));
+    const led = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'sfb.json'), 'utf8'));
+    check('fallback: cache reads weigh 0, output weighs 2 (1000 + 500x2 = 2000)', led.cost.weighted === 2000, JSON.stringify(led.cost));
+    check('fallback: ledger counts the call', led.ratesFallback === 1, String(led.ratesFallback));
+}
+// 33) 自动发放的注入走 noticeChannel（Owner 2026-12-11：设成 user 时 token-plan 供应商收不到）
+{
+    const { request, stream } = makeEnv(home, { autoRegister: true, autoRegisterTokens: 1000, noticeChannel: 'user', thresholds: [1.0] });
+    const agent = agentWith('sautochan');
+    await runRequest(request, agent, { turn: 1, step: 1 });
+    await meter(stream, 'sautochan', usage(2000));
+    await runRequest(request, agent, { turn: 2, step: 1 });
+    await runRequest(request, agent, { turn: 3, step: 1 });
+    await runRequest(request, agent, { turn: 4, step: 1 });
+    const notice = agent.session.events.find((e) => JSON.stringify(e).includes('auto-registered'));
+    check('auto-register notice follows noticeChannel (user)', notice && notice.type === 'user/message', JSON.stringify(agent.session.events.map((e) => e.type)));
 }
 const failed = results.filter((r) => !r.ok);
 console.log(`\nRESULT budget-watch test: pass=${results.length - failed.length} fail=${failed.length}`);

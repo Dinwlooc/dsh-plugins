@@ -1,3 +1,12 @@
+
+A result is never deduped against another result of the **same execution**: inside one `run_code`, a
+nested call's log copy and the program's own printed output are the same bytes, and folding one into the
+other would hide the content from the model entirely. Cross-call repeats are what the pointer is for.
+
+Because `read` takes part, a second read that *covers* an earlier range is delivered with the earlier
+block replaced inline: `[same as ⟦4⟧ (tool result, 1,031 bytes lines 30-49, starts "  30: …"); …]`. The
+line numbers are absolute file lines (taken from the numbered rendering), so the citation points at the
+file, not at the earlier window.
 # dsh-file-ops
 
 Structured text operations over one file or a whole tree: block copy / move, whole-word replace
@@ -102,7 +111,80 @@ are never reshaped — that range is the caller's own choice.
 
 Set them in the bundle row (`cordis.patch.yml`) or per call as `apply(ctx, { shaping: {...} })`; unknown or
 ill-typed values fall back to the default instead of throwing.
+
+## Tool-result compression (same layer as shaping)
+
+An oversized tool result is shrunk here, in the same post-execute layer that shapes reads and greps — one
+result, one rewriter. The pipeline is lossless first: a uniform JSON array becomes a TOON-style table with zero
+information loss; otherwise structural elision, then the tabular or head/tail line window. A candidate is used
+only when it passes all three gates: at most `keepRatioMax` of the original bytes, an absolute saving of at
+least `minSavingBytes`, and a strictly smaller token estimate.
+
+Reversibility is a precondition, not an option: the full original is written to the spill store first; if that
+fails, the result passes through untouched. The trailer carries a **content-hash id** (the same original always
+gets the same id) and the spill locator, and names the tool that reads it back:
+
+```
+[3f9a1c07be22 compressed: 41,727 -> 15,191 bytes (~64% smaller). The complete original is recoverable,
+not lost: call restore_tool_output id="3f9a1c07be22" (paged by offset/limit), or read it at <locator>.]
+```
+
+`restore_tool_output` pages the original (`offset`/`limit`, default window 8000 chars) and reports
+`totalChars`/`hasMore`, so a long result costs only the window the model asks for. `read` and
+`restore_tool_output` are never compressed, and PTC program values are never touched. `read` keeps its
+bytes verbatim, but it *does* take part in the ordinal and inline dedupe below — the model re-reads the
+same file constantly, so a repeated read is the main case the pointer exists for.
+
+Every delivered result also carries an **ordinal** on its own first line, written with a deliberately rare
+marker — `⟦12⟧` — because `#` reads as a Markdown heading. The first `ordinalNoticeCount` ordinals of a
+session carry a one-line disclaimer (`metadata, not content: every tool result carries one`), so the marker
+is never mistaken for body text. An identical body is replaced by `[same as ⟦7⟧ (tool result, 9,407
+bytes, starts "…"); find_messages needle="⟦7⟧" reads it]`; a contiguous run of lines that repeats one of
+the last `dedupeRecent` bodies is replaced by the same pointer carrying `lines a-b`. The prefix itself never
+
+A reload restarts the ordinal counter for the sessions already open, so a dev-time reload can repeat a
+number; every pointer also carries the body's first line and byte count, which is what makes it locatable
+with `find_messages` even then.
+`run_code` 的最终输出另有一层**输出内去重**：同一次输出里连续重复的整块（≥ `intraDedupeMinLines` 行且 ≥ `intraDedupeMinChars` 字符）只保留第一份，后出现的那份换成一行 `[same as an earlier block in this output: N lines, starts "…"]`；**最常命中的是连续相同的行**——一行连续出现 ≥ `intraDedupeRepeatRuns`（默认 4）次时折叠成一行加 `[same line above, repeated N more time(s)]`。它只作用于顶层 run_code 结果，不碰嵌套调用日志、不发序号、不跨结果引用；改写前先把**未去重、未压缩的原文**写进 spill 存储，还原指针与压缩是同一条 `restore_tool_output` 通道。触发门槛 `intraDedupeMinBytes`（默认 4000），体积小的输出不进这一层。
+`run_code` 的最终输出另有一层**输出内去重**：同一次输出里连续重复的整块（≥ `intraDedupeMinLines` 行且 ≥ `intraDedupeMinChars` 字符）只保留第一份，后出现的那份换成一行 `[same as an earlier block in this output: N lines, starts "…"]`。它只作用于顶层 run_code 结果，不碰嵌套调用日志、不发序号、不跨结果引用；改写前先把**未去重、未压缩的原文**写进 spill 存储，还原指针与压缩是同一条 `restore_tool_output` 通道。触发门槛 `intraDedupeMinBytes`（默认 4000），体积小的输出不进这一层。
+
+PTC 子调用（`run_code` 程序内部调用的工具）不受本机制影响：程序拿到的值与它的日志副本都保持逐字节一致——不加序号前缀、不替换成指针、不压缩。`tools/ptc-dispatch-log` 只做记账（记录哪次 run_code 查过 `find_messages`），不改写块内容；改写只发生在顶层工具结果上。
+
+| config key (bundle row) | default | behaviour |
+| --- | --- | --- |
+| `compression.enabled` | `true` | master switch for the compression arm |
+| `compression.minBytes` | `1400` | smallest result worth a candidate |
+| `compression.errorMinBytes` | `6000` | error results must be this large before they are touched |
+| `compression.minSavingBytes` | `500` | absolute saving a candidate must reach |
+| `compression.keepRatioMax` | `0.72` | candidate must be at most this fraction of the original |
+| `compression.maxLines` / `headLines` / `tailLines` | `240` / `140` / `80` | line window shape |
+| `compression.tabularHeadRows` / `tabularTailRows` / `tabularStrideSamples` | `60` / `40` / `50` | pipe-table window |
+| `compression.longLineChars` | `420` | lines longer than this are trimmed |
+| `compression.jsonMaxParseBytes` | `524288` | JSON/TOON routes only below this size |
+| `compression.noticeFullTrailerCount` | `3` | verbose trailer for the first N adoptions per process |
+| `compression.dedupeEnabled` | `true` | pointer dedupe for repeated bodies |
+| `compression.dedupeRecent` | `20` | how many recent bodies a pointer may cite |
+| `compression.dedupeMinLines` / `dedupeMinChars` | `8` / `400` | smallest repeated span worth a pointer |
+| `compression.intraDedupeRepeatRuns` | `4` | a line repeated this many times in a row collapses to one line plus a count |
+| `compression.dedupeMinBytes` | `400` | bodies smaller than this never become pointers |
+| `compression.intraDedupe` | `true` | dedupe repeated blocks inside one `run_code` output (top level only) |
+| `compression.intraDedupeMinBytes` | `4000` | output must be this large before an intra-output pass runs |
+| `compression.intraDedupeMinLines` / `intraDedupeMinChars` | `8` / `400` | a repeated block must be at least this long to be replaced |
+| `compression.restoreWindow` / `restoreWindowMax` | `8000` / `64000` | default and maximum page of `restore_tool_output` |
+| `compression.originalKeep` | `160` | how many originals stay resident for id-based restore |
+| `compression.ordinalPrefix` | `true` | put `⟦n⟧` on the first line of every result |
+## Metering panel (Settings → 文件整形与压缩)
+
+The same counters the arms report are served over the plugin's own JSON route
+`GET/POST /api/file-ops/compression` (snapshot; `{enabled, reset}` patch) and rendered as a Settings
+section: KPI cells (adopted, bytes saved, relief %, lossless, restores, spill failures), a per-tool table,
+the recent adoptions, and a one-line bottom bar (`nowrap` + ellipsis). `POST {enabled:false}` stops the
+arms live, without a reload; `lastError` on the snapshot is where a swallowed listener failure shows up.
 ## Test
 
 `node test/run.mjs` — fixtures over a fake `ctx.fs` and a fake session; ends with
 `RESULT dsh-file-ops: pass=113 fail=0`.
+
+`node test/compress.mjs` — both compression arms (post-execute and PTC dispatch log), the gates, exempt
+tools, the spill precondition, paging and the registered tool face; ends with
+`RESULT compress: pass=72 fail=0`.

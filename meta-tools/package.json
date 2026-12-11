@@ -1,8 +1,12 @@
 {
     "name": "dsh-meta-tools",
-    "version": "0.8.0",
-    "description": "Integrated meta-library tools for DeepSeek Harness: routing + cold-start plan + provisioning, per-step reasoning summaries (meta_reason), task-type registry, model-identity aliases, theme presets, prompt injection for the main agent and for delegated children (configurable meta/SUBAGENTS.md), and a vendored tool-search disclosure engine with a session-frozen catalog",
+    "version": "0.9.0",
+    "description": "Integrated meta-library tools for DeepSeek Harness: routing + cold-start plan + provisioning, seat registry, task-type registry, model-identity aliases, theme presets, prompt injection for the main agent and for delegated children (configurable meta/SUBAGENTS.md), and a vendored tool-search disclosure engine with a session-frozen catalog",
     "author": "Dinwlooc",
+    "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "meta-tools" },
+    "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/meta-tools#readme",
+    "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
+    "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
     "license": "MIT",
     "keywords": [
         "dsh-plugin",
@@ -17,7 +21,7 @@
     "type": "module",
     "main": "lib/index.js",
     "scripts": {
-        "test": "node --import ./test/host-hooks.mjs test/run.mjs && node --import ./test/host-hooks.mjs test/tool-search.test.mjs && node --import ./test/host-hooks.mjs test/tool-lib.test.mjs && node --import ./test/host-hooks.mjs test/kb.test.mjs"
+        "test": "node --import ./test/host-hooks.mjs test/peer.test.mjs && node test/sdk-trim.test.mjs && node --import ./test/host-hooks.mjs test/run.mjs && node --import ./test/host-hooks.mjs test/tool-search.test.mjs && node --import ./test/host-hooks.mjs test/tool-lib.test.mjs && node --import ./test/host-hooks.mjs test/kb.test.mjs && node test/seat.test.mjs && node test/seat-presets.mjs && node test/describe-augment.test.mjs"
     },
     "dependencies": {
         "@deepseek-ai/schemastery": "3.18.5",
@@ -36,6 +40,7 @@
         "./package.json": "./package.json"
     },
     "files": [
+        "settings.js",
         "lib/**/*.js",
         "cordis.patch.yml",
         "locale/*.json",

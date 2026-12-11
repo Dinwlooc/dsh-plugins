@@ -17,17 +17,15 @@ export const MESSAGES = Object.freeze({
     statusUnregistered:
         '[budget-watch] No budget registered; this session has used {total} tok. Call budget_register(tokens=...) after a grant.',
     statusRegistered: '[budget-watch] granted={granted} used={used} remaining={remaining} pct={pct}',
+    statusRatesFallback: '[budget-watch] Rates unavailable for {calls} call(s): cache reads weigh 0, output weighs 2 (fallback ratios). Budget numbers are approximate.',
     statusWarning: 'warn: {warnings}',
     errSessionIdInvalid: 'sessionId invalid: letters, digits and . _ : - only',
     errNoSession: 'No owning session for this call; pass sessionId explicitly for parallel sessions.',
     defaultRatesWarning: 'defaultRates invalid — falling back to flash rates',
     autoRegistered:
         '[budget-watch] No budget register for {rounds} rounds; auto-registered granted={granted} (re-baselined from the current reading).',
-    panelStepFirst:
-        '[budget-watch] This step cost {pct} of the cold-start baseline. Compress steps: batch calls, cut exploration, ask the Owner.',
-    panelStepBrief: '[budget-watch] This step cost {pct} of the cold-start baseline.',
-    panelStopFirst:
-        '[budget-watch] This step cost {pct} of the cold-start baseline. Stop file output: report status and remaining work to the Owner.',
+    // 手动拨款（Owner 2026-12-03）：只在 GUI/指令集手动拨款后的下一步注入一次。
+    budgetToppedUp: '[budget-watch] New grant resets the meter: granted={granted}, remaining={remaining}. Earlier spend no longer counts. Already applied — do not call budget_register.',
     pricesDropped: 'prices: dropped {dropped} invalid row(s)',
 });
 

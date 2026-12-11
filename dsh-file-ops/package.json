@@ -1,9 +1,13 @@
 {
   "name": "dsh-file-ops",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Structured text operations over one file or a whole tree — whole-word replace across a tree, block copy/move/swap, and paged sentence lookup. Every write goes through the host read/write/edit tools, so each edit renders as a GUI diff and passes the tool guard.",
   "author": "Dinwlooc",
   "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "dsh-file-ops" },
+  "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/dsh-file-ops#readme",
+  "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
+  "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
   "keywords": [
     "dsh-plugin",
     "file-ops",
@@ -15,10 +19,12 @@
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "client.js",
     "lib",
     "cordis.patch.yml",
     "README.md",
@@ -26,11 +32,15 @@
     "icon.svg"
   ],
   "scripts": {
-    "test": "node test/run.mjs"
+    "test": "node test/run.mjs && node test/compress.mjs"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [],
+      "platform": "web"
     }
   }
 }

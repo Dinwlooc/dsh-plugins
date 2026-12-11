@@ -4,6 +4,10 @@
   "description": "Read-only DSH release notes as a Web GUI panel: compares the running build with the newest published release and lists the notes between them. Registers no model tool; no install, no restart, 30-minute cache.",
   "author": "Dinwlooc",
   "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "dsh-release-notes" },
+  "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/dsh-release-notes#readme",
+  "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
+  "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
   "keywords": [
     "dsh-plugin",
     "release-notes",

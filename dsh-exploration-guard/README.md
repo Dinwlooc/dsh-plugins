@@ -33,8 +33,8 @@ DeepSeek 系模型在卡住时不会原地重复同一调用，而是**不断换
 **文案语言**：Loops（模型面）按惯例**只用英文**——否决理由固定为英文，不随界面语言切换；中英双语只出现在设置面板上。
 
 - 原生 soft / hard：见 `messages.js` 的 `softBlock` / `hardBlock`（Blocked: … 句式）。
-- PTC soft 告警（`[exploration-guard] …`，单独注入的一条内容，不是错误、也不在工具输出里）。文案只讲三件事：**计数口径**（距上一完成项第几步）、**硬阈值后果**（到 `hardSteps` 熔断、`run_code` 禁用）、**三条重置路径**（新的完成项内容签名 / goal 到终态 / 停止当前 loops）。不写理由、不写自省、不给"应当如何规划"的说教——那些属于提示词，不属于每次越线都要重付的注入内容。
-- **每会话首次越线是长文案**（三行），之后同一会话再越线只有一行：`[exploration-guard] N step(s) since the last completed todo. Update the todo list.`。**短提醒只在越线节点出现一次，不按步刷屏**：同节点内不重复（真进展或 idle 清零后节点移位才重新武装）。
+- PTC soft 告警（`[Warning] [exploration-guard] …`，单独注入的一条内容，不是错误、也不在工具输出里）。文案只讲三件事：**计数口径**（距上一完成项第几步）、**硬阈值后果**（到 `hardSteps` 熔断、`run_code` 禁用）、**三条重置路径**（新的完成项内容签名 / goal 到终态 / 停止当前 loops），末尾补一句 `Act on this now to avoid tools being banned.`。不写理由、不写自省、不给"应当如何规划"的说教——那些属于提示词，不属于每次越线都要重付的注入内容。
+- **每会话首次越线是长文案**（四行），之后同一会话再越线只有一行：`[Warning] [exploration-guard] N step(s) since the last completed todo. Update the todo list. Act on this now to avoid tools being banned.`。两条都在首行加 `[Warning]` 标记、都以同一句后果收尾（工具被封禁），差别只在正文详略——短提醒若只讲动作、不讲后果，模型在首次长文案之后会把它当噪声略过。**短提醒只在越线节点出现一次，不按步刷屏**：同节点内不重复（真进展或 idle 清零后节点移位才重新武装）。
 - PTC hard：`[exploration-guard] The hard limit (N step(s)) is reached. run_code is disabled: stop the loop and report to the Owner in a short message. The count resets on the next round and tool calls resume.`
 
 **被 hard 拦住后怎么自救**：唯一出路是**出现新的完成项**（`todo_write` 中 `status=completed` 条目的**内容签名**此前没出现过）或 `update_goal` 走到终态；把同一张表原样重写不算。**v0.5.2 起按身份集判定**：只比 `completed` 计数会被「重写清单时删掉旧完成项」骗死（计数不变，永远解不开）。若一步里同时发 `todo_write`（推进）和后续调用，后者看到的是同一 step 内的 `since = 0`，会被放行——这是有意留的"记完就干"通道。
