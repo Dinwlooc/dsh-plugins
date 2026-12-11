@@ -66,8 +66,8 @@ check('config: stored value overlays defaults', () => {
 });
 
 
-// —— 保温状态机夹具 ——
-const { createDaemon, SMOKE_TEXT, CLOSEOUT_TEXT } = await import('../daemon.js');
+// —— 保活状态机夹具 ——
+const { createDaemon, SMOKE_TEXT, CLOSEOUT_TEXT, COOLDOWN_TEXT } = await import('../daemon.js');
 
 function makeDaemon(overrides) {
     const calls = [];
@@ -197,7 +197,7 @@ check('meter: provider token aliases', () => {
     assert.equal(inputTokens({}), 0);
 });
 
-// 业务功能：meter 从 llm/stream 取 usage → 喂 daemon → 越线即发收尾而不是保温
+// 业务功能：meter 从 llm/stream 取 usage → 喂 daemon → 越线即发收尾而不是保活
 async function businessCheck() {
     const cfg = { enabled: true, idleBeforeSmokeMs: 1000, closeoutRatio: 0.3, maxSmokes: 5, contextWindowTokens: 1000, dryRun: false };
     let clock = 0;
@@ -509,12 +509,26 @@ check('client: timer-state view survives a payload with missing fields', () => {
     assert.equal(view.idleText, '0s');
     assert.ok(view.title.includes('未取到'));
 });
+check('client: mixed mode keeps the bar on session time and labels the shared cooldown', () => {
+    const { mod } = loadClient();
+    const view = mod.chipView({ ok: true, enabled: true, closeoutRatio: 0.3, session: {
+        session: 's1', model: 'deepseek-x', mode: 'mixed', idleMs: 60000, elapsedMs: 30000, remainingMs: 30000, maxSmokes: 3, smokes: 0,
+        cooldown: { totalMs: 6300000, elapsedMs: 6000000, remainingMs: 300000, fired: false, shared: true, holders: 2, dangerMs: 7200000, source: 'config', auto: false, waiting: false, mixed: true, warmingStopped: false },
+    } });
+    assert.equal(view.label, '混合');
+    assert.equal(view.elapsedText, '30s');
+    assert.equal(view.idleText, '1m');
+    assert.ok(Math.abs(view.pct - 50) < 1e-9, 'bar follows the session clock, not the shared cooldown');
+    assert.ok(view.tail.includes('共享'), 'tail names the shared cooldown');
+    assert.ok(view.title.includes('距下次'), 'title keeps the session countdown');
+    assert.ok(view.title.includes('共享过期预警'), 'title labels the shared cooldown');
+});
 check('fields: dryRun and maxSmokesCap are editable settings', () => {
     assert.equal(fieldByKey('dryRun').type, 'boolean');
     assert.equal(fieldByKey('maxSmokesCap').type, 'number');
     assert.equal(coerce(fieldByKey('dryRun'), false), false);
 });
-// —— 冷却保险与缓存丢失率 ——
+// —— 过期预警与缓存丢失率 ——
 const { resolveCooldown } = await import('../models.js');
 check('daemon: disjoint usage counts uncached input as-is', () => {
     const d = makeColdDaemon();
@@ -692,7 +706,7 @@ check('readings: writer rotates past the size cap', () => {
     assert.equal(fs.existsSync(file + '.1'), true);
     assert.equal(readReadings(file).length, 1);
 });
-// —— 跨会话共享冷却窗口（构造读数；不发请求）——
+// —— 跨会话共享过期预警窗口（构造读数；不发请求）——
 const COLD_MODEL = 'deepseek-v4.1-flash-1017';
 function sharedDaemon(overrides) {
     const d = makeColdDaemon({ cooldownShared: true, ...(overrides || {}) });
@@ -739,6 +753,37 @@ check('daemon: block-one loss restarts the shared window', () => {
     d.advance(5700000);
     assert.equal(d.daemon.tick()[0].action, 'cooldown');
 });
+check('fields: cache re-entry floor defaults to 40%', () => {
+    assert.equal(fieldByKey('cooldownHitFloor').type, 'number');
+    assert.equal(defaults().cooldownHitFloor, 0.4);
+});
+check('daemon: a sub-40% step restarts the shared window', () => {
+    const d = sharedDaemon({ cooldownHitFloor: 0.4 });
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 8000, 1024, 10000);
+    d.advance(6000000);
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 3000, 1024, 10000);
+    assert.equal(d.daemon.snapshot('s1').cooldown.elapsedMs, 0);
+    d.advance(600000);
+    assert.equal(d.daemon.tick().length, 0);
+    d.advance(5700000);
+    assert.equal(d.daemon.tick()[0].action, 'cooldown');
+});
+check('daemon: a healthy step keeps the shared window', () => {
+    const d = sharedDaemon({ cooldownHitFloor: 0.4 });
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 8000, 1024, 10000);
+    d.advance(6000000);
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 4000, 1024, 10000);
+    assert.equal(d.daemon.snapshot('s1').cooldown.elapsedMs, 6000000);
+    d.advance(300000);
+    assert.equal(d.daemon.tick()[0].action, 'cooldown');
+});
+check('daemon: floor 0 disables the hit-ratio restart', () => {
+    const d = sharedDaemon({ cooldownHitFloor: 0 });
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 8000, 1024, 10000);
+    d.advance(6000000);
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 1200, 1024, 10000);
+    assert.equal(d.daemon.snapshot('s1').cooldown.elapsedMs, 6000000);
+});
 check('daemon: a different provider keeps its own window', () => {
     const d = sharedDaemon();
     d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 0, 1024);
@@ -764,6 +809,302 @@ check('daemon: snapshot reports the shared window and its holders', () => {
     assert.equal(snap.cooldown.shared, true);
     assert.equal(snap.cooldown.holders, 2);
     assert.equal(snap.cooldown.elapsedMs, 600000);
+});
+// —— 默认保活模式（defaultMode）：只接管没人认领的模型 ——
+const cooldownOf = (cfg, model) => resolveCooldown({ model, cooldownModels: cfg.cooldownModels, defaultMode: cfg.defaultMode, cooldownDefaultMs: parseDuration(String(cfg.cooldownDefault)), claimedSource: profileOf(cfg)(model).source });
+check('field: defaultMode is an enum defaulting to warmth', () => {
+    const f = fieldByKey('defaultMode');
+    assert.equal(f.type, 'enum');
+    assert.equal(defaults().defaultMode, 'warmth');
+    assert.deepEqual(f.options.map((o) => o.value), ['warmth', 'cooldown']);
+});
+check('field: cooldownDefault is a duration defaulting to 105m', () => {
+    assert.equal(fieldByKey('cooldownDefault').type, 'duration');
+    assert.equal(defaults().cooldownDefault, '105m');
+});
+check('coerce: defaultMode rejects an unknown value', () => assert.throws(() => coerce(fieldByKey('defaultMode'), 'loud'), /not one of/));
+check('cooldown: the explicit list wins over the default mode', () => {
+    const cfg = { cooldownModels: 'deepseek=105m', defaultMode: 'cooldown', cooldownDefault: '200m', modelIdle: '' };
+    const hit = cooldownOf(cfg, 'deepseek-v4.1-flash-1017');
+    assert.equal(hit.ms, 6300000);
+    assert.equal(hit.source, 'config');
+    assert.equal(hit.pattern, 'deepseek');
+});
+check('cooldown: an unlisted model follows a cooldown default', () => {
+    const cfg = { cooldownModels: '', defaultMode: 'cooldown', cooldownDefault: '200m', modelIdle: '' };
+    const hit = cooldownOf(cfg, 'qwen3.8-max');
+    assert.equal(hit.ms, 12000000);
+    assert.equal(hit.source, 'default');
+    assert.equal(hit.pattern, null);
+});
+check('cooldown: a warmth default leaves the unlisted model on warmth', () => {
+    const cfg = { cooldownModels: '', defaultMode: 'warmth', cooldownDefault: '105m', modelIdle: '' };
+    assert.equal(cooldownOf(cfg, 'qwen3.8-max'), null);
+});
+check('cooldown: an explicit warmth threshold beats a cooldown default', () => {
+    const cfg = { cooldownModels: '', defaultMode: 'cooldown', cooldownDefault: '105m', modelIdle: 'qwen=2m' };
+    assert.equal(cooldownOf(cfg, 'qwen3.8-max'), null);
+    assert.equal(cooldownOf(cfg, 'gemini-3.8-flash'), null);
+});
+check('cooldown: an unknown model name is never given the default mode', () => {
+    const cfg = { cooldownModels: '', defaultMode: 'cooldown', cooldownDefault: '105m', modelIdle: '' };
+    assert.equal(cooldownOf(cfg, ''), null);
+});
+function modeDaemon(defaultMode) {
+    const calls = [];
+    let clock = 0;
+    const cfg = { enabled: true, idleBeforeSmokeMs: 7200000, modelIdle: '', cooldownModels: 'deepseek=105m', defaultMode, cooldownDefault: '30m', maxSmokes: 2, maxSmokesCap: 240, closeoutRatio: 0.3, contextWindowTokens: 200000, dryRun: false };
+    const daemon = createDaemon({ cfg, profileFor: profileOf(cfg), cooldownFor: (m) => cooldownOf(cfg, m), now: () => clock, log: () => {} });
+    daemon.noteAgent('s1', { followup: (m) => calls.push(m) });
+    return { cfg, daemon, calls, advance: (ms) => { clock += ms; } };
+}
+check('daemon: a cooldown default arms an unlisted model without a list entry', () => {
+    const d = modeDaemon('cooldown');
+    d.daemon.noteModel('s1', 'qwen3.8-max');
+    d.advance(29 * 60000);
+    assert.equal(d.daemon.tick().length, 0);
+    d.advance(60000);
+    const out = d.daemon.tick();
+    assert.equal(out[0].action, 'cooldown');
+    assert.equal(d.calls[0].content[0].text, COOLDOWN_TEXT);
+});
+check('daemon: the same model stays on warmth when the default is warmth', () => {
+    const d = modeDaemon('warmth');
+    d.daemon.noteModel('s1', 'qwen3.8-max');
+    d.advance(30 * 60000);
+    assert.equal(d.daemon.tick().length, 0);
+    d.advance(7200000 - 30 * 60000);
+    assert.equal(d.daemon.tick()[0].action, 'smoke');
+});
+check('daemon: a model claimed by the default table keeps warming under a cooldown default', () => {
+    const d = modeDaemon('cooldown');
+    d.daemon.noteModel('s1', 'gemini-3.8-flash');
+    d.advance(181000);
+    assert.equal(d.daemon.tick()[0].action, 'smoke');
+});
+check('daemon: the snapshot names the mode in force and where the cooldown came from', () => {
+    const d = modeDaemon('cooldown');
+    d.daemon.noteModel('s1', 'qwen3.8-max');
+    d.daemon.noteCacheReading('s1', 'token-plan', 'qwen3.8-max', 0, 1024);
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.mode, 'cooldown');
+    assert.equal(snap.cooldown.source, 'default');
+});
+check('daemon: a model with no name yet has no mode', () => {
+    const d = modeDaemon('cooldown');
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.mode, null);
+});
+// —— 过期危险线与自动重入静默 ——
+const { parseCooldown, formatCooldown, dangerOf } = await import('../models.js');
+check('models: cooldown list takes an explicit danger line', () => {
+    const [[pattern, warn, danger]] = parseCooldown('deepseek=105m/120m');
+    assert.equal(pattern, 'deepseek');
+    assert.equal(warn, 6300000);
+    assert.equal(danger, 7200000);
+});
+check('models: a single value derives the danger line', () => {
+    const [[, warn, danger]] = parseCooldown('deepseek=105m');
+    assert.equal(danger, dangerOf(warn));
+    assert.equal(danger, 7245000);
+});
+check('models: a danger line below the warning line is rejected', () => assert.throws(() => parseCooldown('deepseek=120m/105m'), /below the warning line/));
+check('models: cooldown format round trips', () => assert.equal(formatCooldown(parseCooldown('deepseek=105m/120m')), 'deepseek=1h45m/2h'));
+check('coerce: cooldownMap canonicalises both lines', () => assert.equal(coerce(fieldByKey('cooldownModels'), 'Deepseek=6300s/2h'), 'deepseek=1h45m/2h'));
+check('coerce: cooldownMap rejects a bad danger line', () => assert.throws(() => coerce(fieldByKey('cooldownModels'), 'deepseek=105m/1m'), /below the warning line/));
+check('field: cooldownDangerDefault defaults to 120m', () => {
+    assert.equal(fieldByKey('cooldownDangerDefault').type, 'duration');
+    assert.equal(defaults().cooldownDangerDefault, '120m');
+});
+check('daemon: a window past the danger line is cleared without a warning', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    d.advance(7300000);
+    assert.equal(d.daemon.tick().length, 0);
+    assert.equal(d.calls.length, 0);
+    assert.equal(d.daemon.snapshot('s1').cooldown.waiting, true);
+    d.advance(1000000);
+    assert.equal(d.daemon.tick().length, 0);
+});
+check('daemon: a fire clears the window and waits for a re-entry', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    d.advance(6400000);
+    assert.equal(d.daemon.tick()[0].action, 'cooldown');
+    assert.equal(d.daemon.snapshot('s1').cooldown.waiting, true);
+    d.advance(6400000);
+    assert.equal(d.daemon.tick().length, 0);
+    assert.equal(d.calls.length, 1);
+});
+check('daemon: timing restarts only when the cache re-enters', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    d.advance(6400000);
+    d.daemon.tick();
+    d.advance(6400000);
+    assert.equal(d.daemon.tick().length, 0);
+    d.daemon.noteCacheReading('s1', 'token-plan', 'deepseek-v4.1-flash-1017', 0, 1024);
+    const restarted = d.daemon.snapshot('s1');
+    assert.equal(restarted.cooldown.waiting, false);
+    assert.equal(restarted.cooldown.elapsedMs, 0);
+    assert.equal(restarted.cooldown.auto, true);
+    d.advance(1000000);
+    assert.equal(d.daemon.snapshot('s1').cooldown.elapsedMs, 1000000);
+});
+check('daemon: an automatic re-entry times and renders but never auto-closes out', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    d.advance(6400000);
+    d.daemon.tick();
+    d.daemon.noteCacheReading('s1', 'token-plan', 'deepseek-v4.1-flash-1017', 0, 1024);
+    const opened = d.daemon.snapshot('s1');
+    assert.equal(opened.cooldown.auto, true);
+    assert.equal(opened.cooldown.waiting, false);
+    d.advance(6400000);
+    assert.equal(d.daemon.tick().length, 0);
+    assert.equal(d.calls.length, 1);
+    assert.equal(d.daemon.snapshot('s1').cooldown.elapsedMs, 6400000);
+    d.advance(1000000);
+    assert.equal(d.daemon.tick().length, 0);
+    assert.equal(d.daemon.snapshot('s1').cooldown.waiting, true);
+    assert.equal(d.calls.length, 1);
+});
+check('daemon: a human re-entry after the danger line warns again', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    d.advance(6400000);
+    d.daemon.tick();
+    d.daemon.noteCacheReading('s1', 'token-plan', 'deepseek-v4.1-flash-1017', 0, 1024);
+    d.advance(7300000);
+    d.daemon.tick();
+    d.daemon.noteCacheReading('s1', 'token-plan', 'deepseek-v4.1-flash-1017', 0, 1024);
+    d.advance(6400000);
+    assert.equal(d.daemon.tick()[0].action, 'cooldown');
+    assert.equal(d.calls.length, 2);
+});
+check('daemon: a late session past the danger line is cleared, not warned', () => {
+    const d = sharedDaemon();
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 0, 1024);
+    d.advance(7300000);
+    joinSession(d, 's2', 'token-plan', 8000);
+    assert.equal(d.daemon.tick().length, 0);
+    assert.equal(d.calls.length, 0);
+});
+check('daemon: the snapshot exposes the danger line', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: () => {} });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.cooldown.totalMs, 6300000);
+    assert.equal(snap.cooldown.dangerMs, 7245000);
+});
+// —— 操作员消息解除自动重入静默 ——
+check('daemon: an operator message restores warnings inside the control region', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    d.advance(6400000);
+    d.daemon.tick();
+    d.daemon.noteCacheReading('s1', 'token-plan', 'deepseek-v4.1-flash-1017', 0, 1024);
+    d.advance(6400000);
+    assert.equal(d.daemon.tick().length, 0);
+    d.daemon.noteOperatorRequest('s1', 'msg-operator-1');
+    assert.equal(d.daemon.snapshot('s1').cooldown.auto, false);
+    assert.equal(d.daemon.tick()[0].action, 'cooldown');
+    assert.equal(d.calls.length, 2);
+});
+check('daemon: the plugin message itself does not restore warnings', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    d.advance(6400000);
+    d.daemon.tick();
+    d.daemon.noteCacheReading('s1', 'token-plan', 'deepseek-v4.1-flash-1017', 0, 1024);
+    d.advance(6400000);
+    d.daemon.noteOperatorRequest('s1', d.calls[0].id);
+    assert.equal(d.daemon.tick().length, 0);
+    assert.equal(d.calls.length, 1);
+});
+check('daemon: an operator request that causes a re-entry restarts the timer', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', 'deepseek-v4.1-flash-1017');
+    d.advance(6400000);
+    d.daemon.tick();
+    d.daemon.noteCacheReading('s1', 'token-plan', 'deepseek-v4.1-flash-1017', 8000, 1024);
+    d.advance(6400000);
+    d.daemon.noteOperatorRequest('s1', 'msg-operator-2');
+    d.daemon.noteCacheReading('s1', 'token-plan', 'deepseek-v4.1-flash-1017', 100, 1024);
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.cooldown.elapsedMs, 0);
+    assert.equal(snap.cooldown.auto, false);
+    assert.equal(d.daemon.tick().length, 0);
+});
+// —— 混合模式：保活与过期并行（同一模型两项都配）——
+function mixedDaemon(overrides) {
+    const calls = [];
+    let clock = 0;
+    const cfg = { enabled: true, idleBeforeSmokeMs: 90000, modelIdle: 'deepseek=1m', closeoutRatio: 0.3, maxSmokes: 2, maxSmokesCap: 240, contextWindowTokens: 200000, dryRun: false, cooldownModels: 'deepseek=105m', cooldownShared: true, cooldownHitFloor: 0.4, ...(overrides || {}) };
+    const profileFor = profileOf(cfg);
+    const daemon = createDaemon({ cfg, profileFor, cooldownFor: (model) => resolveCooldown({ model, cooldownModels: cfg.cooldownModels, claimedSource: profileFor(model).source }), now: () => clock, log: () => {} });
+    return { cfg, daemon, calls, advance: (ms) => { clock += ms; } };
+}
+check('models: mixed needs the model configured for both warmth and cooldown', () => {
+    assert.equal(resolveCooldown({ model: 'deepseek-x', cooldownModels: 'deepseek=105m', claimedSource: 'config' }).mixed, true);
+    assert.equal(resolveCooldown({ model: 'deepseek-x', cooldownModels: 'deepseek=105m', claimedSource: 'env' }).mixed, true);
+    assert.equal(resolveCooldown({ model: 'deepseek-x', cooldownModels: 'deepseek=105m', claimedSource: 'default' }).mixed, false);
+    assert.equal(resolveCooldown({ model: 'deepseek-x', cooldownModels: 'deepseek=105m', claimedSource: 'fallback' }).mixed, false);
+});
+check('daemon: mixed mode warms a session before the cooldown line', () => {
+    const d = mixedDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', COLD_MODEL);
+    d.advance(61000);
+    assert.equal(d.daemon.tick()[0].action, 'smoke');
+    assert.equal(d.daemon.snapshot('s1').mode, 'mixed');
+    assert.equal(d.calls.length, 1);
+});
+check('daemon: mixed mode stops warming once the cooldown fires', () => {
+    const d = mixedDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', COLD_MODEL);
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 8000, 1024, 10000);
+    d.advance(6300001);
+    assert.equal(d.daemon.tick()[0].action, 'cooldown');
+    assert.equal(d.daemon.snapshot('s1').cooldown.warmingStopped, true);
+    d.advance(300000);
+    assert.equal(d.daemon.tick().length, 0);
+    assert.equal(d.calls.length, 1);
+});
+check('daemon: mixed mode resumes warming after an operator request', () => {
+    const d = mixedDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', COLD_MODEL);
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 8000, 1024, 10000);
+    d.advance(6300001);
+    d.daemon.tick();
+    d.daemon.noteOperatorRequest('s1', 'msg-operator-3');
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 8000, 1024, 10000);
+    d.daemon.noteActivity('s1');
+    d.advance(61000);
+    assert.equal(d.daemon.tick()[0].action, 'smoke');
+});
+check('daemon: mixed warmth only refreshes the count on a major loss', () => {
+    const d = mixedDaemon();
+    d.daemon.noteAgent('s1', { followup: (m) => d.calls.push(m) });
+    d.daemon.noteModel('s1', COLD_MODEL);
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 8000, 1024, 10000);
+    d.advance(3000000);
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 9000, 1024, 10000);
+    assert.equal(d.daemon.snapshot('s1').cooldown.elapsedMs, 3000000);
+    d.advance(3000000);
+    d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 3000, 1024, 10000);
+    assert.equal(d.daemon.snapshot('s1').cooldown.elapsedMs, 0);
 });
 console.log('RESULT session-warmth fixtures: pass=' + pass + ' fail=' + fail);
 process.exit(fail === 0 ? 0 : 1);

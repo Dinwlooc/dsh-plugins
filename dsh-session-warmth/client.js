@@ -1,5 +1,5 @@
 /**
- * dsh-session-warmth — 客户端半边：设置页「会话保温」区块。
+ * dsh-session-warmth — 客户端半边：设置页「会话保活」区块。
  * 数据路径：GET/POST /api/session-warmth/config（整对象补丁，未知键 400）。
  * 时长字段为文本输入，文法校验只在服务端做一次，避免客户端与服务端两套规则。
  */
@@ -76,7 +76,7 @@ window.__ModuleLoader__.load({
                 });
             };
             return h('div', { className: 'sw-card' },
-                h('div', { className: 'sw-title' }, '会话保温'),
+                h('div', { className: 'sw-title' }, '会话保活'),
                 h('div', { className: 'sw-sub' }, '改动即时生效并写入 ~/.dsh/session-warmth/config.json。时长可写 90m、1h30m、2d；毫秒只接受 500ms 这类独立写法。'),
                 error !== null ? h('div', { className: 'sw-err' }, error) : null,
                 state.fields.map((field) => h(Row, { key: field.key, field, value: state.values[field.key], onSave: save, busy })));
@@ -105,22 +105,31 @@ window.__ModuleLoader__.load({
             const closeoutRatio = num(state && state.closeoutRatio);
             const maxSmokes = num(s.maxSmokes) || 0;
             const smokes = num(s.smokes) || 0;
-            const pct = s.cooldown ? (s.cooldown.totalMs > 0 ? Math.min(100, Math.max(0, (s.cooldown.elapsedMs / s.cooldown.totalMs) * 100)) : 0) : idle > 0 ? Math.min(100, Math.max(0, (elapsed / idle) * 100)) : 0;
             const nearLine = idle > 0 && remaining !== undefined && remaining <= idle * 0.2;
             const overRatio = ratio !== undefined && closeoutRatio !== undefined && ratio >= closeoutRatio;
             const cd = s.cooldown || null;
+            const mixed = cd !== null && cd.mixed === true;
+            const cdSpan = cd !== null ? (num(cd.dangerMs) || num(cd.totalMs) || 0) : 0;
+            // 两套时间尺度分开：进度与「已过/阈值」只用本会话的保活计时；共享过期只进尾注与悬停。
+            const pct = cd !== null && !mixed ? (cdSpan > 0 ? Math.min(100, Math.max(0, ((num(cd.elapsedMs) || 0) / cdSpan) * 100)) : 0) : idle > 0 ? Math.min(100, Math.max(0, (elapsed / idle) * 100)) : 0;
             const lossRate = num(s.cacheLossRate);
             const lossText = lossRate === undefined ? '丢失率 —' : '丢失率 ' + Math.round(lossRate * 1000) / 10 + '%';
             const cdNear = cd !== null && cd.fired !== true && typeof cd.remainingMs === 'number' && cd.totalMs > 0 && cd.remainingMs <= cd.totalMs * 0.2;
             const tone = s.closedOut || s.paused || (cd !== null && cd.fired === true) ? 'stop' : nearLine || overRatio || cdNear ? 'warn' : 'ok';
-            const tailText = s.closedOut ? '已收尾' : s.paused ? '暂停' : cd !== null ? (cd.fired === true ? '冷却已告警' : '冷却 ' + fmt(cd.remainingMs)) : smokes > 0 ? '已发 ' + smokes + '/' + maxSmokes : state && state.dryRun === true ? '演练' : '';
+            const holders = num(cd && cd.holders) || 0;
+            const cdState = cd === null ? '' : cd.waiting === true ? '待重入' : cd.fired === true ? '已告警' : '计时中';
+            const cdTail = cd === null ? '' : cd.warmingStopped === true ? '过期预警已发 · 保活已停' : cd.waiting === true ? '待重入' : cd.fired === true ? '过期预警已发' : '过期预警 ' + fmt(cd.remainingMs) + (mixed ? '（共享' + (holders > 1 ? ' ' + holders + ' 会话' : '') + '）' : '');
+            const tailText = s.closedOut ? '已收尾' : s.paused ? '暂停' : cd !== null ? cdTail : smokes > 0 ? '已发 ' + smokes + '/' + maxSmokes : state && state.dryRun === true ? '演练' : '';
             const src = s.idleSource === 'env' ? '环境变量' : s.idleSource === 'config' ? '设置项分档' : s.idleSource === 'default' ? '默认表' : '全局阈值';
             const last = s.lastDecision && s.lastDecision.action ? ' · 上次 ' + s.lastDecision.action + '（' + (s.lastDecision.outcome || '—') + '）' : '';
             const ratioText = ratio === undefined ? '—' : Math.round(ratio * 1000) / 10 + '%';
-            const title = '模型 ' + (s.model || '未取到') + (cd === null ? ' · 阈值 ' + fmt(idle) + '（' + src + (s.idlePattern ? ' ' + s.idlePattern : '') + '） · 覆盖 ' + fmt(num(s.totalMs) || 0) + '（上限 ' + maxSmokes + ' 次' + (s.capped === true ? '，已截断' : '') + '） · 距下次 ' + fmt(remaining) : ' · 冷却 ' + fmt(cd.remainingMs) + '（' + (cd.fired === true ? '已告警' : '计时中') + '）') + ' · ' + lossText + ' · 上下文 ' + ratioText + last;
-            return { tone, title, pct, tail: tailText, cooldown: cd !== null, elapsedText: cd === null ? fmt(elapsed) : fmt(cd.elapsedMs), idleText: cd === null ? fmt(idle) : fmt(cd.totalMs) };
+            const warmTitle = ' · 阈值 ' + fmt(idle) + '（' + src + (s.idlePattern ? ' ' + s.idlePattern : '') + '） · 覆盖 ' + fmt(num(s.totalMs) || 0) + '（上限 ' + maxSmokes + ' 次' + (s.capped === true ? '，已截断' : '') + '） · 距下次 ' + fmt(remaining);
+            const coolTitle = cd === null ? '' : (mixed ? ' · 共享过期预警 ' : ' · 过期预警 ') + fmt(cd.remainingMs) + '（' + cdState + ' · 警告 ' + fmt(cd.totalMs) + ' / 危险 ' + fmt(cd.dangerMs) + ' · ' + (cd.source === 'default' ? '默认模式' : '清单') + (holders > 1 ? ' · 共享 ' + holders + ' 会话' : '') + (cd.auto === true ? ' · 自动重入只计时' : '') + (cd.warmingStopped === true ? ' · 已停保活' : '') + '）';
+            const title = '模型 ' + (s.model || '未取到') + (cd === null ? warmTitle : mixed ? warmTitle + coolTitle : coolTitle) + ' · ' + lossText + ' · 上下文 ' + ratioText + last;
+            const label = cd === null ? '保活' : mixed ? '混合' : '过期预警';
+            return { tone, title, pct, tail: tailText, cooldown: cd !== null, mixed, label, elapsedText: cd !== null && !mixed ? fmt(cd.elapsedMs) : fmt(elapsed), idleText: cd !== null && !mixed ? fmt(cd.totalMs) : fmt(idle) };
         }
-        /** 会话顶端的保温读数：计时（沉默多久 / 阈值）+ 活跃情况（已发轮次、收尾、暂停）。 */
+        /** 会话顶端的保活读数：计时（空闲多久 / 阈值）+ 活跃情况（已发轮次、收尾、暂停）。 */
         function Chip(props) {
             const sessionId = props && typeof props.sessionId === 'string' && props.sessionId !== '' ? props.sessionId : null;
             const endpoint = PANEL + (sessionId === null ? '' : '?session=' + encodeURIComponent(sessionId));
@@ -137,18 +146,18 @@ window.__ModuleLoader__.load({
             }, [endpoint]);
             const wrap = (tone, title, children) => h('span', { className: 'sw-chip', 'data-tone': tone, title }, children);
             const dot = h('span', { className: 'sw-chip-dot' });
-            /** 不看保温开关与计时态：只要面板拿到了会话快照，就把缓存丢失率显示出来。 */
+            /** 不看保活开关与计时态：只要面板拿到了会话快照，就把缓存丢失率显示出来。 */
             const lossValue = (payload) => {
                 const sess = payload && payload.session;
                 const rate = sess && typeof sess.cacheLossRate === 'number' && Number.isFinite(sess.cacheLossRate) ? sess.cacheLossRate : null;
                 return rate === null ? '—' : Math.round(rate * 1000) / 10 + '%';
             };
-            if (!state) return wrap('off', '保温：读数尚未就绪', [dot, h('span', { className: 'sw-chip-name' }, '保温'), h('span', { className: 'sw-chip-num' }, '…')]);
+            if (!state) return wrap('off', '保活：读数尚未就绪', [dot, h('span', { className: 'sw-chip-name' }, '保活'), h('span', { className: 'sw-chip-num' }, '…')]);
             if (state.ok !== true) {
                 const why = state.reason === 'ambiguous-session' ? '多会话，无法确定计时' : state.reason === 'fetch-failed' ? '面板未响应（/api/session-warmth/panel）' : '读取失败';
-                return wrap('off', '保温：' + why, [dot, h('span', { className: 'sw-chip-name' }, '保温'), h('span', { className: 'sw-chip-num' }, '—')]);
+                return wrap('off', '保活：' + why, [dot, h('span', { className: 'sw-chip-name' }, '保活'), h('span', { className: 'sw-chip-num' }, '—')]);
             }
-            if (state.enabled !== true) return wrap('off', '保温总开关已关：本行只显示缓存丢失率，不发任何轮次', [dot, h('span', { className: 'sw-chip-name' }, '丢失率'), h('span', { className: 'sw-chip-num' }, lossValue(state))]);
+            if (state.enabled !== true) return wrap('off', '保活总开关已关：本行只显示缓存丢失率，不发任何轮次', [dot, h('span', { className: 'sw-chip-name' }, '丢失率'), h('span', { className: 'sw-chip-num' }, lossValue(state))]);
             const s = state.session;
             if (!s) return wrap('off', '本会话尚无活动记录：丢失率待下一次请求', [dot, h('span', { className: 'sw-chip-name' }, '丢失率'), h('span', { className: 'sw-chip-num' }, lossValue(state))]);
             // 计时态读数先算成纯数据：算错只把原因显示出来，不让整块槽位消失。
@@ -157,11 +166,11 @@ window.__ModuleLoader__.load({
             catch (error) {
                 const why = String(error && error.message ? error.message : error);
                 LIVE.lastError = 'chip: ' + why;
-                return wrap('stop', '保温：读数渲染失败（' + why + '）', [dot, h('span', { className: 'sw-chip-name' }, '保温'), h('span', { className: 'sw-chip-num' }, '!')]);
+                return wrap('stop', '保活：读数渲染失败（' + why + '）', [dot, h('span', { className: 'sw-chip-name' }, '保活'), h('span', { className: 'sw-chip-num' }, '!')]);
             }
             return wrap(view.tone, view.title, [
                 dot,
-                h('span', { className: 'sw-chip-name' }, view.cooldown ? '冷却' : '保温'),
+                h('span', { className: 'sw-chip-name' }, view.label || (view.cooldown ? '过期' : '保活')),
                 h('span', { className: 'sw-chip-num' }, view.elapsedText),
                 h('span', { className: 'sw-chip-of' }, '/ ' + view.idleText),
                 h('span', { className: 'sw-chip-bar' }, h('span', { className: 'sw-chip-fill', style: { width: view.pct + '%' } })),
@@ -200,11 +209,11 @@ window.__ModuleLoader__.load({
                 (props) => h(Chip, props));
             if (chipError !== null) {
                 mount(ctx, 'settings.section',
-                    { name: 'settings.section', id: 'dsh-session-warmth-chip-fallback', order: 646, label: '会话保温读数' },
+                    { name: 'settings.section', id: 'dsh-session-warmth-chip-fallback', order: 646, label: '会话保活读数' },
                     () => h(Chip));
             }
             mount(ctx, 'settings.section',
-                { name: 'settings.section', id: 'dsh-session-warmth', order: 645, label: '会话保温' },
+                { name: 'settings.section', id: 'dsh-session-warmth', order: 645, label: '会话保活' },
                 () => h(Panel));
         }
         return { inject, apply, chipView };

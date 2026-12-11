@@ -1,4 +1,4 @@
-// dsh-session-warmth — 宿主半边：设置存储、用量取样与保温状态机装配。
+// dsh-session-warmth — 宿主半边：设置存储、用量取样与保活状态机装配。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,7 +57,7 @@ function providerOf(options) {
 function noteChunk(daemon, sink, id, provider, model, usage, blockTokens) {
     let tokens = 0;
     try { tokens = inputTokens(usage); daemon.noteUsage(id, tokens, usage); } catch { /* 取样失败不影响流 */ }
-    try { daemon.noteCacheReading(id, provider, model, cacheReadOf(usage), blockTokens); } catch { /* 窗口取样失败不影响流 */ }
+    try { daemon.noteCacheReading(id, provider, model, cacheReadOf(usage), blockTokens, tokens); } catch { /* 窗口取样失败不影响流 */ }
     if (sink !== null) appendReading(sink, readingOf({ at: Date.now(), session: id, provider, model, promptTokens: tokens, cacheRead: cacheReadOf(usage), cacheWrite: cacheWriteOf(usage) }));
 }
 export async function* meter(options, upstream, daemon, cfg) {
@@ -80,9 +80,21 @@ export function apply(ctx, config) {
     const log = makeLog();
     /** 每个会话按自己的当前模型取阈值；cfg 是活对象，改设置或换模型都在下一轮生效。 */
     const profileFor = (model) => resolveProfile({ model, modelIdle: cfg.modelIdle, idleBeforeSmokeMs: Number(cfg.idleBeforeSmokeMs) || 0, maxSmokes: cfg.maxSmokes, maxSmokesCap: cfg.maxSmokesCap, envText: process.env[IDLE_ENV] });
-    const cooldownFor = (model) => resolveCooldown({ model, cooldownModels: cfg.cooldownModels });
+    const cooldownFor = (model) => resolveCooldown({
+        model,
+        cooldownModels: cfg.cooldownModels,
+        defaultMode: cfg.defaultMode,
+        cooldownDefaultMs: cfg.cooldownDefaultMs,
+        cooldownDangerDefaultMs: cfg.cooldownDangerDefaultMs,
+        claimedSource: profileFor(model).source,
+    });
     const daemon = createDaemon({ cfg, log, profileFor, cooldownFor });
-    const refresh = () => { cfg.idleBeforeSmokeMs = durationMs(cfg, 'idleBeforeSmoke'); };
+    const refresh = () => {
+        cfg.idleBeforeSmokeMs = durationMs(cfg, 'idleBeforeSmoke');
+        // 坏值不得把过期判定整条打断：折算失败按 0 处理，resolveCooldown 会判为不启用。
+        try { cfg.cooldownDefaultMs = parseDuration(String(cfg.cooldownDefault)); } catch { cfg.cooldownDefaultMs = 0; }
+        try { cfg.cooldownDangerDefaultMs = parseDuration(String(cfg.cooldownDangerDefault)); } catch { cfg.cooldownDangerDefaultMs = 0; }
+    };
     refresh();
 
     ctx.on('agent/request', (payload, next) => {
@@ -98,7 +110,7 @@ export function apply(ctx, config) {
 
     ctx.on('llm/stream', (options, next) => meter(options, next(), daemon, cfg));
 
-    // 注入导致错误轮次时自保：连续失败即停保温，避免把会话按在错误循环里。
+    // 注入导致错误轮次时自保：连续失败即停保活，避免把会话按在错误循环里。
     ctx.on('session/event', (session, event) => {
         try {
             const reason = event && event.data && event.data.reason;
@@ -107,6 +119,7 @@ export function apply(ctx, config) {
                 daemon.noteWindow(daemon.safeSessionId(session && session.id), data.contextWindow);
             if (event && event.type === 'turn/end' && reason && reason.kind === 'error')
                 daemon.noteError(daemon.safeSessionId(session && session.id));
+            if (event && event.type === 'user/message') daemon.noteOperatorRequest(daemon.safeSessionId(session && session.id), data && data.id);
         } catch (error) { log('session/event hook failed: ' + (error && error.message)); }
     });
 
@@ -153,6 +166,7 @@ export function panelPayload(cfg, daemon, profileFor, sessionId) {
     return {
         ok: true,
         enabled: cfg.enabled === true,
+        defaultMode: cfg.defaultMode === 'cooldown' ? 'cooldown' : 'warmth',
         dryRun: cfg.dryRun === true,
         maxSmokes: fallback.maxSmokes,
         closeoutRatio: Number(cfg.closeoutRatio),

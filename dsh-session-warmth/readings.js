@@ -1,5 +1,5 @@
 // readings.js — 缓存窗口观测层：按请求把读数落盘，并在离线重放里还原「首块」窗口。
-// 只落盘与复算，不发请求、不判定冷却：块大小与寿命属实测参数，由 Owner 给值；本层只保守取默认。
+// 只落盘与复算，不发请求、不判定过期：块大小与寿命属实测参数，由 Owner 给值；本层只保守取默认。
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -74,7 +74,7 @@ export function readReadings(file) {
 }
 
 /**
- * 离线重放：把读数序列还原成窗口，不判冷却、不发任何东西。
+ * 离线重放：把读数序列还原成窗口，不判过期、不发任何东西。
  * 窗口起点 = 该键下最早一次首块写入；同键的后来会话只做加入，不重置也不延长。
  * 某会话此前命中过首块（cacheRead >= blockTokens）、本次跌破，判首块丢失：关闭当前窗口并以该时刻开新窗。
  * 返回 [{ key, startAt, lostAt, lostBy, endReason, sessions }]，按 startAt 升序。

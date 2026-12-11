@@ -1,15 +1,16 @@
-// daemon.js — 保温状态机。
+// daemon.js — 保活状态机。
 // 触发链：宿主计时器 → 本模块 tick → `agent.followup()` → 宿主开新轮次。
 // 通知类注入（session.append）不推进轮次，故不在此使用（S011「投递与唤醒」）。
-// 判定顺序：沉默未达阈值 → 不动；保温轮次到来时上下文已越控制线或连续保温用尽 → 收尾；否则保温。
+// 判定顺序：空闲未达阈值 → 不动；保活请求到来时上下文已越控制线或连续保活用尽 → 收尾；否则保活。
 
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { blockTokensOf, windowKey as warmKey } from './readings.js';
+import { fieldByKey } from './fields.js';
 export const SMOKE_TEXT = 'Warmth check: reply with exactly OK and do not call tools.';
-/** 连续多少个错误轮次后停止保温。 */
+/** 连续多少个错误轮次后停止保活。 */
 const PERSIST = process.env.DSH_SESSION_WARMTH_PERSIST !== '0';
 export const MAX_TURN_ERRORS = 2;
 
@@ -19,7 +20,7 @@ export const CLOSEOUT_TEXT = [
     '1 status, 2 what corresponds to which requirement, 3 what is not implemented, 4 next step.'
 ].join('\n');
 /**
- * 冷却警告：只发给不可保温模型。三件事——判定缓存已丢失、要求无视预算立即收尾、限定交付短文语言。
+ * 过期预警：只发给绝对过期模型。三件事——判定缓存已丢失、要求无视预算立即收尾、限定交付短文语言。
  * 语言不由插件推断：交给模型按 Owner 本次指令的语言作答，插件只给约束。
  */
 export const COOLDOWN_TEXT = [
@@ -73,7 +74,7 @@ function cacheReadOf(usage) {
 }
 const STATE_FILE = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'session-warmth', 'counters.json');
 function loadCounters() { try { const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); return raw && typeof raw === 'object' ? raw : {}; } catch { return {}; } }
-function saveCounters(map) { try { fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true }); fs.writeFileSync(STATE_FILE, JSON.stringify(map)); } catch { /* 落盘失败不影响保温 */ } }
+function saveCounters(map) { try { fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true }); fs.writeFileSync(STATE_FILE, JSON.stringify(map)); } catch { /* 落盘失败不影响保活 */ } }
 
 export function createDaemon(options) {
     const cfg = options.cfg;
@@ -84,6 +85,8 @@ export function createDaemon(options) {
     const cooldownFor = options.cooldownFor || (() => null);
     const sessions = new Map();
     const windows = new Map();
+    /** 插件自己发出的消息 id：把操作员的请求与自己触发的轮次分开。 */
+    const ownIds = new Set();
     const hadHit = new Map();
     const blockTokens = blockTokensOf(options.blockTokens);
     let anon = 0;
@@ -95,8 +98,10 @@ export function createDaemon(options) {
         let st = sessions.get(id);
         if (st === undefined) {
             const saved = counters[id] || {};
-            st = { id, agent: null, model: '', provider: '', createdAt: now(), lastActivity: now(), smokes: 0, closedOut: false, promptTokens: 0, ratio: 0, windowTokens: 0, lastDecision: null, cumMiss: Number(saved.cumMiss) || 0, cachedTokens: Number(saved.cached) || 0, contextTokens: 0, cooldownStart: null, cooldownFired: false, cooldownFiredFor: null };
+            st = { id, agent: null, model: '', provider: '', createdAt: now(), lastActivity: now(), smokes: 0, closedOut: false, warmingStopped: false, promptTokens: 0, ratio: 0, windowTokens: 0, lastDecision: null, cumMiss: Number(saved.cumMiss) || 0, cachedTokens: Number(saved.cached) || 0, contextTokens: 0, cooldownStart: null, cooldownFired: false, cooldownFiredFor: null };
             sessions.set(id, st);
+            st.cooldownArmed = true;
+            st.selfTurn = false;
         }
         return st;
     }
@@ -118,7 +123,7 @@ export function createDaemon(options) {
         if (st.model !== value) {
             st.model = value;
             log(`model session=${st.id} model=${value}`);
-            if (cooldownFor(value) !== null && st.cooldownStart === null) st.cooldownStart = st.createdAt;
+            if (cooldownFor(value) !== null && st.cooldownStart === null && st.cooldownArmed !== false) st.cooldownStart = st.createdAt;
         }
     }
 
@@ -128,7 +133,18 @@ export function createDaemon(options) {
         st.lastActivity = now();
         st.smokes = 0;
         st.closedOut = false;
+        st.warmingStopped = false;
         st.turnErrors = 0;
+    }
+    /** 操作员消息：解除自动重入的静默、警告回到正常态；插件自己发出的消息不算。 */
+    function noteOperatorRequest(id, messageId) {
+        if (id === null) return;
+        const st = stateFor(id);
+        if (typeof messageId === 'string' && ownIds.has(messageId)) { ownIds.delete(messageId); return; }
+        if (st.selfTurn === true) return;
+        st.warmingStopped = false;
+        const w = windows.get(warmKey(st.provider, st.model));
+        if (w !== undefined) w.auto = false;
     }
 
     function noteUsage(id, promptTokens, raw) {
@@ -158,11 +174,21 @@ export function createDaemon(options) {
         stateFor(id).windowTokens = window;
     }
 
+    /** 单步命中率下限：0 关闭；默认值只在字段表声明一处（〈插件手册〉4.7.2）。 */
+    function hitFloorOf(value) {
+        const field = fieldByKey('cooldownHitFloor');
+        const fallback = field !== undefined && Number.isFinite(Number(field.default)) ? Number(field.default) : 0;
+        const n = Number(value);
+        if (!Number.isFinite(n)) return fallback;
+        const min = field !== undefined && field.min !== undefined ? field.min : 0;
+        const max = field !== undefined && field.max !== undefined ? field.max : 1;
+        return Math.min(max, Math.max(min, n));
+    }
     /**
-     * 缓存窗口：按「供应商|模型」聚合首块写入时刻，供冷却计时共用。
+     * 缓存窗口：按「供应商|模型」聚合首块写入时刻，供过期计时共用。
      * 命中过首块后又跌破 blockTokens，判首块丢失：从此刻重开窗口，旧窗口不再计时。
      */
-    function noteCacheReading(id, provider, model, cacheRead, tokens) {
+    function noteCacheReading(id, provider, model, cacheRead, tokens, promptTokens) {
         if (id === null) return null;
         const st = stateFor(id);
         if (provider !== '') st.provider = String(provider);
@@ -171,21 +197,33 @@ export function createDaemon(options) {
         const block = Number(tokens) > 0 ? Number(tokens) : blockTokens;
         const key = warmKey(st.provider, name);
         const hit = Number(cacheRead) >= block;
+        // 单步命中率＝本步缓存命中量／本步输入总量；口径见〈S021 供应商缓存与保活可行性〉5.4。
+        const floor = hitFloorOf(cfg.cooldownHitFloor);
+        const prompt = Number(promptTokens);
+        const lowStep = floor > 0 && Number.isFinite(prompt) && prompt > 0 && cooldownFor(name) !== null && Number(cacheRead) / prompt < floor;
         let w = windows.get(key);
         const last = hadHit.get(id);
         if (w !== undefined && last !== undefined && last.key === key && last.hit === true && hit === false) {
             for (const mark of hadHit.values()) if (mark.key === key) mark.hit = false;
             w = undefined;
         }
+        // 单步命中率跌破下限：过期模式下等价于缓存重入，旧窗口作废，计时从此刻重开（见 fields.cooldownHitFloor）。
+        if (lowStep && w !== undefined) { windows.delete(w.key); w = undefined; }
+        const auto = st.selfTurn === true;
+        // 清零后第一次读数即缓存重入：旧窗口作废，计时从此刻重开。
+        if (st.cooldownArmed === false && w !== undefined) { windows.delete(w.key); w = undefined; }
         if (w === undefined) {
-            w = { key, startAt: now(), holders: new Set() };
+            w = { key, startAt: now(), holders: new Set(), auto };
             windows.set(key, w);
+            st.cooldownStart = w.startAt;
         }
+        st.cooldownArmed = true;
+        st.selfTurn = false;
         w.holders.add(id);
         hadHit.set(id, { key, hit });
         return w;
     }
-    /** 连续失败即停：保温注入若反复触发错误轮次，继续发只会把会话按在错误里。 */
+    /** 连续失败即停：保活注入若反复触发错误轮次，继续发只会把会话按在错误里。 */
     function noteError(id) {
         if (id === null) return;
         const st = stateFor(id);
@@ -207,11 +245,14 @@ function followupMessage(text) {
         // 首次真发时把 agent 的键面落盘一次：后台会话发不出去时，据此判是哪条通道缺席（B 案前的取证口）。
         if (!fire.probed) { fire.probed = true; log(`agent keys session=${st.id} keys=${Object.keys(agent).join(',')} followup=${typeof agent.followup} inject=${typeof agent.inject}`); }
         const message = followupMessage(text);
+        ownIds.add(message.id);
+        if (ownIds.size > 32) ownIds.delete(ownIds.values().next().value);
         if (typeof agent.followup === 'function') {
             try {
                 const out = agent.followup(message);
                 if (out && typeof out.then === 'function') out.then(() => { log(`${label} sent session=${st.id} ratio=${st.ratio.toFixed(3)} smokes=${st.smokes}`); }, (error) => rejectTo(error));
                 else log(`${label} sent session=${st.id} ratio=${st.ratio.toFixed(3)} smokes=${st.smokes}`);
+                st.selfTurn = true;
                 return 'sent';
             } catch (error) { rejectTo(error); }
         } else {
@@ -219,30 +260,56 @@ function followupMessage(text) {
         }
         // 唤醒通道不可用（典型：会话不在前台）时退到投递通道：消息进收件箱但不唤醒，回来即见。
         if (typeof agent.inject === 'function') {
-            try { agent.inject(message); log(`${label} injected (followup unavailable) session=${st.id}`); return 'injected'; }
+                    try { st.selfTurn = true; agent.inject(message); log(`${label} injected (followup unavailable) session=${st.id}`); return 'injected'; }
             catch (error) { log(`${label} inject threw session=${st.id}: ${error && error.message}`); }
         }
         return 'failed';
     }
     function rejectTo(error) { log(`followup rejected: ${error && error.message}`); }
+    /** 清零：窗口作废，会话回到「等下一次缓存重入」的静默态；计时与渲染留给下一次开窗。 */
+    function disarm(st) {
+        st.cooldownArmed = false;
+        st.cooldownStart = null;
+        st.cooldownFired = false;
+        st.cooldownFiredFor = null;
+    }
+    function reclaim(st, w) {
+        if (w === undefined) { disarm(st); return; }
+        windows.delete(w.key);
+        for (const id of w.holders) { const item = sessions.get(id); if (item !== undefined) disarm(item); }
+    }
     function tick() {
         if (cfg.enabled !== true) return [];
         const ratioLine = Number(cfg.closeoutRatio);
         const decisions = [];
+        const fired = [];
         for (const st of sessions.values()) {
             if (st.closedOut) continue;
             const cd = cooldownFor(st.model === '' ? null : st.model);
             if (cd !== null) {
-                if (st.cooldownStart === null) st.cooldownStart = st.createdAt;
-                const w = cfg.cooldownShared === true ? windows.get(warmKey(st.provider, st.model)) : undefined;
+                const cdWin = windows.get(warmKey(st.provider, st.model));
+                const w = cfg.cooldownShared === true ? cdWin : undefined;
+                // 清零后尚未重入：不计时、不告警，等下一次缓存重入开窗。
+                if (st.cooldownArmed === false && w === undefined) continue;
                 const startAt = w === undefined ? st.cooldownStart : w.startAt;
-                if (st.cooldownFiredFor !== startAt && now() - startAt >= cd.ms) {
+                if (startAt === null) { disarm(st); continue; }
+                const elapsed = now() - startAt;
+                if (elapsed >= cd.dangerMs) { reclaim(st, w); continue; }
+                // 控制区 [警告线, 危险线)：对共享窗口内的会话各发一次；自动重入的窗口只计时、不自动收尾。
+                const auto = cdWin !== undefined && cdWin.auto === true;
+                if (elapsed >= cd.ms && auto !== true && st.cooldownFiredFor !== startAt) {
                     const outcome = fire(st, COOLDOWN_TEXT, 'cooldown');
                     if (outcome !== 'unavailable') { st.cooldownFired = true; st.cooldownFiredFor = startAt; }
-                    st.lastDecision = { action: 'cooldown', outcome, at: now(), idleMs: cd.ms, source: 'cooldown', pattern: cd.pattern, shared: w !== undefined };
-                    decisions.push({ session: st.id, action: 'cooldown', outcome, ratio: st.ratio, smokes: st.smokes, idleMs: cd.ms, source: 'cooldown', shared: w !== undefined });
+                    st.lastDecision = { action: 'cooldown', outcome, at: now(), idleMs: cd.ms, dangerMs: cd.dangerMs, source: 'cooldown', pattern: cd.pattern, shared: w !== undefined, auto };
+                    decisions.push({ session: st.id, action: 'cooldown', outcome, ratio: st.ratio, smokes: st.smokes, idleMs: cd.ms, dangerMs: cd.dangerMs, source: 'cooldown', shared: w !== undefined, auto });
+                    fired.push({ st, w });
+                    // 过期收尾优先：混合模式下本会话不再计入保活循环，直到操作员再来请求。
+                    if (cd.mixed === true && outcome !== 'unavailable') st.warmingStopped = true;
                 }
-                continue;
+                // 纯过期模式到此为止；混合模式在过期未告警时继续走本会话的保活分支。
+                if (cd.mixed !== true) continue;
+                if (st.warmingStopped === true) continue;
+                if (st.cooldownFired === true && st.cooldownFiredFor === startAt) continue;
             }
             const eff = profileFor(st.model);
             if (now() - st.lastActivity < eff.ms) continue;
@@ -262,10 +329,11 @@ function followupMessage(text) {
             st.lastDecision = { action: 'smoke', outcome, at: st.lastActivity, idleMs: eff.ms, source: eff.source };
             decisions.push({ session: st.id, action: 'smoke', outcome, ratio: st.ratio, smokes: st.smokes, idleMs: eff.ms, source: eff.source });
         }
+        if (fired.length > 0) for (const item of fired) reclaim(item.st, item.w);
         return decisions;
     }
 
-    /** 面板读数：计时（沉默多久、距下一次保温还有多久）与活跃情况（模型、阈值来源、覆盖时长、已发轮次）。 */
+    /** 面板读数：计时（空闲多久、距下一次保活还有多久）与活跃情况（模型、阈值来源、覆盖时长、已发轮次）。 */
     function snapshot(id) {
         const st = sessions.get(id);
         if (st === undefined) return null;
@@ -281,12 +349,13 @@ function followupMessage(text) {
         // 于是「自付未命中 cumMiss < 本次命中 cachedTokens」，比值必然为负。
         // 真冷启动的会话首轮 cacheRead≈0、cumMiss 一次性记下整段前缀，此后该值停在 0 附近；
         // 所以负值幅值越接近 -1，表示继承得越彻底（本工作区实测约 -0.98）。
-        // 口径见〈S021 供应商缓存与保温可行性〉2.9、3.7、4.6、5.6。
+        // 口径见〈S021 供应商缓存与保活可行性〉2.9、3.7、4.6、5.6。
         const lossTokens = st.cumMiss - st.cachedTokens;
         const lossRate = st.cachedTokens > 0 ? lossTokens / st.cachedTokens : 0;
         return {
             session: st.id,
             model: st.model === '' ? null : st.model,
+            mode: st.model === '' ? null : (cd === null ? 'warmth' : cd.mixed === true ? 'mixed' : 'cooldown'),
             idleMs: eff.ms,
             idleSource: eff.source,
             idlePattern: eff.pattern || null,
@@ -316,6 +385,12 @@ function followupMessage(text) {
                 shared: cdWindow !== undefined,
                 holders: cdWindow === undefined ? 0 : cdWindow.holders.size,
                 pattern: cd.pattern,
+                source: cd.source,
+                dangerMs: cd.dangerMs,
+                auto: (windows.get(warmKey(st.provider, st.model)) || {}).auto === true,
+                waiting: cdStart === null,
+                mixed: cd.mixed === true,
+                warmingStopped: st.warmingStopped === true,
             },
         };
     }
@@ -326,5 +401,5 @@ function followupMessage(text) {
         const ids = all.map((st) => st.id);
         return typeof limit === 'number' ? ids.slice(0, limit) : ids;
     }
-    return { sessions, stateFor, noteAgent, noteActivity, noteModel, noteUsage, noteWindow, noteCacheReading, noteError, tick, snapshot, recentIds, pickSessionId, safeSessionId, cooldownFor, windows, hadHit, blockTokens };
+    return { sessions, stateFor, noteAgent, noteActivity, noteOperatorRequest, noteModel, noteUsage, noteWindow, noteCacheReading, noteError, tick, snapshot, recentIds, pickSessionId, safeSessionId, cooldownFor, windows, hadHit, blockTokens };
 }

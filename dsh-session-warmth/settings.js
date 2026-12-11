@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseDuration, formatDuration } from './duration.js';
-import { parseModelIdle, formatModelIdle } from './models.js';
+import { parseModelIdle, formatModelIdle, parseCooldown, formatCooldown } from './models.js';
 
 const HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 
@@ -57,6 +57,11 @@ export function coerce(field, value) {
         if (typeof value !== 'string') throw new Error(field.key + ': expected string');
         if (field.maxLength !== undefined && value.length > field.maxLength) throw new Error(field.key + ': too long');
         return formatModelIdle(parseModelIdle(value));
+    }
+    if (field.type === 'cooldownMap') {
+        if (typeof value !== 'string') throw new Error(field.key + ': expected string');
+        if (field.maxLength !== undefined && value.length > field.maxLength) throw new Error(field.key + ': too long');
+        return formatCooldown(parseCooldown(value));
     }
     if (field.type === 'string') {
         if (typeof value !== 'string') throw new Error(field.key + ': expected string');
