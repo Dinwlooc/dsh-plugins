@@ -5,7 +5,7 @@ import path from 'node:path';
 
 // 夹具隔离：DSH_HOME 必须在 import 之前设定，否则读到真实配置（S005 夹具隔离顺序）。
 process.env.DSH_SESSION_WARMTH_PERSIST = '0';
-process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-session-warmth-'));
+process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cache-keepalive-'));
 const { parseDuration, formatDuration } = await import('../duration.js');
 const { FIELDS, fieldByKey, defaults } = await import('../fields.js');
 const { coerce } = await import('../settings.js');
@@ -58,7 +58,7 @@ check('config: durationMs reads live value', () => {
     assert.equal(durationMs(cfg, 'idleBeforeSmoke'), 3600000);
 });
 check('config: stored value overlays defaults', () => {
-    const dir = path.join(process.env.DSH_HOME, 'session-warmth');
+    const dir = path.join(process.env.DSH_HOME, 'cache-keepalive');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ idleBeforeSmoke: '45m' }), 'utf8');
     assert.equal(durationMs(createConfig({}), 'idleBeforeSmoke'), 2700000);
@@ -347,27 +347,27 @@ check('panel: payload carries the live session readout', () => {
 });
 check('panel: a single tracked session resolves without ambiguity', () => {
     const d = makeModelDaemon();
-    const target = resolvePanelTarget(d.daemon, { url: '/api/session-warmth/panel', headers: {} });
+    const target = resolvePanelTarget(d.daemon, { url: '/api/cache-keepalive/panel', headers: {} });
     assert.equal(target.ambiguous, false);
     assert.equal(target.sessionId, 's1');
 });
 check('panel: two sessions without a hint are ambiguous', () => {
     const d = makeModelDaemon();
     d.daemon.noteAgent('s2', { followup: () => {} });
-    const target = resolvePanelTarget(d.daemon, { url: '/api/session-warmth/panel', headers: {} });
+    const target = resolvePanelTarget(d.daemon, { url: '/api/cache-keepalive/panel', headers: {} });
     assert.equal(target.ambiguous, true);
     assert.equal(target.candidates.length, 2);
 });
 check('panel: explicit session beats ambiguity', () => {
     const d = makeModelDaemon();
     d.daemon.noteAgent('s2', { followup: () => {} });
-    const target = resolvePanelTarget(d.daemon, { url: '/api/session-warmth/panel?session=s1', headers: {} });
+    const target = resolvePanelTarget(d.daemon, { url: '/api/cache-keepalive/panel?session=s1', headers: {} });
     assert.equal(target.sessionId, 's1');
 });
 check('panel: referer hint resolves the session', () => {
     const d = makeModelDaemon();
     d.daemon.noteAgent('s2', { followup: () => {} });
-    const target = resolvePanelTarget(d.daemon, { url: '/api/session-warmth/panel', headers: { referer: 'http://127.0.0.1:64486/session/s1' } });
+    const target = resolvePanelTarget(d.daemon, { url: '/api/cache-keepalive/panel', headers: { referer: 'http://127.0.0.1:64486/session/s1' } });
     assert.equal(target.sessionId, 's1');
 });
 check('profile: gemini keeps the same coverage as the global threshold', () => {
@@ -1106,5 +1106,5 @@ check('daemon: mixed warmth only refreshes the count on a major loss', () => {
     d.daemon.noteCacheReading('s1', 'token-plan', COLD_MODEL, 3000, 1024, 10000);
     assert.equal(d.daemon.snapshot('s1').cooldown.elapsedMs, 0);
 });
-console.log('RESULT session-warmth fixtures: pass=' + pass + ' fail=' + fail);
+console.log('RESULT cache-keepalive fixtures: pass=' + pass + ' fail=' + fail);
 process.exit(fail === 0 ? 0 : 1);

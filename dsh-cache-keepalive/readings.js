@@ -11,7 +11,7 @@ export const READINGS_MAX_BYTES = 8 * 1024 * 1024;
 export const READINGS_FILE = 'readings.jsonl';
 
 export function readingsPath(home) {
-    return path.join(home, 'session-warmth', READINGS_FILE);
+    return path.join(home, 'cache-keepalive', READINGS_FILE);
 }
 
 function num(v) {

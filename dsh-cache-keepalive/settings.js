@@ -13,12 +13,15 @@ export function settingsFile(plugin) {
 }
 
 export function readStored(plugin) {
-    try {
-        const raw = JSON.parse(fs.readFileSync(settingsFile(plugin), 'utf8'));
-        return raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    } catch {
-        return {};
+    // 旧名存盘值仍可读：改名后首次启动从 cache-keepalive 迁移。
+    for (const name of [plugin, plugin === 'cache-keepalive' ? 'cache-keepalive' : null]) {
+        if (name === null) continue;
+        try {
+            const raw = JSON.parse(fs.readFileSync(settingsFile(name), 'utf8'));
+            if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+        } catch { /* 无此文件或坏值：试下一个候选 */ }
     }
+    return {};
 }
 
 export function writeStored(plugin, values) {

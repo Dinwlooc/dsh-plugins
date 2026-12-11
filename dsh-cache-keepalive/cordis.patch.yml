@@ -1,8 +1,8 @@
-# dsh-session-warmth bundle 层：设置面 + 保活判定（判定逻辑随后落地）。
+# dsh-cache-keepalive bundle 层：设置面 + 保活判定（判定逻辑随后落地）。
 
 - insert:
-    - id: session-warmth
-      name: '@dinwlooc/dsh-session-warmth'
+    - id: cache-keepalive
+      name: '@dinwlooc/dsh-cache-keepalive'
       config:
         enabled: false
         # 默认保活模式：warmth（保活请求）| cooldown（过期预警）；只接管未被显式清单认领的模型。

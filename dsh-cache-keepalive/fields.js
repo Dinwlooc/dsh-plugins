@@ -14,7 +14,7 @@ export const FIELDS = Object.freeze([
     { key: 'maxSmokes', type: 'number', default: 2, min: 1, max: 400, label: '连续保活上限', hint: '连续该次数仍无 Owner 回应即转收尾。模型分档命中时，本值只决定「保活要覆盖多久」：覆盖时长 = 本值 × 空闲超时，次数按分档阈值自动折算。' },
     { key: 'maxSmokesCap', type: 'number', default: 240, min: 1, max: 2000, label: '折算次数上限', hint: '分档模型的次数按覆盖时长自动放大，超过本数即截断，避免极短阈值把会话按在高频轮次里。' },
     { key: 'contextWindowTokens', type: 'number', default: 200000, min: 8000, max: 2000000, label: '上下文窗口（token，兜底）', hint: '宿主逐请求会报告窗口容量，优先采用；仅当宿主未报告时用本值兜底。' },
-    { key: 'closeoutDir', type: 'string', default: '', maxLength: 400, label: '收尾短文目录', hint: '留空表示 $DSH_HOME/session-warmth/closeout。' },
+    { key: 'closeoutDir', type: 'string', default: '', maxLength: 400, label: '收尾短文目录', hint: '留空表示 $DSH_HOME/cache-keepalive/closeout。' },
     { key: 'dryRun', type: 'boolean', default: true, label: '演练模式', hint: '开：只把「本该发」记进日志，不真发；关：真发保活与收尾轮次。' },
     { key: 'readings', type: 'boolean', default: true, label: '缓存读数落盘', hint: '按请求把供应商、模型与缓存命中量写入 readings.jsonl；只写盘与离线复算，不改判定。' },
     { key: 'blockTokens', type: 'number', default: 1024, min: 128, max: 65536, label: '缓存块（token）', hint: '前缀缓存的分块粒度：取供应商文档载明的最小块 1024 Token；判「首块是否还在」用 cacheRead 与本值比较，本工作区未单独复测。' },

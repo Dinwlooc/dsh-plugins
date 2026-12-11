@@ -1,7 +1,7 @@
 {
-    "name": "@dinwlooc/dsh-session-warmth",
-    "version": "0.2.0",
-    "description": "Session warmth for DeepSeek Harness: configurable idle thresholds, prompt-cache keepalive rounds and archive-ready closeouts.",
+    "name": "@dinwlooc/dsh-cache-keepalive",
+    "version": "0.3.0",
+    "description": "Cache keep-alive for DeepSeek Harness: configurable idle thresholds, prefix-cache keep-alive rounds and expiry warnings.",
     "type": "module",
     "main": "./index.js",
     "exports": {

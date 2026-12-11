@@ -1,16 +1,16 @@
 /**
- * dsh-session-warmth — 客户端半边：设置页「会话保活」区块。
- * 数据路径：GET/POST /api/session-warmth/config（整对象补丁，未知键 400）。
+ * dsh-cache-keepalive — 客户端半边：设置页「会话保活」区块。
+ * 数据路径：GET/POST /api/cache-keepalive/config（整对象补丁，未知键 400）。
  * 时长字段为文本输入，文法校验只在服务端做一次，避免客户端与服务端两套规则。
  */
 window.__ModuleLoader__.load({
     // 必须等于 package.json 的 name。
-    id: '@dinwlooc/dsh-session-warmth',
+    id: '@dinwlooc/dsh-cache-keepalive',
     factory: (require) => {
         const react = require('react');
         const h = react.createElement;
-        const API = '/api/session-warmth/config';
-        const STYLE_ID = 'dsh-session-warmth/styles';
+        const API = '/api/cache-keepalive/config';
+        const STYLE_ID = 'dsh-cache-keepalive/styles';
         const CSS = '.sw-card{display:flex;flex-direction:column;gap:12px;padding:18px 20px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));border-radius:12px}.sw-title{font-size:15px;font-weight:650}.sw-sub{font-size:12px;line-height:1.5;opacity:.82}.sw-row{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18))}.sw-label{display:flex;flex-direction:column;gap:2px;font-size:13px}.sw-hint{font-size:11px;line-height:1.5;opacity:.72;max-width:56ch}.sw-toggle{flex:none;min-width:64px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:999px;background:transparent;cursor:pointer;font-size:12px;color:inherit}.sw-toggle[data-on=true]{border-color:var(--dsw-alias-state-success-primary,#2f9e6b);color:var(--dsw-alias-state-success-primary,#2f9e6b)}.sw-input{flex:none;width:190px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12px}.sw-err{font-size:12px;color:var(--dsw-alias-state-error-primary,#d2544d)}.sw-chip{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.30));border-radius:8px;background:var(--dsw-alias-bg-l1,rgba(127,127,127,.08));color:var(--dsw-alias-label-primary,#e6ebf1);font-size:12px;white-space:nowrap;transition:border-color 160ms ease,background 160ms ease}.sw-chip[data-tone=ok]{border-color:rgba(47,158,107,.45);background:rgba(47,158,107,.10)}.sw-chip[data-tone=warn]{border-color:rgba(201,138,18,.50);background:rgba(201,138,18,.12)}.sw-chip[data-tone=stop]{border-color:rgba(210,84,77,.50);background:rgba(210,84,77,.12)}.sw-chip[data-tone=off]{opacity:.62}.sw-chip-dot{flex:none;width:7px;height:7px;border-radius:50%;background:currentColor;color:var(--dsw-alias-state-success-primary,#2f9e6b)}.sw-chip[data-tone=warn] .sw-chip-dot{color:var(--dsw-alias-state-warn-primary,#c98a12)}.sw-chip[data-tone=stop] .sw-chip-dot{color:var(--dsw-alias-state-error-primary,#d2544d)}.sw-chip[data-tone=off] .sw-chip-dot{color:var(--dsw-alias-label-dimmed,#8b95a1)}.sw-chip-name{font-size:11px;letter-spacing:.02em;color:var(--dsw-alias-label-secondary,#a8b3c0)}.sw-chip-num{font-size:12px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#e6ebf1)}.sw-chip-of{font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-dimmed,#8b95a1)}.sw-chip-bar{position:relative;flex:none;width:44px;height:3px;border-radius:999px;background:rgba(127,127,127,.26);overflow:hidden}.sw-chip-fill{position:absolute;top:0;bottom:0;left:0;border-radius:999px;background:currentColor;color:var(--dsw-alias-state-success-primary,#2f9e6b);transition:width 400ms ease}.sw-chip[data-tone=warn] .sw-chip-fill{color:var(--dsw-alias-state-warn-primary,#c98a12)}.sw-chip[data-tone=stop] .sw-chip-fill{color:var(--dsw-alias-state-error-primary,#d2544d)}.sw-chip-tail{font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#a8b3c0)}'
         function ensureStyle() {
             // 已有样式表就改写它，而不是提前返回：页面里残留的旧样式会让新标记按旧样式渲染。
@@ -77,11 +77,11 @@ window.__ModuleLoader__.load({
             };
             return h('div', { className: 'sw-card' },
                 h('div', { className: 'sw-title' }, '会话保活'),
-                h('div', { className: 'sw-sub' }, '改动即时生效并写入 ~/.dsh/session-warmth/config.json。时长可写 90m、1h30m、2d；毫秒只接受 500ms 这类独立写法。'),
+                h('div', { className: 'sw-sub' }, '改动即时生效并写入 ~/.dsh/cache-keepalive/config.json。时长可写 90m、1h30m、2d；毫秒只接受 500ms 这类独立写法。'),
                 error !== null ? h('div', { className: 'sw-err' }, error) : null,
                 state.fields.map((field) => h(Row, { key: field.key, field, value: state.values[field.key], onSave: save, busy })));
         }
-        const PANEL = '/api/session-warmth/panel';
+        const PANEL = '/api/cache-keepalive/panel';
         /** 毫秒转紧凑时长：12s、3m05s、1h30m。 */
         function fmt(ms) {
             if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—';
@@ -154,7 +154,7 @@ window.__ModuleLoader__.load({
             };
             if (!state) return wrap('off', '保活：读数尚未就绪', [dot, h('span', { className: 'sw-chip-name' }, '保活'), h('span', { className: 'sw-chip-num' }, '…')]);
             if (state.ok !== true) {
-                const why = state.reason === 'ambiguous-session' ? '多会话，无法确定计时' : state.reason === 'fetch-failed' ? '面板未响应（/api/session-warmth/panel）' : '读取失败';
+                const why = state.reason === 'ambiguous-session' ? '多会话，无法确定计时' : state.reason === 'fetch-failed' ? '面板未响应（/api/cache-keepalive/panel）' : '读取失败';
                 return wrap('off', '保活：' + why, [dot, h('span', { className: 'sw-chip-name' }, '保活'), h('span', { className: 'sw-chip-num' }, '—')]);
             }
             if (state.enabled !== true) return wrap('off', '保活总开关已关：本行只显示缓存丢失率，不发任何轮次', [dot, h('span', { className: 'sw-chip-name' }, '丢失率'), h('span', { className: 'sw-chip-num' }, lossValue(state))]);
@@ -193,7 +193,7 @@ window.__ModuleLoader__.load({
             } catch (error) {
                 const why = String(error && error.message ? error.message : error);
                 LIVE.lastError = slot + ': ' + why;
-                try { if (typeof console !== 'undefined') console.warn('[session-warmth] slot ' + slot + ' failed: ' + why); } catch { /* 无 console */ }
+                try { if (typeof console !== 'undefined') console.warn('[cache-keepalive] slot ' + slot + ' failed: ' + why); } catch { /* 无 console */ }
                 return why;
             }
         }
@@ -201,19 +201,19 @@ window.__ModuleLoader__.load({
             if (!ctx || !ctx.slots) return;
             releaseAll();
             LIVE.instances += 1;
-            if (typeof ctx.effect === 'function') ctx.effect(ensureStyle, 'dsh-session-warmth: styles');
+            if (typeof ctx.effect === 'function') ctx.effect(ensureStyle, 'dsh-cache-keepalive: styles');
             else ensureStyle();
             // 顶端读数先挂：它失败时把同一份读数改挂到设置页，症状就不再是「消失」。
             const chipError = mount(ctx, 'conversation.session.header.actions',
-                { name: 'conversation.session.header.actions', id: 'dsh-session-warmth-panel-v2', order: -4 },
+                { name: 'conversation.session.header.actions', id: 'dsh-cache-keepalive-panel-v2', order: -4 },
                 (props) => h(Chip, props));
             if (chipError !== null) {
                 mount(ctx, 'settings.section',
-                    { name: 'settings.section', id: 'dsh-session-warmth-chip-fallback', order: 646, label: '会话保活读数' },
+                    { name: 'settings.section', id: 'dsh-cache-keepalive-chip-fallback', order: 646, label: '会话保活读数' },
                     () => h(Chip));
             }
             mount(ctx, 'settings.section',
-                { name: 'settings.section', id: 'dsh-session-warmth', order: 645, label: '会话保活' },
+                { name: 'settings.section', id: 'dsh-cache-keepalive', order: 645, label: '会话保活' },
                 () => h(Panel));
         }
         return { inject, apply, chipView };

@@ -10,6 +10,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch@0.7.0` | 已发布（npm 0.6.1） | 只提醒不中断的 token 预算看门狗（模型填报额度、确定性计数、阈值告警；比例缺失时回退缓存读×0/输出×2） |
 | `dsh-file-ops/` | `dsh-file-ops@0.4.0` | 已发布（npm 0.3.0） | 单文件结构化文本操作（按行号增删改写、批量替换），面向模型的行级工具面 |
 | `dsh-release-notes/` | `dsh-release-notes@0.2.0` | 未发布 | Web GUI 里的只读版本发布说明面板 |
+| `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive@0.3.0` | 内部 | 前缀缓存保活：空闲超时内发保活请求维持缓存，绝对过期时限前发过期预警并要求收尾；支持混合模式 |
 | `tools/session-repair/` | — | 工具 | 会话日志诊断与修复脚本（不依赖插件） |
 | `godot-creator/`、`harness-skills/` | — | 内部 | Godot 侧插件与技能包 |
 

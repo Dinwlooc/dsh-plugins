@@ -72,7 +72,7 @@ function cacheReadOf(usage) {
     const u = usage || {};
     return num(u.cacheReadTokens) ?? num(u.prompt_cache_hit_tokens) ?? num(u.cache_read_input_tokens) ?? num(u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) ?? 0;
 }
-const STATE_FILE = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'session-warmth', 'counters.json');
+const STATE_FILE = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'cache-keepalive', 'counters.json');
 function loadCounters() { try { const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); return raw && typeof raw === 'object' ? raw : {}; } catch { return {}; } }
 function saveCounters(map) { try { fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true }); fs.writeFileSync(STATE_FILE, JSON.stringify(map)); } catch { /* 落盘失败不影响保活 */ } }
 

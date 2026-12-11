@@ -1,4 +1,4 @@
-// dsh-session-warmth — 宿主半边：设置存储、用量取样与保活状态机装配。
+// dsh-cache-keepalive — 宿主半边：设置存储、用量取样与保活状态机装配。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,12 +9,12 @@ import { createDaemon } from './daemon.js';
 import { appendReading, blockTokensOf, cacheReadOf, cacheWriteOf, readingsPath, readingOf } from './readings.js';
 import { IDLE_ENV, modelOf, resolveProfile, resolveCooldown } from './models.js';
 
-export const name = 'session-warmth';
+export const name = 'cache-keepalive';
 export const inject = ['webServer'];
 
-const PLUGIN = 'session-warmth';
-const ROUTE = '/api/session-warmth/config';
-const PANEL = '/api/session-warmth/panel';
+const PLUGIN = 'cache-keepalive';
+const ROUTE = '/api/cache-keepalive/config';
+const PANEL = '/api/cache-keepalive/panel';
 const TICK_MS = 5000;
 const HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 
