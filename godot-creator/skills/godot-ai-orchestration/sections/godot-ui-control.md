@@ -1,11 +1,11 @@
-# godot-ui-control（原技能正文）
+# UI and Control
 
-# UI / Control
-
-- 布局优先 Container；anchors 表达相对伸缩。不要同时用脚本和 Container 争尺寸。
-- HUD 放 `CanvasLayer`；世界空间与屏幕 UI 分开。
-- 样式集中 Theme，局部 override 只为例外；同语义控件用 type variation。
-- 键盘/手柄设 focus neighbor、初始 focus 与返回路径；触控目标留足尺寸。
-- 文本适应翻译/fallback/长文/缩放，不用空格对齐；长 Label 开 autowrap。
-- full-rect 根用零 offsets；`set_anchor_preset` 可能重置 offsets——先 preset 再边距并回读。
-- 流程：`ui_manage(build_layout)` + `theme_manage` → 运行后 `game_manage(op="get_ui_elements")` 回读尺寸/可见/文本/focus；焦点依赖 InputEvent（`input_key`/`input_gamepad`；`input_action` 只设状态）。
+- Lay out with Containers and express relative stretch with anchors; give each size decision one owner (Container or script) instead of both.
+- Put HUDs on a `CanvasLayer` and keep world-space UI separate from screen UI.
+- Centralise styling in a Theme, use type variations for shareable visual semantics, and keep per-node overrides for genuine exceptions.
+- Define focus neighbours, the initial focus and a return path for keyboard and gamepad; give touch targets enough size.
+- Let text adapt to translation, fallback fonts, long copy and scaling; enable autowrap on long Labels and align with layout, not spaces.
+- Give a full-rect root zero offsets; `set_anchor_preset` may reset offsets, so apply the preset first, then margins, then read back.
+- Flow: `ui_manage(build_layout)` + `theme_manage` → after a run, `game_manage(op="get_ui_elements")` for size, visibility, text and focus. Focus depends on InputEvents (`input_key`/`input_gamepad`; `input_action` sets state only).
+- Decide overlap from the top edge's `position`; a Control grows downward, so no scaled height moves that edge.
+- When a Container refuses to shrink, read `custom_minimum_size` first: it floors `size` and wins over anchors and offsets.

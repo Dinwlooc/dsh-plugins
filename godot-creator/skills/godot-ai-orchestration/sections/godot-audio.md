@@ -1,9 +1,8 @@
-# godot-audio（原技能正文）
-
 # Audio
 
-- 全局音乐用 `AudioStreamPlayer`，空间音效用 2D/3D 版；播放器生命周期跟随声音所有者或音频管理器。
-- 至少分 Music/SFX/UI bus；音量存 dB（用户设置做 linear↔dB）。
-- 音乐切换淡入淡出；高频 SFX 用播放器池/polyphony，不每次建节点。
-- 3D 设置距离/衰减/最大声道，别让听不见的声源占预算。
-- 素材导入/loop/stream 类型是资源事实，先读再改。`audio_manage` 建/设/播/停/list；运行时回读播放器状态；听感无法从结构证明时标"需人工试听"。
+- Global music plays on `AudioStreamPlayer`, positional sound uses the 2D/3D variant, and the player's lifetime follows the sound's owner or an audio manager.
+- Split at least Music/SFX/UI buses, store volume in dB, and convert to and from linear in user settings.
+- Fade music between tracks; pool players or raise polyphony for frequent SFX instead of creating a node per shot.
+- Set distance, attenuation and max channels on 3D sources so inaudible sources stop consuming budget.
+- Read import settings (loop, stream type) before changing them.
+- Tools: `audio_manage` to create, set, play, stop and list; read player state back at runtime; when only listening can judge the result, mark it "needs human listening".

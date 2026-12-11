@@ -22,7 +22,7 @@
  *     a blank, not a crash or a false "offline".
  *
  * Besides the status route, the package registers one model-facing tool:
- * `project_files` (see `project-files.js`). The former `usage_report` was retired:
+ * `godot-files` (see `godot-files.js`). The former `usage_report` was retired:
  * budget accounting belongs to budget-watch (`budget_register`/`budget_status`) and
  * wall-clock timing to DSH's time-context plugin, so a third self-overhead view only
  * duplicated them at prompt cost.
@@ -32,18 +32,61 @@
  * node_modules). Everything here uses node builtins plus global fetch.
  */
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createConnection } from "node:net";
-import { createProjectFilesTool } from "./project-files.js";
+import { createGodotFilesTool } from "./godot-files.js";
+import { createAutotest } from "./autotest.js";
+import { overlayStored, handleSettings } from "./settings.js";
 
 export const name = "godot-creator-ui";
 // `tools` is a base-layer service: present in every profile.
 export const inject = ["webServer", "tools"];
 
 const STATUS_PATH = "/api/godot-creator/status";
+const CONFIG_PATH = "/api/godot-creator/config";
 const PRESET_ID = "godot-creator";
+/** Package identity doubles as the settings directory name under $DSH_HOME. */
+const PLUGIN_ID = "godot-creator-ui";
+/** Web-settings knobs; the stored file is overlaid onto the live config at boot and on save. */
+const SETTINGS_FIELDS = Object.freeze([
+    {
+        key: "autotest",
+        type: "boolean",
+        label: "自动检测",
+        hint: "关掉后不再自动检查改过的脚本；godot_check 仍可手动调用。",
+    },
+    {
+        key: "godotFilesFindLimit",
+        type: "number",
+        label: "文件清单上限",
+        hint: "godot-files 的 find/class 单次默认列出多少行；真实总数仍会报出。",
+    },
+    {
+        key: "godotFilesMembersLimit",
+        type: "number",
+        label: "文档成员上限",
+        hint: "godot-files 的 doc 单次列出多少成员。",
+    },
+    {
+        key: "godotExe",
+        type: "string",
+        label: "Godot 可执行文件",
+        hint: "留空则按 环境变量 → 工作区 .dsh/godot/config.json → 已知默认 解析。",
+    },
+    {
+        key: "noticeChannel",
+        type: "enum",
+        label: "提醒通道",
+        hint: "context=上下文注入行（developer）；user=用户消息。两者都追加在历史末尾、不破坏前缀缓存；system 不开放。",
+        options: [
+            { value: "context", label: "上下文注入（developer）" },
+            { value: "user", label: "用户消息（user）" },
+        ],
+    },
+]);
 /** Client-proposed revision. The server answers with the revision it will use. */
 const PROPOSED_MCP_PROTOCOL = "2025-06-18";
 
@@ -66,6 +109,18 @@ const DEFAULTS = Object.freeze({
     leaseCapacity: 32,
     cacheTtlMs: 1500,
     timeoutMs: 5000,
+    // godot-files seams: engine binary, cache layout and output ceilings. All of them
+    // are patch-config keys and (for the two limits) Web Settings rows — no value here
+    // is a ceiling a caller cannot move.
+    godotExe: undefined,
+    godotExeConsole: undefined,
+    godotFilesDocDir: ".godot/godot-files/docs",
+    godotFilesClassCache: ".godot/global_script_class_cache.cfg",
+    godotFilesFindLimit: 40,
+    godotFilesFindMax: 200,
+    godotFilesMembersLimit: 40,
+    godotFilesMembersMax: 200,
+    godotFilesHeadMax: 200,
     mcpClientName: "godot-creator-ui",
     mcpClientVersion: "1.0.0",
 });
@@ -112,6 +167,15 @@ function normalizeConfig(raw) {
         serverName: str("serverName", DEFAULTS.serverName),
         dshHome: str("dshHome", process.env.DSH_HOME ?? join(homedir(), ".dsh")),
         capabilityDir: config.capabilityDir === "" ? undefined : str("capabilityDir", defaultCapabilityDir()),
+        godotExe: str("godotExe", undefined),
+        godotExeConsole: str("godotExeConsole", undefined),
+        godotFilesDocDir: str("godotFilesDocDir", DEFAULTS.godotFilesDocDir),
+        godotFilesClassCache: str("godotFilesClassCache", DEFAULTS.godotFilesClassCache),
+        godotFilesFindLimit: num("godotFilesFindLimit", DEFAULTS.godotFilesFindLimit),
+        godotFilesFindMax: num("godotFilesFindMax", DEFAULTS.godotFilesFindMax),
+        godotFilesMembersLimit: num("godotFilesMembersLimit", DEFAULTS.godotFilesMembersLimit),
+        godotFilesMembersMax: num("godotFilesMembersMax", DEFAULTS.godotFilesMembersMax),
+        godotFilesHeadMax: num("godotFilesHeadMax", DEFAULTS.godotFilesHeadMax),
         discoverTtlMs: num("discoverTtlMs", DEFAULTS.discoverTtlMs),
         capabilityTtlMs: num("capabilityTtlMs", DEFAULTS.capabilityTtlMs),
         sessionLimitBackoffMs: num("sessionLimitBackoffMs", DEFAULTS.sessionLimitBackoffMs),
@@ -120,6 +184,8 @@ function normalizeConfig(raw) {
         timeoutMs: num("timeoutMs", DEFAULTS.timeoutMs),
         mcpClientName: str("mcpClientName", DEFAULTS.mcpClientName),
         mcpClientVersion: str("mcpClientVersion", DEFAULTS.mcpClientVersion),
+        autotest: config.autotest !== false,
+        noticeChannel: config.noticeChannel === "user" ? "user" : "context",
     };
 }
 
@@ -629,6 +695,12 @@ function probePort(host, port, timeoutMs) {
                 });
             return inflight;
         },
+        /** Call any MCP tool through the held session (used by godot_check). */
+        async callTool(toolName, args) {
+            const { port } = await resolvePort();
+            const capability = await resolveCapability(port, false);
+            return session.callTool(`http://${cfg.host}:${port}${cfg.mcpPath}`, toolName, args, capability, port);
+        },
         async resolvedConfig() {
             const { port, portSource } = await resolvePort();
             return { host: cfg.host, port, portSource, statusPath: cfg.statusPath, mcpPath: cfg.mcpPath, sessionTool: cfg.sessionTool };
@@ -646,12 +718,178 @@ function probePort(host, port, timeoutMs) {
     };
 }
 
+/**
+ * Inject one autotest notice. Channel rules follow the exploration guard and budget watch:
+ *   - `context` (default): developer/message appended at the current step;
+ *   - `user`: user/message, which the model sees as a user turn; source.kind marks the
+ *     plugin so it never impersonates the Owner.
+ * Illegal coordinates are skipped rather than faked (a fake turn/step corrupts session replay).
+ */
+/**
+ * Stable session identity for attribution. Every guarded call and the request hook carry an
+ * `agent`; its session id is the one key that exists on both sides, so the session that made
+ * a file dirty can be told apart from the session that happens to ask next.
+ */
+function ownerOf(agent) {
+    const session = agent?.session ?? agent;
+    const id = session?.id ?? session?.sessionId ?? agent?.sessionId ?? agent?.id ?? agent?.name;
+    return typeof id === "string" && id !== "" ? id : "unknown";
+}
+
+function emitAutotestNotice(agent, turn, step, text, channel) {
+    const session = agent?.session;
+    if (!session || typeof session.append !== "function") return false;
+    if (!Number.isInteger(turn) || !Number.isInteger(step) || turn < 1 || step < 1) return false;
+    const body = (role) => ({
+        role,
+        id: randomUUID(),
+        content: [{ type: "text", text }],
+        source: { kind: "godot-creator-ui", form: "autotest" },
+    });
+    try {
+        if (channel === "user") {
+            // user/message carries the message itself; the event has no turn/step fields.
+            session.append("user/message", body("user"), { surfaceOp: "append" });
+        } else {
+            session.append("developer/message", { turn, step, message: body("developer") }, { surfaceOp: "append" });
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export function apply(ctx, config) {
     const cfg = normalizeConfig(config);
+    // A value saved from Web Settings wins over the patch default for this boot.
+    overlayStored(PLUGIN_ID, SETTINGS_FIELDS, cfg);
     const probe = createProbe(cfg);
 
     // Smart project find + guarded recycle-bin delete (design paper public/plugin/0017).
-    ctx.effect(() => ctx.tools.register(createProjectFilesTool(probe)), "godot-creator-ui: project_files tool");
+    ctx.effect(() => ctx.tools.register(createGodotFilesTool(probe, {
+        godotExe: cfg.godotExe,
+        godotExeConsole: cfg.godotExeConsole,
+        docDir: cfg.godotFilesDocDir,
+        classCache: cfg.godotFilesClassCache,
+        findLimit: cfg.godotFilesFindLimit,
+        maxFindLimit: cfg.godotFilesFindMax,
+        membersLimit: cfg.godotFilesMembersLimit,
+        maxMembersLimit: cfg.godotFilesMembersMax,
+        maxHeadLines: cfg.godotFilesHeadMax,
+    })), "godot-creator-ui: godot-files tool");
+
+    // Disk-truth script check: the model-facing tool plus the automatic pre-request pass.
+    // The tool stays registered when the automatic half is switched off, so a live setting
+    // change alters behaviour without a reload or a tool-face swap.
+    const autotest = createAutotest({ probe });
+    ctx.effect(() => ctx.tools.register(autotest.tool()), "godot-creator-ui: godot_check tool");
+
+    // Every tool call (direct, or nested inside a PTC program) reports the .gd paths in
+    // its arguments; the check itself stays off the hot path. Feature-detected: an older
+    // host without the guard keeps the manual tool and skips the automatic half.
+    const canGuard = typeof ctx.tools.guard === "function";
+    if (canGuard) {
+        ctx.tools.guard((exec) => {
+            autotest.note(exec?.name, exec?.arguments, ownerOf(exec?.agent));
+            // A weak sleep is the only window where an unsolicited injection is allowed: an
+            // idle session must never be woken (foreground sessions would fire at random).
+            if (String(exec?.name ?? "").split("__").pop() === "wait_agent") {
+                sleeping = true;
+                lastAgent = exec?.agent ?? lastAgent;
+            }
+            return undefined;
+        });
+    }
+
+    // Idle watcher: while the model sleeps no request fires, so the request hook above cannot
+    // deliver a break. A light timer polls game_status and, on a break, appends a user message
+    // (the one channel that needs no turn/step) to the last active session.
+    let lastAgent;
+    let lastBreak;
+    let sleeping = false;
+    ctx.effect(() => {
+        const timer = setInterval(() => {
+            if (cfg.autotest === false || sleeping !== true || lastAgent === undefined) return;
+            void (async () => {
+                try {
+                    const state = await probe.callTool("editor_state", {});
+                    const status = state.value?.game_status?.status;
+                    if (status !== "break") {
+                        lastBreak = undefined;
+                        return;
+                    }
+                    const reason = String(state.value?.game_status?.break?.reason ?? "debugger break");
+                    if (lastBreak === reason) return;
+                    lastBreak = reason;
+                    emitAutotestNotice(lastAgent, 1, 1, "[godot_check] the game is parked in a debugger break:\n" + reason + "\nStop with project_manage(op=\"stop\"), fix the error, then relaunch.", "user");
+                } catch {
+                    /* idle polling must never surface */
+                }
+            })();
+        }, 3000);
+        timer.unref?.();
+        return () => clearInterval(timer);
+    }, "godot-creator-ui: idle break watcher");
+
+    // Runs before the model's next request: a failure is one compact notice on the channel
+    // chosen in Settings, and the same failure signature is injected once — a request that
+    // rewrote nothing stays silent; a rewrite produces a new signature and speaks again.
+    if (canGuard && typeof ctx.on === "function") ctx.on("agent/request", async (payload, next) => {
+        try {
+            sleeping = false;
+            lastAgent = payload?.agent ?? lastAgent;
+            const me = ownerOf(payload?.agent);
+            /** Deliver one notice for the findings this session owns, or a digest for the rest. */
+            const deliver = (turn, step, failures, render) => {
+                const fresh = failures.length > 0 ? autotest.selectNotices(failures) : [];
+                if (fresh.length === 0) return;
+                const delivered = emitAutotestNotice(payload?.agent, turn, step, render(fresh), cfg.noticeChannel);
+                if (delivered) autotest.recordNotice(fresh);
+            };
+            if (cfg.autotest !== false) {
+                // Only this session's own paths are checked; another session's change arrives as
+                // a read-only state row. The digest runs even when nothing is dirty here, because
+                // it answers "what changed while I was away" from the recent-change ledger.
+                if (autotest.hasDirty()) {
+                    const result = await autotest.check(undefined, me);
+                    const mine = result.failures.filter((failure) => (failure.owner ?? "unknown") !== "manual");
+                    deliver(payload?.turn, payload?.step, mine, (fresh) => autotest.noticeText(fresh));
+                }
+                deliver(payload?.turn, payload?.step, autotest.foreignDigest(me), (fresh) => autotest.digestText(fresh));
+            }
+            // Runtime half: after project_run the game log of that run is polled, and only the
+            // filtered error segment (or the break reason) is injected — the editor log is not
+            // read, because it carries import/reload traffic rather than run evidence.
+            if (cfg.autotest !== false) {
+                const runtime = await autotest.checkRuntime(me);
+                deliver(payload?.turn, payload?.step, runtime.failures, (fresh) => autotest.runtimeText(fresh));
+                deliver(payload?.turn, payload?.step, autotest.foreignRuntime(me), (fresh) => autotest.digestText(fresh));
+            }
+        } catch {
+            /* the check must never block a request */
+        }
+        return next();
+    });
+
+    // First client-side configuration surface for this plugin: the knobs above are read and
+    // written from the Web Settings section (settings.section), persisted as JSON and applied
+    // to the live config immediately — no reload and no profile YAML edit.
+    ctx.effect(() => {
+        const disposeRoute = ctx.webServer.register({
+            kind: "exact",
+            path: CONFIG_PATH,
+            handler: async (req, res) => {
+                try {
+                    assertTrustedRequest(req);
+                } catch (error) {
+                    sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+                    return;
+                }
+                await handleSettings(PLUGIN_ID, SETTINGS_FIELDS, cfg, req, res);
+            },
+        });
+        return () => disposeRoute();
+    }, "godot-creator-ui: settings route");
 
     ctx.effect(() => {
         const disposeRoute = ctx.webServer.register({
@@ -665,7 +903,10 @@ export function apply(ctx, config) {
                         return;
                     }
                     const url = new URL(req.url ?? STATUS_PATH, "http://localhost");
-                    sendJson(res, 200, await probe.snapshot(url.searchParams.get("refresh") === "1"));
+                    const snapshot = await probe.snapshot(url.searchParams.get("refresh") === "1");
+                    snapshot.autotest = autotest.readStats();
+                    snapshot.settings = { autotest: cfg.autotest, noticeChannel: cfg.noticeChannel };
+                    sendJson(res, 200, snapshot);
                 } catch (error) {
                     sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
                 }

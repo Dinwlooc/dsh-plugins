@@ -1,10 +1,8 @@
-# godot-animation（原技能正文）
+# Animation
 
-# 动画
-
-- 时间线用 `AnimationPlayer`；状态/混合用 `AnimationTree`；一次性过渡用 Tween。
-- 轨道用稳定 NodePath；改名/重挂后 `validate`，防轨道静默失效。
-- 游戏规则不依赖纯视觉帧：关键事件用 method track/signal/显式状态。
-- Tween 由节点持有；重复触发前 kill/replace，避免属性争用。
-- 移动与动画解耦：控制器给速度/状态，动画层消费。
-- 工具：`animation_create`/`animation_manage`；改后 `validate`+`list/get` 回读，运行中 `play`，用截图或属性证明起止。
+- Use `AnimationPlayer` for timelines, `AnimationTree` for states and blending, and Tween for a one-shot transition.
+- Write tracks on stable NodePaths; after a rename or reparent run `validate` so tracks keep resolving.
+- Drive gameplay from method tracks, signals or explicit state, keeping frames as presentation.
+- Give each Tween one owner and replace the running instance before retriggering, so a property has a single driver.
+- Keep movement and animation decoupled: the controller owns velocity and state, the animation layer consumes them.
+- Tools: `animation_create`/`animation_manage`; after a change `validate` + `list`/`get`; while running, `play` and prove start and end with a screenshot or a property read.

@@ -187,6 +187,9 @@
                   toolName: subagent
                   modelSelection: true
                   modelDiscovery: true
+                  # 席位工具面（Owner 2026-12-04）：与 seat.json 的 tools 一一对应，
+                  # 由 dsh-meta-tools 依 seat.json 注册 seat-<id> 预设；缺失即白名单不成立。
+                  allowedAgentPresets: [seat-worker, seat-reviewer, seat-aesthetic, seat-consultant]
               # Owner 2026-11-06：fork 无使用场景，停用；spawn 型 subagent 与 list_agents 保留。
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
@@ -221,12 +224,12 @@
               search: false
               fetch: true
               searchTimeoutMs: 60000
-          # PTC 工具面：PTC 能力由**预设作用域**直接挂 PTC 执行器拥有。
-          # 0.2.2 起 `tool-presentation` 已弃用，`tools.mode` 已移除；按 Agent 作用域直接挂
-          # `dsh-tool-executor-ptc` 是当前受支持接法。base bundle 已在全局挂 native 执行器，
-          # 此处把本预设作用域覆盖为 PTC，旧会话不会被中途切换工具面。
-          - id: godot-tool-executor-ptc
-            name: '@deepseek-ai/dsh-tool-executor-ptc'
+# PTC 工具面：由预设作用域挂 PTC registry 拥有，与其他会话隔离。
+          # 0.2.3-alpha.3 起 `@deepseek-ai/dsh-tool-executor-ptc` 已移除（包名 0 命中）。
+          # 官方 PTC preset 的写法即在本作用域挂 ptc registry，见 web-app 的 ptc.patch.yml。
+          # `tools.mode` 属「已移除的执行配置」，挂载期被拒绝，不得写入 profile 或预设。
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           # 创造模式权限（owner 2026-10-26）：plugin_manager 是本 profile 唯一的插件安装/启停

@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({
         const h = react.createElement;
 
         const STATUS_API = "/api/godot-creator/status";
+        const CONFIG_API = "/api/godot-creator/config";
         const STYLE_ID = "godot-creator-ui/styles";
         const POLL_MS = 3000;
 
@@ -55,6 +56,13 @@ window.__ModuleLoader__.load({
 .gcu-session b{font-weight:650}
 @keyframes gcu-pulse{0%,100%{opacity:1}50%{opacity:.3}}
 @media(prefers-reduced-motion:reduce){.gcu-chip[data-tone=playing] .gcu-dot{animation:none}}
+.gcu-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18))}
+.gcu-row-label{display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--dsw-alias-label-primary,#1c2430)}
+.gcu-hint{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-dimmed,#8b95a1);max-width:52ch}
+.gcu-select{flex:none;min-width:180px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12px}
+.gcu-toggle{flex:none;min-width:64px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:999px;background:transparent;cursor:pointer;font-size:12px;color:inherit}
+.gcu-toggle[data-on=true]{border-color:var(--dsw-alias-state-success-primary,#2f9e6b);color:var(--dsw-alias-state-success-primary,#2f9e6b)}
+.gcu-err{font-size:12px;color:var(--dsw-alias-state-error-primary,#d2544d)}
 `;
 
         function installStyles() {
@@ -355,6 +363,10 @@ window.__ModuleLoader__.load({
                 Row("MCP 协议", snapshot?.editor?.mcpProtocolVersion !== undefined ? `${snapshot.editor.mcpProtocolVersion}${snapshot.editor.mcpProtocolNegotiated === true ? "（服务端协商）" : "（客户端提议）"}` : "—"),
                 Row("编辑器会话", sessions.length === 0 ? `无${snapshot?.editor?.error ? `（${snapshot.editor.error}）` : ""}` : `${sessions.length} 个`),
                 Row("检查时间", snapshot?.checkedAt ?? "—"),
+                Row("脚本自检", snapshot?.settings?.autotest === false
+                    ? "已关闭（godot_check 仍可手动）"
+                    : `已开启 · ${snapshot?.autotest?.notices ?? 0} 次注入 · ${snapshot?.autotest?.suppressed ?? 0} 次去重`),
+                Row("注入通道", snapshot?.settings?.noticeChannel === "user" ? "用户消息（user）" : "上下文注入（developer）"),
             ];
 
             return h(
@@ -398,13 +410,95 @@ window.__ModuleLoader__.load({
         const name = "godot-creator-ui/client";
         const inject = ["slots"];
 
+        // Settings panel template follows dsh-exploration-guard: one .st-* style block, one
+        // GET/POST pair against the plugin's own config endpoint, one Row per field.
+        const PANEL_STYLE_ID = "godot-creator-ui/settings";
+        const PANEL_CSS = ".st-card{display:flex;flex-direction:column;gap:12px;padding:18px 20px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));border-radius:12px}.st-title{font-size:15px;font-weight:650}.st-sub{font-size:12px;line-height:1.5;color:#e6ebf1}.st-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18))}.st-label{display:flex;flex-direction:column;gap:2px;font-size:13px}.st-hint{font-size:11px;line-height:1.5;color:#e6ebf1;max-width:52ch}.st-toggle{flex:none;min-width:64px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:999px;background:transparent;cursor:pointer;font-size:12px;color:inherit}.st-toggle[data-on=true]{border-color:var(--dsw-alias-state-success-primary,#2f9e6b);color:var(--dsw-alias-state-success-primary,#2f9e6b)}.st-input{flex:none;width:180px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12px}.st-err{font-size:12px;color:var(--dsw-alias-state-error-primary,#d2544d)}";
+
+        function ensurePanelStyle() {
+            if (typeof document === "undefined") return;
+            if (document.getElementById(PANEL_STYLE_ID) !== null) return;
+            const style = document.createElement("style");
+            style.id = PANEL_STYLE_ID;
+            style.textContent = PANEL_CSS;
+            document.head.appendChild(style);
+        }
+
+        function postPatch(patch, done) {
+            fetch(CONFIG_API, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(patch) })
+                .then((response) => response.json())
+                .then((json) => done(json))
+                .catch((error) => done({ ok: false, error: String(error && error.message ? error.message : error) }));
+        }
+
+        function asText(value) {
+            if (Array.isArray(value)) return value.join(", ");
+            return value === null || value === undefined ? "" : String(value);
+        }
+
+        function SettingsRow(props) {
+            const field = props.field;
+            const value = props.value;
+            const commit = (next) => { if (JSON.stringify(next) !== JSON.stringify(value)) props.onSave(field.key, next); };
+            let control;
+            if (field.type === "boolean") {
+                control = h("button", { type: "button", className: "st-toggle", "data-on": value === true ? "true" : "false", disabled: props.busy, onClick: () => commit(!(value === true)) }, value === true ? "已开" : "已关");
+            } else if (field.type === "enum") {
+                control = h("select", { className: "st-input", value: asText(value), disabled: props.busy, onChange: (event) => commit(event.target.value) },
+                    (field.options || []).map((option) => h("option", { key: option.value, value: option.value }, option.label || option.value)));
+            } else if (field.type === "number") {
+                control = h("input", { className: "st-input", type: "number", defaultValue: asText(value), min: field.min, max: field.max, disabled: props.busy, onBlur: (event) => commit(Number(event.target.value)), onKeyDown: (event) => { if (event.key === "Enter") event.target.blur(); } });
+            } else {
+                control = h("input", { className: "st-input", type: "text", defaultValue: asText(value), disabled: props.busy, onBlur: (event) => commit(String(event.target.value)), onKeyDown: (event) => { if (event.key === "Enter") event.target.blur(); } });
+            }
+            return h("div", { className: "st-row" },
+                h("div", { className: "st-label" }, h("span", null, field.label || field.key), field.hint ? h("span", { className: "st-hint" }, field.hint) : null),
+                control);
+        }
+
+        function GodotCreatorSettings() {
+            ensurePanelStyle();
+            const [state, setState] = react.useState(null);
+            const [error, setError] = react.useState(null);
+            const [busy, setBusy] = react.useState(false);
+            react.useEffect(() => {
+                let live = true;
+                fetch(CONFIG_API, { headers: { accept: "application/json" } })
+                    .then((response) => response.json())
+                    .then((json) => { if (live) setState(json); })
+                    .catch((error) => { if (live) setError(String(error && error.message ? error.message : error)); });
+                return () => { live = false; };
+            }, []);
+            if (error !== null) return h("div", { className: "st-card" }, h("div", { className: "st-err" }, error));
+            if (state === null || state.ok !== true) return h("div", { className: "st-card" }, h("div", { className: "st-sub" }, "读取中…"));
+            const save = (key, value) => {
+                setBusy(true);
+                postPatch({ [key]: value }, (json) => {
+                    setBusy(false);
+                    if (json && json.ok === true) { setState(json); setError(null); }
+                    else setError(String(json && json.error ? json.error : "保存失败"));
+                });
+            };
+            return h("div", { className: "st-card" },
+                h("div", { className: "st-title" }, "Godot 创作"),
+                h("div", { className: "st-sub" }, "改动即时生效并写入 $DSH_HOME/godot-creator-ui/config.json；开关不改变工具面。"),
+                error !== null ? h("div", { className: "st-err" }, error) : null,
+                (state.fields || []).map((field) => h(SettingsRow, { key: field.key, field, value: state.values === undefined ? undefined : state.values[field.key], onSave: save, busy })));
+        }
+
         function apply(ctx) {
             ctx.effect(installStyles, "godot-creator-ui: styles");
+            ctx.effect(ensurePanelStyle, "godot-creator-ui: settings styles");
             ctx.slots.inject("conversation.session.header.actions", () =>
                 ctx.slots.register({ name: "conversation.session.header.actions", id: "godot-creator-ui-status", order: -5 }, () => h(GodotStatusChip)),
             );
             ctx.slots.inject("settings.general.item", () =>
                 ctx.slots.register({ name: "settings.general.item", id: "godot-creator-ui-integration", order: 40 }, () => h(GodotIntegrationCard)),
+            );
+            // Client-side configuration section, same shape as 探索熔断: the knobs are the
+            // plugin's only user-editable settings and they act on the live host config.
+            ctx.slots.inject("settings.section", () =>
+                ctx.slots.register({ name: "settings.section", id: "godot-creator-ui", order: 645, label: "Godot 创作" }, () => h(GodotCreatorSettings)),
             );
         }
 

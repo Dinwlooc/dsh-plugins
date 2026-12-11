@@ -421,18 +421,30 @@ console.log("--- C. client half ---");
         slots: { inject: (_slot, fn) => fn(), register: (definition, component) => { registered.push({ definition, component }); return () => {}; } },
     });
     check("C1 bundle registers under the package name", captured.id === "godot-creator-ui" && client.name === "godot-creator-ui/client");
-    check("C1 styles injected once", appended.length === 1 && appended[0].id === "godot-creator-ui/styles");
     check(
-        "C1 both slots registered with their own ids",
-        registered.length === 2 &&
+        "C1 both style blocks injected once",
+        appended.length === 2 &&
+            appended.filter((entry) => entry.id === "godot-creator-ui/styles").length === 1 &&
+            appended.filter((entry) => entry.id === "godot-creator-ui/settings").length === 1,
+        appended.map((entry) => entry.id).join(","),
+    );
+    check(
+        "C1 all three slots registered with their own ids",
+        registered.length === 3 &&
             registered.some((entry) => entry.definition.id === "godot-creator-ui-status") &&
-            registered.some((entry) => entry.definition.id === "godot-creator-ui-integration"),
+            registered.some((entry) => entry.definition.id === "godot-creator-ui-integration") &&
+            registered.some((entry) => entry.definition.id === "godot-creator-ui"),
         registered.map((entry) => entry.definition.id).join(","),
     );
     const chip = registered.find((entry) => entry.definition.id === "godot-creator-ui-status");
     const card = registered.find((entry) => entry.definition.id === "godot-creator-ui-integration");
+    const section = registered.find((entry) => entry.definition.id === "godot-creator-ui");
     check("C1 chip at order -5 in the session header", chip.definition.name === "conversation.session.header.actions" && chip.definition.order === -5);
     check("C1 card at order 40 in Settings", card.definition.name === "settings.general.item" && card.definition.order === 40);
+    check(
+        "C1 config section registered as settings.section",
+        section.definition.name === "settings.section" && section.definition.order === 645 && section.definition.label === "Godot 创作",
+    );
     const render = (entry) => { const wrapper = entry.component({}); hookIndex = 0; return wrapper.type(wrapper.props); };
     const base = {
         checkedAt: "t",
@@ -478,10 +490,10 @@ console.log("--- C. client half ---");
 
 }
 
-// ---- P: project_files tool (design paper public/plugin/0017, v1 scope; renamed from project_fs per Owner 2026-10-25) ----
+// ---- P: godot-files tool (design paper public/plugin/0017, v1 scope; renamed from project_fs per Owner 2026-10-25) ----
 {
     const { symlink, writeFile: wf, mkdir: md } = await import("node:fs/promises");
-    const root = await mkdtemp(join(tmpdir(), "project-files-"));
+    const root = await mkdtemp(join(tmpdir(), "godot-files-"));
     // Fixture tree per paper §6: noise, typed files, an unreferenced script, a paper, a non-paper md.
     await md(join(root, "scripts"), { recursive: true });
     await md(join(root, ".godot"), { recursive: true });
@@ -502,8 +514,8 @@ console.log("--- C. client half ---");
     await wf(join(root, ".dsh", "public", "非论文.md"), "no header\n", "utf8");
 
     const harness = hostHarness({});
-    const tool = harness.tools.find((entry) => entry.name === "project_files");
-    check("P1 project_files registered by the host half", tool !== undefined);
+    const tool = harness.tools.find((entry) => entry.name === "godot-files");
+    check("P1 godot-files registered by the host half", tool !== undefined);
 
     if (tool !== undefined) {
         const q = (args) => tool.execute({ ...args, root });
@@ -526,7 +538,7 @@ console.log("--- C. client half ---");
         try {
             await q({ op: "find", pattern: "**/*", type: "nope" });
         } catch (error) {
-            badType = /USAGE project_files/.test(error.message);
+            badType = /USAGE godot-files/.test(error.message);
         }
         check("P3d unknown type is a USAGE rejection", badType);
 
@@ -543,7 +555,7 @@ console.log("--- C. client half ---");
         try {
             await q({ op: "find", pattern: "**/*.md", type: "meta-md", state: "bogus" });
         } catch (error) {
-            badState = /USAGE project_files/.test(error.message);
+            badState = /USAGE godot-files/.test(error.message);
         }
         check("P4e invalid state is a USAGE rejection", badState);
 
@@ -552,7 +564,7 @@ console.log("--- C. client half ---");
         check("P5 outside-root path blocked", outside.results[0].status === "blocked" && outside.results[0].reason === "outside_root");
         const prot = await tool.execute({ op: "delete", paths: ["project.godot", ".godot/cache.bin"], root, continue_on_block: true });
         check("P5b protected list rejects root config and .godot", prot.results.every((r) => r.status === "blocked" && r.reason === "protected"));
-        check("P5c RESULT line with blocked counts", /RESULT project_files: op=delete removed=0 blocked=2 skipped=0/.test(rendered(prot)));
+        check("P5c RESULT line with blocked counts", /RESULT godot-files: op=delete removed=0 blocked=2 skipped=0/.test(rendered(prot)));
 
         // Reference interception: b.gd is referenced by a.tscn.
         const referenced = await tool.execute({ op: "delete", path: "scripts/b.gd", root });
@@ -611,12 +623,13 @@ console.log("--- C. client half ---");
         }
 
         // Schema & op discipline.
-        check("P9 op enum is locked and path/pattern names are fixed", tool.parameters.properties.op.enum.join(",") === "find,delete" && tool.parameters.required.join(",") === "op");
+        check("P9 op enum is locked and path/pattern names are fixed", tool.parameters.properties.op.enum.join(",") === "find,delete,class,doc,exe" && tool.parameters.required.join(",") === "op");
+        check("P9d class/doc ops take a class name, not a path", tool.parameters.properties.name.type === "string" && tool.parameters.properties.op.enum.includes("class") && tool.parameters.properties.op.enum.includes("doc"));
         let badOp = false;
         try {
             await tool.execute({ op: "nope", root });
         } catch (error) {
-            badOp = /USAGE project_files/.test(error.message);
+            badOp = /USAGE godot-files/.test(error.message);
         }
         check("P9b unknown op is a USAGE rejection", badOp);
         check("P9c description states the filesystem_manage division of labor", /filesystem_manage/u.test(tool.description));

@@ -1,9 +1,7 @@
-# godot-gdscript（原技能正文）
-
 # GDScript
 
-- 优先静态类型：公开 API 标参数/返回类型；局部可 `:=`。`class_name` 项目内唯一。
-- `_init()` 时子节点不可用；引用放 `@onready`/`_ready()`。物理用 `_physics_process`，表现用 `_process`。
-- 注解：`@export` `@onready` `@tool` `@rpc`；`yield`→`await`；不组合 `@export`+`@onready`。
-- 事件优先 signal/await；整数除法截断，需小数显式 float。
-- 流程：`script_manage(op="read")` 读 → `script_patch` 稳定 anchor 或 `script_create`+`script_attach` → 看 `diagnostics` → 回读 → 运行查日志。`reimport` 不能证明 `.gd` 可解析。
+- Prefer static typing: annotate parameters and return types on public APIs and use `:=` for locals. Keep every `class_name` unique within the project.
+- Child nodes are unavailable in `_init()`; hold references in `@onready` or `_ready()`. Run physics in `_physics_process` and presentation in `_process`.
+- Annotations: `@export`, `@onready`, `@tool`, `@rpc`; write `await` where older code used `yield`; keep `@export` and `@onready` on separate declarations.
+- Drive events with signals or `await`. Integer division truncates, so cast to float when a fraction is required.
+- Flow: read with `script_manage(op="read")` → edit with `script_patch` on a stable anchor, or `script_create` + `script_attach` for a new file → read the returned `diagnostics` → read the file back → run and read the game log. `reimport` proves import state only; `diagnostics` or a run proves parseability.
