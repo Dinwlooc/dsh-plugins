@@ -28,6 +28,7 @@ import {
 } from "./library.js";
 import { MESSAGES, render } from "./messages.js";
 import { modelOfSession } from "./model-map.js";
+import { listSeats } from "./seats.js";
 
 function agentSessionOf(exec) {
     const a = exec?.agent;
@@ -132,7 +133,7 @@ export function createMetaRouteTool(ctx, cfg) {
     return {
         name: "meta_route",
         description:
-            "Meta-layer routing for this workspace's prompt & knowledge library (.dsh). When the session model is aliased (meta_alias / .dsh/meta/config.json modelAliases) routing uses the IDENTITY library and the result reports model -> identity (alias). Call once with no arguments to list the routable task types, this model's library dir, and the knowledge-base entry (articles are NOT listed; search them after routing). If the project has no task types, the inventory returns setup steps for meta_tasktype. The inventory also returns the must-read path plan (plan.shared plus plan.perType[yourType], workspace-relative) and skills[] mapping each type to its SKILL file with a found flag: a type's manual is a SKILL, load it with the skill tool by name instead of reading the file. Call again with taskType only when you need line counts or a re-checked route; knowledge papers are excluded and should be found with grep/project_files find.",
+            "Meta-layer routing for this workspace's prompt & knowledge library (.dsh). When the session model is aliased (meta_alias / .dsh/meta/config.json modelAliases) routing uses the IDENTITY library and the result reports model -> identity (alias). Call once with no arguments to list the routable task types, this model's library dir, and the knowledge-base entry (articles are NOT listed; search them after routing). If the project has no task types, the inventory returns setup steps for meta_tasktype. The inventory also returns the must-read path plan (plan.shared plus plan.perType[yourType], workspace-relative) and skills[] mapping each type to its SKILL file with a found flag: a type's manual is a SKILL, load it with the skill tool by name instead of reading the file. Call again with taskType only when you need line counts or a re-checked route; knowledge papers are excluded and should be found with grep/godot-files find.",
         parameters: {
             type: "object",
             additionalProperties: false,
@@ -167,18 +168,37 @@ export function createMetaRouteTool(ctx, cfg) {
 
             // Inventory call + sole provisioning point (session root by construction).
             if (args?.taskType === undefined || args.taskType === "") {
-                try {
-                    await mkdir(modelRoot, { recursive: true });
-                    for (const t of types) await mkdir(join(modelRoot, t), { recursive: true });
-                } catch { /* best-effort; native writes recreate on demand */ }
+                // scaffold 'off' means "do not prefill": the inventory must not create dirs.
+                if (rcfg.scaffold !== "off") {
+                    try {
+                        await mkdir(modelRoot, { recursive: true });
+                        for (const t of types) await mkdir(join(modelRoot, t), { recursive: true });
+                    } catch { /* best-effort; native writes recreate on demand */ }
+                }
                 const inventory = {
                     code: "OK",
                     model,
                     ...aliasFields,
                     modelDir,
                     taskTypes: types,
+                    routeMode: "type",
+                    typePolicy: "reuse an existing taskType; register a new type only when no existing type fits",
+                    seats: listSeats(base),
+                     // OWLE dispatch template. Copy it literally, one line per seat:
+                     //   subagent(name=<seat.id>, agent_preset=seat-<seat.id>, provider=<seat.provider>, model=<seat.model>, prompt=<task>)
+                     // agent_preset=seat-<id> is what makes seat.tools real: the plugin mounts
+                     // one preset per seat whose plugin rows are exactly that list (TOOLING 6.4),
+                     // and the same preset mounts the seat body as its persona prefix.
+                     // The prompt's FIRST line should still be "SEAT: <seat.id>" so the child is
+                     // recognisable in the transcript; the body itself already reached the child
+                     // through the preset, so the prompt may carry the task alone.
+                     // provider/model/effort are NOT in the preset - the host PresetDefinition has
+                     // no model field - so pass model=<seat.model> and
+                     // reasoning_effort=<seat.think === false ? "off" : seat.reasoning_effort>
+                     // (omit when neither applies).
+                     seatHint: "dispatch one seat per subagent call: subagent(name=<seat.id>, agent_preset=seat-<seat.id>, provider=<seat.provider>, model=<seat.model>, prompt='SEAT: <seat.id>' as the FIRST line, then the task). The preset seat-<seat.id> already mounts the seat body as its persona prefix and mounts exactly seat.tools as its tool face (see TOOLING 6.4), so agent_preset is what makes the whitelist real. provider/model/effort are not carried by the preset (the host PresetDefinition has no model field): pass model=<seat.model> and reasoning_effort=<seat.think === false ? 'off' : seat.reasoning_effort> yourself (omit when neither applies). Or assemble the prompt with shared/ptc/seat_prompt.",
                     knowledgeBase: KNOWLEDGE_BASE,
-                    knowledgeHint: "knowledge articles are not listed here; after choosing a taskType, find them with grep or project_files find",
+                    knowledgeHint: "knowledge articles are not listed here; after choosing a taskType, find them with grep or godot-files find",
                     ...(Object.keys(pcfg.taskTypeAliases ?? {}).length > 0 ? { taskTypeAliases: pcfg.taskTypeAliases } : {}),
                 };
                 if (types.length === 0) {
@@ -204,12 +224,20 @@ export function createMetaRouteTool(ctx, cfg) {
                     ? undefined
                     : { ...(await buildPlan(rcfg, base, modelRoot, types, injected)), bootstrapInjected: injected };
                 const skills = types.map((t) => ({ type: t, skill: `.dsh/skills/${t}/SKILL.md`, found: existsSync(join(base, "skills", t, "SKILL.md")) }));
+                // Declared skills (Owner 2026-12-03): plugin skills have no path under
+                // .dsh/skills, so a task type names them and the HARNESS loader resolves
+                // the name. The route never carries a path for these.
+                for (const t of types) {
+                    for (const name of pcfg.skillDeclarations?.[t] ?? []) {
+                        skills.push({ type: t, skill: name, declared: true });
+                    }
+                }
                 return {
                     ...inventory,
                     skills,
                     ...(plan === undefined ? {} : { plan }),
                     nextHint: plan === undefined
-                        ? "call again with taskType=<one of taskTypes> to receive must-read paths"
+                        ? "TYPE MODE REQUIRED: call meta_route with taskType=<one of taskTypes>; the zero-arg inventory is a directory listing, not a route, and a one-off task must not mint a new type"
                         : "read plan.shared and plan.perType[yourType]; each type's manual is a SKILL — open it with the skill tool by name (see skills[]), do not read the file"
                 };
             }
@@ -280,9 +308,13 @@ export function createMetaRouteTool(ctx, cfg) {
                 mustRead,
                 omitted,
                 knowledgeBase: KNOWLEDGE_BASE,
-                knowledgeHint: `papers under ${KNOWLEDGE_BASE}/${taskType} are not preloaded; search them with grep or project_files find`,
+                knowledgeHint: `papers under ${KNOWLEDGE_BASE}/${taskType} are not preloaded; search them with grep or godot-files find`,
                 hint: "open these paths with your native read tool; bodies are not inlined",
                 budgetFiles: rcfg.routeMaxFiles,
+                ...(pcfg.skillDeclarations?.[taskType]?.length ? {
+                    skills: pcfg.skillDeclarations[taskType].map((name) => ({ type: taskType, skill: name, declared: true })),
+                    skillHint: "skills[] carry names only — open them with the skill tool; the harness loader resolves them",
+                } : {}),
             };
         },
     };

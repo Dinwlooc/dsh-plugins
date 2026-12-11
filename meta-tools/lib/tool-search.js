@@ -15,6 +15,7 @@
 // Tools that appear after the freeze stay discoverable through tool_search: the
 // search path reads the live registry, only the listing text is frozen.
 
+import { readFileSync } from "node:fs";
 import { RuntimeConfigStore, ToolSearchConfigSchema } from "./tools/config.js";
 import { ToolSearchEngine } from "./tools/engine.js";
 import { BRIDGE_NAMES, registerBridgeTools } from "./tools/bridge.js";
@@ -24,35 +25,18 @@ import { SDK_SECTION } from "./tools/sdk.js";
 import { PTC_TRANSPORT_TOOL } from "./tools/ptc.js";
 
 /**
- * Tools the catalog lists by NAME ONLY (no description line); everything else keeps
- * its full description. Two Owner criteria (2026-11-13):
- *   1. single-task-type tools — that type routing already explains them
- *      (plugin_manager, plugin_market, list_agents, load_workspace_dependencies,
- *      meta_alias/meta_theme/meta_tasktype, create_worktree, team_task_*);
- *   2. measured call frequency below 50 across ~400 sessions;
- *   3. the block mover (move_block): rare next to copy_block, and the user is told
- *      its name is still listed, so the schema is the only thing lost.
- * Kept with full descriptions on purpose: high-frequency tools, plus the text tools
- * that stay exposed by design (replace_in_files / copy_block / replace_lines /
- * insert_line / delete_lines / find_messages / copy_messages).
+ * Names-only catalog (Owner ruling 2026-12-08): EVERY deferred entry is listed by name
+ * alone. A precise tool name is enough to judge applicability, and the description is
+ * fetched on demand through `tool_describe`, so cold starts stop paying for prose.
+ * This replaces the earlier per-tool allowlist (2026-11-13/11-16), which left most
+ * entries with a description and made the catalog cost depend on curation.
  */
-export const NAMES_ONLY_TOOLS = new Set([
-    "plugin_manager", "plugin_market", "list_agents", "load_workspace_dependencies",
-    "meta_alias", "meta_theme", "meta_tasktype", "create_worktree",
-    "team_task_create", "team_task_list", "team_task_get", "team_task_update",
-    "present", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
-    "list_subagent_models", "get_goal", "update_goal", "job_kill", "job_list",
-    "save_token_expand", "create_goal", "working_directory", "interrupt_agent", "wait_agent",
-    "move_block",
-]);
-
-/** Collapse "- name: description" to "- name" for NAMES_ONLY_TOOLS. Pure. */
-export function collapseNamesOnly(manifest, names = NAMES_ONLY_TOOLS) {
+export function collapseNamesOnly(manifest) {
     if (typeof manifest !== "string" || manifest === "") return manifest;
     const re = /^- ([a-z_][a-z0-9_]*): /;
     return manifest.split("\n").map((line) => {
         const match = re.exec(line);
-        return match && names.has(match[1]) ? "- " + match[1] : line;
+        return match ? "- " + match[1] : line;
     }).join("\n");
 }
 
@@ -82,7 +66,7 @@ const TUNING = {
     maxSearchLimit: 20,
     minCatalogSize: 12,
     configScope: "auto",
-    core: ["todo_write"],
+    core: ["todo_write", "meta_route", "meta_kb", "meta_tasktype", "meta_alias", "meta_theme", "custom_tool", "replace_in_files", "copy_block", "move_block", "replace_lines", "insert_line", "delete_lines", "find_messages", "copy_messages"],
     matcherTimeoutMs: 15000,
     maxWarmTools: 8,
 };
@@ -211,15 +195,65 @@ export function createToolSearch(ctx) {
  * @param {{engine: object, frozen: Map, config: object}} [built] reuse a prepared state (tests)
  * @returns {{engine: object, frozen: Map, config: object}}
  */
-export function installToolSearch(ctx, built = createToolSearch(ctx)) {
+/**
+ * Tools a seat declared in its own seat.json. A seat preset narrows preset-owned rows,
+ * but host-level rows stay visible to every child, so the deferred catalog would
+ * otherwise advertise tools the seat may not use — and a listed tool is, in practice,
+ * a tool the model can reach. Returns undefined for non-seat agents (host dispatch).
+ */
+function seatDeclaredTools(agent) {
+    try {
+        const preset = agent?.session?.header?.agentPreset;
+        if (typeof preset !== "string" || !preset.startsWith(SEAT_PREFIX)) return undefined;
+        const root = agent?.session?.header?.cwd;
+        if (typeof root !== "string" || root === "") return undefined;
+        const path = root + "/.dsh/meta/seats/" + preset.slice(SEAT_PREFIX.length) + "/seat.json";
+        const parsed = JSON.parse(readFileSync(path, "utf8"));
+        const tools = Array.isArray(parsed?.tools) ? parsed.tools : [];
+        if (tools.length === 0) return undefined;
+        return new Set([...tools, ...BRIDGE_NAMES]);
+    } catch {
+        return undefined;
+    }
+}
+/** Cut catalog lines the seat never declared; header and grouping lines survive. */
+function trimManifestForSeat(assembled, agent) {
+    const allowed = seatDeclaredTools(agent);
+    if (allowed === undefined || !Array.isArray(assembled?.contexts)) return assembled;
+    let changed = false;
+    const contexts = assembled.contexts.map((entry) => {
+        if (!entry || entry.name !== MANIFEST_CONTEXT || typeof entry.text !== "string") return entry;
+        const text = entry.text.split("\n").filter((line) => {
+            const match = /^- ([A-Za-z_][\w-]*)/.exec(line);
+            return match === null || allowed.has(match[1]);
+        }).join("\n");
+        if (text === entry.text) return entry;
+        changed = true;
+        return { ...entry, text };
+    });
+    return changed ? { ...assembled, contexts } : assembled;
+}
+/** Seat preset id prefix; mirrors seat-presets.js without importing the registry. */
+const SEAT_PREFIX = "seat-";
+
+export function installToolSearch(ctx, built = createToolSearch(ctx), gate = undefined) {
     const { engine, frozen, config } = built;
-    // The disclosure hook is installed even when another engine still owns the
+    if (gate !== undefined) engine.skillGate = gate;
     // bridge names: freezing is independent of who serves the five tools, and a
     // later unload of that engine must not leave the session without a manifest.
     ctx.effect(() => ctx.on("system-prompt/assemble", async (_assembly, context, next) => {
         const settled = await next();
         if (config.enabled === "off") return settled;
-        const assembled = await engine.assemble(settled, context?.scope);
+        // The disclosure face must be the SESSION's own registry. `scope` only counts as
+        // an agent when it carries a session; without it the engine reads the global
+        // catalog, which lists tools this seat cannot call and bloats every prompt.
+        const agent = context?.scope?.session !== undefined ? context.scope : (context?.agent ?? context?.scope);
+        // A seat declares a short tool list and mounts its own PTC root registry, so the
+        // declarations ARE its face: keep the declared names eager and let every other
+        // tool stay discoverable through the bridge without being listed up front.
+        const seatTools = seatDeclaredTools(agent);
+        const seatFace = seatTools === undefined ? undefined : { eager: seatTools, manifest: false };
+        const assembled = trimManifestForSeat(await engine.assemble(settled, agent, seatFace), agent);
         // Name-only listing runs BEFORE the freeze so the frozen text is the slim one.
         return freezeManifest(applyNamesOnly(assembled), freezeScopeOf(context), frozen);
     }), "dsh-meta-tools: tool-search disclosure");

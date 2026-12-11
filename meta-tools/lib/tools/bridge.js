@@ -67,7 +67,7 @@ export function registerBridgeTools(ctx, deps) {
         })),
         ctx.tools.register(defineTool({
             name: 'tool_call',
-            description: 'Invoke a deferred tool by name with its arguments. The call runs as the real tool: approvals, guards, and events use the real tool name. The tool becomes visible in the context for later turns.',
+            description: 'Invoke a deferred tool by name with its arguments. The call runs as the real tool: approvals, guards, and events use the real tool name. The tool becomes visible in the context for later turns. Unavailable inside run_code: a PTC program cannot start another tool batch.',
             parameters: {
                 name: { type: 'string', required: true },
                 arguments: { type: 'object', additionalProperties: true },
@@ -75,6 +75,12 @@ export function registerBridgeTools(ctx, deps) {
             output: { schema: { type: 'string' }, render: textRender },
             async execute(args, exec) {
                 const { name, arguments: toolArgs } = args;
+                // A PTC program cannot start another tool batch: ctx.tools.execute() runs only
+                // model-direct calls, so a tool_call inside run_code would fail deeper with an
+                // opaque batch error. Name the limitation here, where the model can act on it.
+                if (exec.parent !== undefined) {
+                    return JSON.stringify({ ok: false, error: `tool_call does not work inside run_code (PTC): a program cannot start another tool batch. Call the tool directly with await tools.${name}({ ... }) when it is declared; otherwise run tool_search/tool_describe outside the program first.` });
+                }
                 if (deps.isShadowed !== undefined && await deps.isShadowed(name, exec.agent)) {
                     // Shadowed in this workspace (see ./shadow.js): the tool stays registered
                     // for its owner, but it has no discoverable surface — answer exactly like
@@ -82,10 +88,10 @@ export function registerBridgeTools(ctx, deps) {
                     return JSON.stringify({ ok: false, error: `unknown tool "${name}"` });
                 }
                 if (!(await deps.canCall(name, exec.agent))) {
-                    // The session's tool face is frozen: a tool listed at freeze time that has
-                    // since been unregistered is a STALE ENTRY, not a typo — say so.
+                    // Nothing resolves under this name for this session. Do not claim it was
+                    // ever listed: the freeze keeps listing text, not a record of registrations.
                     if (deps.exists !== undefined && !deps.exists(name, exec.agent)) {
-                        return JSON.stringify({ ok: false, error: `tool "${name}" was present when this session's tool face was frozen but is no longer registered — restart the session to refresh the tool face` });
+                        return JSON.stringify({ ok: false, error: `tool "${name}" is not registered in this session; the tool face is frozen for the session's lifetime, so restart the session if it should exist` });
                     }
                     return JSON.stringify({ ok: false, error: `tool "${name}" is not callable through tool_call` });
                 }

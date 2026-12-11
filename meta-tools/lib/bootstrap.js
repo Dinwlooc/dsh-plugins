@@ -7,8 +7,8 @@
  * knowledge papers (`<字头><三位>-*.md`, see kb.js) are never part of the must-read set.
  *
  * v4 (Owner 2026-11-04): `.dsh/meta/SUBAGENTS.md` (name configurable) is the CHILD-ONLY prompt. Its
- * prototype is the H-seat prompt `.dsh/meta/HIGH.md`, which was hand-dispatched
- * until now. A delegated agent (`session.header.origin === "subagent"`) receives
+ * default is `.dsh/meta/SUBAGENTS.md`: a seat-neutral preamble (SEAT protocol,
+ * never assume H); seat bodies travel in the task prompt instead. A delegated agent (`session.header.origin === "subagent"`) receives
  * that file INSTEAD of the parent's whole prompt set when it exists; with no file
  * the v3.3 ladder stays (children skipped unless `bootstrapSubagents`).
  * Switch: `subagentPrompt` (project file `.dsh/meta/config.json` wins over the
@@ -144,7 +144,7 @@ export function projectAllowsSubagents(dir) {
 const metaTextCache = new Map();
 
 /** Resolve the session workspace: the workingDirectory service first, session cwd second. */
-function dirFor(ctx, session) {
+export function dirFor(ctx, session) {
     try {
         const wd = ctx.get("workingDirectory");
         const dir = typeof wd?.get === "function" ? wd.get(session) : undefined;
@@ -213,23 +213,25 @@ function withSection(assembly, section) {
 
 /**
  * Register the prompt section per agent.
- * The section is disposed with `agent.ctx`; the plugin also keeps the disposer
- * so unloading the plugin removes it even if the agent outlives the plugin.
+ * The section belongs to `agent.ctx` and dies with that agent; unloading this
+ * plugin row does NOT remove it (Owner 2026-12-04: a reload must leave the
+ * Leader with the same injection it had at cold start, not re-inject it).
  *
  * Determinism (Owner 2026-11-06): `agent/created` alone is not reliable — a
  * session that started while the plugin or its services were still mounting
- * silently went without the prompt set, and a reload then injected it mid-session
- * (a full prompt-prefix change). The assemble fallback below closes both gaps:
- * every assembly that lacks the section gets it, with the same text and position.
+ * silently went without the prompt set. The install-time adoption below covers
+ * agents that already exist when the row mounts, and the assemble fallback covers
+ * any assembly that still lacks the section, with the same text and position.
  */
 export function installBootstrap(ctx, cfg) {
     if (cfg.bootstrap === false) return;
     if (typeof ctx?.on !== "function") return; // unit-test / degraded host
-    const owned = new Set();
-    ctx.on("agent/created", ({ agent }) => {
+    const registered = new WeakSet();
+    const register = (agent) => {
+        if (agent === null || typeof agent !== "object" || registered.has(agent)) return;
         let session;
         try {
-            session = agent?.session;
+            session = agent.session;
         } catch {
             return;
         }
@@ -245,18 +247,26 @@ export function installBootstrap(ctx, cfg) {
         rememberWorkspace(dir);
         const section = sectionFor(session, cfg, dir);
         if (section === null) return;
-        let dispose;
         try {
-            dispose = agent.ctx.effect(
+            agent.ctx.effect(
                 () => agent.ctx.systemPrompt.section(section),
                 "dsh-meta-tools: bootstrap section",
             );
         } catch {
-            return;
+            return; // already registered on that agent (a reload re-runs this)
         }
-        owned.add(dispose);
-        agent.ctx.effect(() => () => { owned.delete(dispose); }, "dsh-meta-tools: bootstrap bookkeeping");
-    });
+        registered.add(agent);
+    };
+    ctx.on("agent/created", ({ agent }) => register(agent));
+    // Adopt the agents that exist when the row mounts: a reload must keep the
+    // cold-start injection instead of dropping it and re-injecting mid-session.
+    try {
+        const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
+        const live = typeof agents?.list === "function" ? agents.list() : [];
+        for (const agent of Array.isArray(live) ? live : []) register(agent);
+    } catch {
+        /* a host without the agents service keeps the agent/created path */
+    }
     // Deterministic fallback: any assembly for a session that never received the
     // section (mount race, plugin reload, agent recreated outside this hook) gets
     // it here, with the same text and the same declared order.
@@ -274,12 +284,4 @@ export function installBootstrap(ctx, cfg) {
             return settled;
         }
     }), "dsh-meta-tools: bootstrap fallback");
-    ctx.effect(() => () => {
-        for (const dispose of owned) {
-            try {
-                dispose();
-            } catch { /* already disposed with the agent */ }
-        }
-        owned.clear();
-    }, "dsh-meta-tools: bootstrap disposal");
 }

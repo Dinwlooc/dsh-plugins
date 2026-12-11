@@ -6,11 +6,12 @@
 // in lib/index.js only warns - the whole disclosure integration (bridge tools,
 // manifest, tools:sdk re-render) silently disappears and the tool face stays full.
 //
-// Host 0.2.2-rc.1 moved the PTC SDK renderer out of @deepseek-ai/dsh-tools into
-// @deepseek-ai/dsh-tool-executor-ptc, so the old specifier resolves nothing even
-// when installed. Resolution order per package: bare specifier (a real install),
-// then the host bundle located from process.execPath (same walk as
-// test/host-hooks.mjs).
+// Host 0.2.2-rc.1 first moved the PTC SDK renderer out of @deepseek-ai/dsh-tools
+// into @deepseek-ai/dsh-tool-executor-ptc; later hosts carry it on
+// @deepseek-ai/dsh-tool-registry-ptc and drop the executor package entirely, so a
+// specifier list that stops at the executor resolves nothing. Resolution order per
+// package: bare specifier (a real install), then the host bundle located from
+// process.execPath (same walk as test/host-hooks.mjs).
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -64,7 +65,7 @@ export function loadPeers() {
         const llm = await resolvePackage("@deepseek-ai/dsh-llm");
         const tools = await resolvePackage("@deepseek-ai/dsh-tools");
         let render = null;
-        for (const specifier of ["@deepseek-ai/dsh-tool-executor-ptc", "@deepseek-ai/dsh-tools"]) {
+        for (const specifier of ["@deepseek-ai/dsh-tool-registry-ptc", "@deepseek-ai/dsh-tool-executor-ptc", "@deepseek-ai/dsh-tools"]) {
             let candidate = null;
             try {
                 candidate = await resolvePackage(specifier);
@@ -78,12 +79,12 @@ export function loadPeers() {
         }
         if (typeof llm.ToolCallId !== "function") throw new Error("peer @deepseek-ai/dsh-llm exposes no ToolCallId");
         if (typeof tools.defineTool !== "function") throw new Error("peer @deepseek-ai/dsh-tools exposes no defineTool");
-        if (render === null) throw new Error("no peer exposes renderToolsSdk (checked dsh-tool-executor-ptc, dsh-tools)");
+        if (render === null) throw new Error("no peer exposes renderToolsSdk (checked dsh-tool-registry-ptc, dsh-tool-executor-ptc, dsh-tools)");
         return {
             ToolCallId: llm.ToolCallId,
             defineTool: tools.defineTool,
             renderToolsSdk: render.renderToolsSdk,
-            renderToolsSdkPy: render.renderToolsSdkPy,
+            renderToolsSdkPy: typeof render.renderToolsSdkPy === "function" ? render.renderToolsSdkPy : undefined,
         };
     })();
     return pending;

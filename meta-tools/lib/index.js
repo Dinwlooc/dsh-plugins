@@ -20,25 +20,28 @@
  *
  * v5 (Owner 2026-11-13): the signing tool is removed entirely (no tool, no
  * config key, no revlog writer).
- * v6 (Owner 2026-11-14): no reasoning tool either. The <summary> tag the model
- * writes as visible text is the action record; assistant reasoning blocks are
- * dropped from the outbound request. See lib/reasoning.js.
+ * v6 (Owner 2026-11-14, removed 2026-11-30): no reasoning tool, and no outbound
+ * reasoning rewriting either — the provider owns thinking replay. See README.
  */
 import { Buffer } from "node:buffer";
 import Schema from "@deepseek-ai/schemastery";
 import {
-    metaSettingsState, normalizeConfig, resolveRootCfg, setBootstrapSubagents, setPresetTheme,
-    setSubagentPrompt, setSubagentPromptFile, setThemes,
+    libRoot, metaSettingsState, modelLibraryPath, normalizeAliases, normalizeConfig, resolveModelIdentity, resolveRootCfg, setBootstrapSubagents,
+    setPresetTheme, setSubagentPrompt, setSubagentPromptFile, setThemes, workspaceScopedCfg,
 } from "./library.js";
-import { modelMapProjection } from "./model-map.js";
-import { installBootstrap } from "./bootstrap.js";
+import { modelMapProjection, modelOfSession } from "./model-map.js";
+import { dirFor, installBootstrap } from "./bootstrap.js";
 import { createMetaRouteTool } from "./route.js";
-import { installReasoningSummary } from "./reasoning.js";
 import { createMetaTaskTypeTool } from "./tasktype.js";
 import { createMetaAliasTool } from "./alias.js";
 import { createCustomToolTool } from "./tool-lib.js";
 import { createMetaKbTool } from "./kb.js";
 import { createThemeTool } from "./theme-tool.js";
+import { join } from "node:path";
+import { installSeatPresets, lastSeatPresetReport } from "./seat-presets.js";
+import { ensureLayer } from "./memory.js";
+import { readFileSync } from "node:fs";
+import { createSkillGate, installSkillVisibility } from "./skill-visibility.js";
 
 export const name = "dsh-meta-tools";
 // sessionProjections is REQUIRED — the model map is the plugin's spine; without
@@ -84,7 +87,7 @@ export const Config = Schema.object({
     routeMaxFiles: Schema.natural().default(40), // route listing cap — deliberately NOT model-editable
     // v3.1 (Owner ask 2026-10-31): the zero-arg inventory also lists every type's
     // must-read paths, so a cold start usually needs ONE meta_route call.
-    inventoryPlan: Schema.boolean().default(true),
+    inventoryPlan: Schema.boolean().default(false),
     // v3.2 (Owner 2026-10-31): .dsh/public/meta/*.md are must-read for EVERY task
     // type, so they are injected into the system prompt per agent instead of being
     // re-read. bootstrapMaxChars caps the injected text (0 = no cap).
@@ -97,11 +100,6 @@ export const Config = Schema.object({
     subagentPrompt: Schema.boolean().default(true),
     // v4: the FILE NAME is Owner config, editable in the Meta-tools settings column.
     subagentPromptFile: Schema.string().default("SUBAGENTS.md"),
-    // Reasoning strip (Owner 2026-11-14): assistant reasoning blocks are dropped
-    // from the outbound request. reasoningKeepChars: 0 = drop the whole block;
-    // >0 = keep that many characters (costs cached-input tokens).
-    reasoningStrip: Schema.boolean().default(true),
-    reasoningKeepChars: Schema.number().default(0),
     // custom_tool (v7): auto docs for .dsh/custom_tools. A page longer than
     // custToolOutlineChars comes back as an outline so it is not dumped whole.
     custToolOutlineChars: Schema.natural().default(4000),
@@ -111,6 +109,8 @@ export const Config = Schema.object({
     // not a registered task type is reported as unclassified, never silently accepted.
     custToolSharedDirs: Schema.string().default("shared"),
     presetTheme: Schema.string().volatile(),
+    // Group → tool-name patterns, injected after a successful `skill` call (see lib/skill-visibility.js).
+    skillVisibility: Schema.dict(Schema.array(Schema.string())).default({}),
     themes: Schema.dict(Schema.object({ taskTypes: Schema.array(Schema.string()) })).volatile(),
 });
 
@@ -121,16 +121,18 @@ const ROUTE_SECTION = {
     // tool descriptions (read at call time); library upkeep uses native read/write/edit.
     text: [
         "## Meta library (this workspace)",
-        "`.dsh/` holds this workspace's per-model prompt and knowledge library. At the start of a task, call `meta_route` with no arguments for the task types, then once more with your type for the must-read paths and open them with the native read tool. Papers are not preloaded — find them with grep or project_files find. The workspace's reusable scripts (`.dsh/custom_tools`) are reachable through `custom_tool` by task type; do not open their sources to find out what they do. Every other mechanism is described by its own tool.",
+        "`.dsh/` holds this workspace's per-model prompt and knowledge library. At the start of a task, call `meta_route` with no arguments for the task types, then once more with your type for the must-read paths and open them with the native read tool. Papers are not preloaded — find them with grep or godot-files find. The workspace's reusable scripts (`.dsh/custom_tools`) are reachable through `custom_tool` by task type; do not open their sources to find out what they do. Every other mechanism is described by its own tool. Expert seats are registered under `.dsh/meta/seats/<id>/`; `meta_route` lists them, and dispatching one means `subagent` with that seat's provider/model and a prompt that starts with `SEAT: <id>` (assemble it with `shared/ptc/seat_prompt`).",
     ].join("\n"),
 };
 
 export function apply(ctx, rawConfig) {
     const cfg = normalizeConfig(rawConfig);
     if (cfg.enabled === false) return;
-
+    // Skill-gated tool face (Owner 2026-12-08): a packaged group stays registered and
+    // callable from run_code but leaves every discovery surface until its skill loads.
+    const skillGate = createSkillGate(cfg);
+    ctx.effect(() => installSkillVisibility(ctx, skillGate), "dsh-meta-tools: skill visibility");
     ctx.sessionProjections.register(modelMapProjection);
-
     // System-prompt pointer (own effect so a missing service cannot take the tools down).
     ctx.effect(() => ctx.systemPrompt.section(ROUTE_SECTION), "dsh-meta-tools: route section");
 
@@ -144,7 +146,7 @@ export function apply(ctx, rawConfig) {
     // cannot resolve the peer packages must not take the whole plugin down.
     ctx.effect(() => {
         import("./tool-search.js")
-            .then(({ installToolSearch }) => installToolSearch(ctx))
+            .then(({ installToolSearch }) => installToolSearch(ctx, undefined, skillGate))
             .catch((error) => {
                 try { ctx.logger?.warn?.("dsh-meta-tools: tool-search unavailable: " + (error?.message ?? error)); } catch { /* best-effort */ }
             });
@@ -153,7 +155,6 @@ export function apply(ctx, rawConfig) {
 
     // Model-facing tools (v3: no read ledger, no hooks, no registration).
     ctx.effect(() => ctx.tools.register(createMetaRouteTool(ctx, cfg)), "dsh-meta-tools: meta_route");
-    ctx.effect(() => installReasoningSummary(ctx, cfg), "dsh-meta-tools: reasoning summary");
     overlayStored('meta-tools', SETTINGS_FIELDS, cfg);
     ctx.effect(() => ctx.webServer.register({
         kind: 'exact',
@@ -167,6 +168,56 @@ ctx.effect(() => ctx.tools.register(createMetaTaskTypeTool(ctx, cfg)), "dsh-meta
     ctx.effect(() => ctx.tools.register(createCustomToolTool(ctx, cfg)), "dsh-meta-tools: custom_tool");
     ctx.effect(() => ctx.tools.register(createMetaKbTool(ctx, cfg)), "dsh-meta-tools: meta_kb");
 
+    // Seat tool faces (Owner 2026-12-03): one Agent preset per seat whose
+    // seat.json declares `tools`, so the declared face is structural instead of
+    // a dispatch-side promise. Feature-detected: a host without `agentPresets`
+    // keeps every other feature. Affects NEW child agents only.
+    ctx.effect(() => {
+        const ensure = (dir) => {
+            try {
+                if (typeof dir === "string" && dir !== "") installSeatPresets(ctx, join(dir, ".dsh"));
+            } catch (error) {
+                try { ctx.logger?.warn?.("dsh-meta-tools: seat presets unavailable: " + (error?.message ?? error)); } catch { /* best-effort */ }
+            }
+        };
+        let off;
+        try {
+            off = ctx.on?.("agent/created", ({ agent }) => ensure(dirFor(ctx, agent?.session)));
+        } catch { off = undefined; }
+        // Boot attempt: the plugin cwd is the workspace only when the host was started there.
+        ensure(workspaceScopedCfg(cfg).root ?? process.cwd());
+        return () => { try { off?.(); } catch { /* best-effort */ } };
+    }, "dsh-meta-tools: seat presets");
+
+    // Attention statistics layer (Owner ruling 2026-12-05): every model library
+    // owns a merge point for its attention-lapse events. It is a required
+    // meta-layer part of an integrated meta-tools deployment; the plugin only
+    // guarantees the file exists (cold start never reads it, maintenance happens
+    // at close-out through bin/attention.mjs).
+    const aliasesOf = (dir) => {
+        try {
+            const raw = JSON.parse(readFileSync(join(dir, ".dsh", "meta", "config.json"), "utf8"));
+            return normalizeAliases(raw?.modelAliases);
+        } catch { return {}; }
+    };
+    ctx.effect(() => {
+        const ensureMemory = (dir, agent) => {
+            try {
+                const model = modelOfSession(ctx, agent?.session);
+                if (typeof model !== "string" || model === "") return;
+                const identity = resolveModelIdentity(aliasesOf(dir), model).identity;
+                const modelDir = modelLibraryPath(join(dir, ".dsh"), identity);
+                ensureLayer(modelDir, identity);
+            } catch (error) {
+                try { ctx.logger?.warn?.("dsh-meta-tools: attention layer unavailable: " + (error?.message ?? error)); } catch { /* best-effort */ }
+            }
+        };
+        let off;
+        try { off = ctx.on?.("agent/created", ({ agent }) => ensureMemory(dirFor(ctx, agent?.session), agent)); } catch { off = undefined; }
+        return () => { try { off?.(); } catch { /* best-effort */ } };
+    }, "dsh-meta-tools: attention layer");
+
+
     // Settings UI channel: the client settings column polls this route (godot-creator-ui pattern).
     ctx.effect(() => {
         const disposeRoute = ctx.webServer.register({
@@ -176,7 +227,7 @@ ctx.effect(() => ctx.tools.register(createMetaTaskTypeTool(ctx, cfg)), "dsh-meta
                 try {
                     assertTrustedRequest(req);
                     if (req.method === "GET") {
-                        sendJson(res, 200, await metaSettingsState(cfg));
+                        sendJson(res, 200, { ...(await metaSettingsState(cfg)), seatPresets: lastSeatPresetReport() });
                         return;
                     }
                     if (req.method === "POST") {
@@ -225,13 +276,11 @@ import { overlayStored, handleSettings } from '../settings.js';
 
 /** Settings surface for the Web UI (persisted at ~/.dsh/meta-tools/config.json). */
 export const SETTINGS_FIELDS = Object.freeze([
-    { key: 'enabled', type: 'boolean', label: '总开关', hint: '关掉后路由工具仍注册，但不再注入提示词。' },
-    { key: 'inventoryPlan', type: 'boolean', label: '清单计划', hint: '路由清单附带必读路径计划。' },
+    { key: 'enabled', type: 'boolean', label: '总开关', hint: '关：插件整体不加载——路由、custom_tool、kb 等工具与提示词注入都不注册；改动需重载或重启会话后生效，运行中关闭不会立即注销已注册工具。' },
+    { key: 'inventoryPlan', type: 'boolean', label: '清单计划（默认关）', hint: '关：零参 meta_route 只给目录级清单，必须再传 taskType；开：零参一并返回各类型必读路径计划，内容会明显变大。' },
     { key: 'bootstrap', type: 'boolean', label: '启动注入', hint: '会话创建时注入 public/meta 正文。' },
     { key: 'bootstrapMaxChars', type: 'number', min: 0, max: 500000, label: '注入上限字符' },
-    { key: 'bootstrapSubagents', type: 'boolean', label: '子代理也注入' },
-    { key: 'reasoningStrip', type: 'boolean', label: '抹去思考', hint: '开：出站请求删除 assistant 的 reasoning 块。关掉摘要协议、只开这项 = 纯失忆模式（用于验证是否降智）。' },
-    { key: 'reasoningKeepChars', type: 'number', min: 0, max: 100000, label: '思考保留字符', hint: '0=整块丢弃（当前默认）；>0=保留 reasoning 块但截断正文到该长度，签名一并清除。' },
+    { key: 'bootstrapSubagents', type: 'boolean', label: '子代理也注入', hint: '无子代理专用前言时，保留旧行为：子代理也收父会话的 public/meta 正文。' },
     { key: 'routeMaxFiles', type: 'number', min: 1, max: 500, label: '路由列文件上限' },
     { key: 'scaffold', type: 'enum', options: [{ value: 'fill', label: '仅补缺失目录' }, { value: 'off', label: '不预填' }], label: '目录预填', hint: '只补缺失目录，不动已有文件。' },
     { key: 'root', type: 'string', clearOnEmpty: true, label: '库根目录', hint: '留空=跟随会话工作目录；填错会整体指向别处。' },

@@ -7,9 +7,13 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import "./memory.test.mjs";
+import "./seat.test.mjs";
+import "./skill-visibility.test.mjs";
+import "./tool-search.test.mjs";
+import "./names-only.test.mjs";
 import { createMetaRouteTool } from "../lib/route.js";
 import { BOOTSTRAP_SECTION, SUBAGENT_SECTION, installBootstrap, loadMetaBootstrap, loadSubagentPrompt } from "../lib/bootstrap.js";
-import { installReasoningSummary, routeEnabled } from "../lib/reasoning.js";
 import { createMetaTaskTypeTool } from "../lib/tasktype.js";
 import { createMetaAliasTool } from "../lib/alias.js";
 import { modelMapProjection } from "../lib/model-map.js";
@@ -44,8 +48,6 @@ const cfg = normalizeConfig({ root: workspace, presets: [{ theme: "t", taskTypes
 await check("normalizeConfig defaults (v3)", () => {
     const c = normalizeConfig(undefined);
     assert.equal(c.scaffold, "fill");
-    assert.equal(c.reasoningStrip, true);
-    assert.equal(c.reasoningKeepChars, 0);
     assert.equal(c.routeMaxFiles, 40);
     // the route list stays the Owner-typed string; routeEnabled parses it
 });
@@ -195,6 +197,25 @@ await check("taskTypeAliases: 业务 routes to business, and the canonical name 
     assert.deepEqual(bad.taskTypeAliases, { "业务": "business" }, "a rejected type still reports the aliases");
     await writeFile(join(metaDir, "config.json"), JSON.stringify({ version: 1 }), "utf8");
 });
+await check("skillDeclarations: a type names skills, the route carries names and no path", async () => {
+    const metaDir = join(workspace, ".dsh", "meta");
+    await mkdir(metaDir, { recursive: true });
+    await writeFile(join(metaDir, "config.json"), JSON.stringify({
+        version: 1,
+        skillDeclarations: { business: ["godot-ai-orchestration", "godot-ai-orchestration", "", 5], "no-such-type": ["x"] },
+    }), "utf8");
+    const tool = createMetaRouteTool({ sessionProjections: ctx.sessionProjections, get: () => undefined }, cfg);
+    const inv = await tool.execute({}, exec);
+    const declared = inv.skills.filter((s) => s.declared);
+    assert.deepEqual(declared, [{ type: "business", skill: "godot-ai-orchestration", declared: true }], "dupes and junk drop, inactive types stay out");
+    assert.equal(declared[0].found, undefined, "a declared skill carries no found flag - there is no path to check");
+    const routed = await tool.execute({ taskType: "business" }, exec);
+    assert.deepEqual(routed.skills, [{ type: "business", skill: "godot-ai-orchestration", declared: true }]);
+    assert.ok(String(routed.skillHint).includes("skill tool"));
+    const plain = await tool.execute({ taskType: "plugin" }, exec);
+    assert.equal(plain.skills, undefined, "types without declarations keep the old shape");
+    await writeFile(join(metaDir, "config.json"), JSON.stringify({ version: 1 }), "utf8");
+});
 await check("meta_route inventory provisions with session root (no registry.json, no constants)", async () => {
     const routeCtx = { sessionProjections: ctx.sessionProjections, get: () => undefined };
     const tool = createMetaRouteTool(routeCtx, cfg);
@@ -203,7 +224,7 @@ await check("meta_route inventory provisions with session root (no registry.json
     assert.equal(inv.model, "glm-5.3-flash");
     assert.equal(inv.modelDir, ".dsh/glm/glm-5.3-flash");
     assert.ok(inv.taskTypes.includes("business"));
-    assert.ok(Array.isArray(inv.skills) && inv.skills.length === inv.taskTypes.length, "skills[] covers every routable type");
+    assert.ok(Array.isArray(inv.skills) && inv.skills.filter((s) => !s.declared).length === inv.taskTypes.length, "skills[] covers every routable type");
     for (const s of inv.skills) {
         assert.ok(s.skill.startsWith(".dsh/skills/") && s.skill.endsWith("/SKILL.md"), "skill path shape");
         assert.equal(typeof s.found, "boolean", "found flag is boolean");
@@ -410,14 +431,15 @@ await check("v3.1: inventory carries every type's path plan (paths only)", async
     await writeFile(join(workspace, ".dsh", "public", "business", "细则.md"), "# 细则\n正文", "utf8");
     await writeFile(join(workspace, ".dsh", "public", "business", "J007-paper.md"), "# 0001\n正文", "utf8");
     const planCtx = { sessionProjections: ctx.sessionProjections, get: () => undefined };
-    const tool = createMetaRouteTool(planCtx, cfg);
+    const planCfg = normalizeConfig({ root: workspace, inventoryPlan: true, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
+    const tool = createMetaRouteTool(planCtx, planCfg);
     const inv = await tool.execute({}, exec);
-    assert.ok(inv.plan, "inventory must carry the plan by default");
+    assert.ok(inv.plan, "inventory must carry the plan when opted in");
     // v3.2: public/meta bodies are injected into the system prompt, so the plan
     // must NOT list them again (double payment).
     assert.equal(inv.plan.bootstrapInjected, true);
     assert.ok(!inv.plan.shared.some((p) => p.endsWith("public/meta/META策略.md")), "injected files are not re-listed");
-    const noInject = normalizeConfig({ root: workspace, bootstrap: false, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
+    const noInject = normalizeConfig({ root: workspace, bootstrap: false, inventoryPlan: true, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
     const plain = await createMetaRouteTool(planCtx, noInject).execute({}, exec);
     assert.equal(plain.plan.bootstrapInjected, false);
     assert.ok(plain.plan.shared.some((p) => p.endsWith("public/meta/META策略.md")), "without bootstrap the plan carries public/meta");
@@ -430,11 +452,12 @@ await check("v3.1: inventory carries every type's path plan (paths only)", async
     }
     const rendered = tool.output.render({}, inv)[0].text;
     assert.ok(rendered.includes("shared:") && rendered.includes("business:"), "render must surface the plan");
-    // kill switch: inventoryPlan false keeps the old two-call flow
-    const offCfg = normalizeConfig({ root: workspace, inventoryPlan: false, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
+    // default: the zero-arg inventory stays small; type mode is explicit
+    const offCfg = normalizeConfig({ root: workspace, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
     const off = await createMetaRouteTool(planCtx, offCfg).execute({}, exec);
-    assert.equal(off.plan, undefined, "inventoryPlan:false must not carry the plan");
-    assert.ok(String(off.nextHint).includes("taskType"), "old nextHint survives");
+    assert.equal(off.plan, undefined, "inventoryPlan must default to off");
+    assert.equal(off.routeMode, "type", "inventory must declare type mode");
+    assert.ok(String(off.nextHint).includes("taskType"), "nextHint must demand taskType");
 });
 
 await check("v3.2: loadMetaBootstrap injects bodies, skips revlogs and papers", async () => {
@@ -480,6 +503,44 @@ await check("v3.2: installBootstrap registers a per-agent section", async () => 
     const off = [];
     installBootstrap({ get: () => undefined, on: (n, fn) => off.push(fn), effect: (fn) => fn() }, normalizeConfig({ root: workspace, bootstrap: false }));
     assert.equal(off.length, 0, "bootstrap:false must not register anything");
+});
+
+await check("v4: a reload keeps the Leader's section instead of re-injecting it", async () => {
+    const disposers = [];
+    const live = [];
+    const fakeCtx = {
+        get: (name) => (name === "workingDirectory" ? { get: () => workspace }
+            : name === "agents" ? { list: () => live } : undefined),
+        on: () => () => {},
+        effect: (fn) => { const dispose = fn(); if (typeof dispose === "function") disposers.push(dispose); return dispose; },
+    };
+    const sections = [];
+    const agent = {
+        session: { id: "s" },
+        ctx: { effect: (fn) => fn(), systemPrompt: { section: (s) => { sections.push(s); return () => {}; } } },
+    };
+    live.push(agent);
+    installBootstrap(fakeCtx, normalizeConfig({ root: workspace }));
+    assert.equal(sections.length, 1, "an agent that already exists is adopted at install");
+    assert.equal(sections[0].name, BOOTSTRAP_SECTION);
+    for (const dispose of disposers) dispose();
+    assert.equal(sections.length, 1, "unloading the row must not dispose the agent's section");
+
+    // A reload runs the same install again: the host throws on a duplicate name,
+    // and that throw must stay inside the plugin.
+    const dupCtx = {
+        get: (name) => (name === "workingDirectory" ? { get: () => workspace }
+            : name === "agents" ? { list: () => [{ session: { id: "s" }, ctx: { effect: (fn) => fn(), systemPrompt: { section: () => { throw new Error("duplicate section"); } } } }] } : undefined),
+        on: () => () => {},
+        effect: (fn) => fn(),
+    };
+    let threw = false;
+    try {
+        installBootstrap(dupCtx, normalizeConfig({ root: workspace }));
+    } catch {
+        threw = true;
+    }
+    assert.equal(threw, false, "a duplicate registration is swallowed, never thrown");
 });
 
 
@@ -610,118 +671,6 @@ await check("v4: session-less settings scope to the last session workspace", asy
     assert.equal(st.subagentPromptPresent, true);
     await rm(join(dir, "config.json"), { force: true });
     await rm(join(dir, "SUBAGENTS.md"), { force: true });
-});
-
-
-// ---- v7 (Owner 2026-11-14): reasoningStrip only; the summary protocol is gone ----
-await check("reasoning strip: route gate", () => {
-    assert.equal(routeEnabled({}, "p", "m"), true);
-    assert.equal(routeEnabled({ reasoningStrip: false }, "p", "m"), false);
-});
-
-await check("reasoning summary: protocol prompt appended once, reasoning stripped", async () => {
-    const handlers = new Map();
-    class Svc {
-        streamWithRegistration(options) { return options; }
-        stream(options) { return this.streamWithRegistration(options); }
-    }
-    const service = new Svc();
-    const rctx = {
-        on: (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name); },
-        inject: (_names, cb) => { cb({ get: () => service, effect: (fn) => fn() }); },
-    };
-    const rcfg = normalizeConfig({ root: workspace });
-    const dispose = installReasoningSummary(rctx, rcfg);
-    const pre = handlers.get("agent/pre-step");
-    const injected = [];
-    const agent = { session: { id: "reason-s2" }, options: { provider: "p", model: "m" }, inject: (m) => injected.push(m) };
-    const signal = { aborted: false };
-    const step = (n) => pre({ agent, turn: 1, step: n, signal, messages: injected }, () => ({ kind: "enter" }));
-
-    await step(1);
-    const original = { role: "assistant", content: [{ type: "reasoning", text: "secret" }, { type: "tool-call", id: "c1", name: "x", arguments: "{}" }] };
-    const req = service.stream({
-        sessionId: "reason-s2", signal, provider: "p", model: "m",
-        messages: [
-            { role: "user", content: [{ type: "text", text: "hi" }] },
-            original,
-            { role: "tool", toolCallId: "c1", content: [{ type: "text", text: "ok" }] },
-        ],
-    });
-    assert.equal(original.content.length, 2, "input message is not mutated");
-    assert.deepEqual(req.messages[1].content.map((b) => b.type), ["tool-call"], "reasoning block is gone");
-    assert.equal(JSON.stringify(req.messages).includes("secret"), false, "reasoning text never reaches the wire");
-    assert.equal(req.messages[1].source.replayState, undefined, "native replay envelope is dropped with its block");
-
-    // v7: the summary protocol is gone. Stripping stands alone: nothing is
-    // injected, and the request carries no hand-over text.
-    assert.equal(injected.length, 0, "no protocol injected");
-    assert.equal(req.messages.filter((m) => m.source?.kind === "reasoning-summary-protocol").length, 0, "not in the projection");
-    assert.equal(JSON.stringify(req.messages).includes("<summary>"), false, "no protocol text anywhere");
-
-    await step(2);
-    assert.equal(injected.length, 0, "still nothing on the next step");
-
-    // the host deep-freezes the request; the projection must not depend on mutation
-    const frozenOptions = Object.freeze({
-        sessionId: "reason-s2", signal, provider: "p", model: "m",
-        messages: Object.freeze([
-            Object.freeze({ role: "assistant", content: Object.freeze([{ type: "reasoning", text: "only" }]) }),
-            Object.freeze({ role: "user", content: Object.freeze([{ type: "text", text: "go on" }]) }),
-        ]),
-    });
-    const frozenResult = service.streamWithRegistration(frozenOptions, { prepared: true });
-    assert.notEqual(frozenResult, frozenOptions, "a NEW options object is returned for a frozen request");
-    assert.deepEqual(frozenResult.messages[0].content, [], "the turn is kept, only its reasoning block is gone");
-    dispose();
-});
-
-await check("reasoning summary: keep>0 truncates instead of dropping", async () => {
-    const handlers = new Map();
-    class Svc {
-        streamWithRegistration(options) { return options; }
-        stream(options) { return this.streamWithRegistration(options); }
-    }
-    const service = new Svc();
-    const rctx = {
-        on: (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name); },
-        inject: (_names, cb) => { cb({ get: () => service, effect: (fn) => fn() }); },
-    };
-    const cfgKeep = normalizeConfig({ root: workspace });
-    cfgKeep.reasoningKeepChars = 5;
-    const dispose = installReasoningSummary(rctx, cfgKeep);
-    const agent = { session: { id: "reason-s3" } };
-    const signal = { aborted: false };
-    await handlers.get("agent/pre-step")({ agent, turn: 1, step: 1, signal }, () => ({ kind: "enter" }));
-    const req = service.stream({
-        sessionId: "reason-s3", signal, provider: "p", model: "m",
-        messages: [{ role: "assistant", content: [{ type: "reasoning", text: "0123456789" }, { type: "tool-call", id: "c", name: "x", arguments: "{}" }] }],
-    });
-    const blocks = req.messages[0].content;
-    assert.deepEqual(blocks.map((b) => b.type), ["reasoning", "tool-call"]);
-    assert.equal(blocks[0].text, "01234", "truncated to the configured length");
-    dispose();
-});
-
-await check("reasoning summary: disabled passes the request through by identity", async () => {
-    const handlers = new Map();
-    class Svc {
-        streamWithRegistration(options) { return options; }
-        stream(options) { return this.streamWithRegistration(options); }
-    }
-    const service = new Svc();
-    const rctx = {
-        on: (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name); },
-        inject: (_names, cb) => { cb({ get: () => service, effect: (fn) => fn() }); },
-    };
-    const off = normalizeConfig({ root: workspace, reasoningSummary: false, reasoningStrip: false });
-    const dispose = installReasoningSummary(rctx, off);
-    const agent = { session: { id: "reason-s4" } };
-    const signal = { aborted: false };
-    await handlers.get("agent/pre-step")({ agent, turn: 1, step: 1, signal }, () => ({ kind: "enter" }));
-    const passthrough = { sessionId: "reason-s4", signal, provider: "p", model: "m", messages: [] };
-    assert.equal(service.streamWithRegistration(passthrough, { prepared: true }), passthrough);
-    dispose();
 });
 
 

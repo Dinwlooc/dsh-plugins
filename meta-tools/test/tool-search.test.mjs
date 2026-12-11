@@ -19,7 +19,7 @@ const makeTools = () => {
         shrink: (n) => { schemas = schemas.slice(0, n); },
         get: () => schemas,
         ctx: {
-            tools: { schemas: () => schemas.map((s) => ({ ...s })), get: (n) => schemas.find((s) => s.name === n), execute: async () => ({}) },
+            tools: { getAll: () => schemas.map((s) => ({ ...s })), get: (n) => schemas.find((s) => s.name === n), execute: async () => ({}) },
             logger: { warn() {} },
             on() {},
         },
@@ -97,7 +97,7 @@ ok("duplicate catalogs collapsed", deduped.contexts.filter((c) => c.name === "to
 const effects = [];
 const registered = [];
 const fakeCtx = {
-    tools: { schemas: () => [], get: () => undefined, execute: async () => ({}), register: (tool) => { registered.push(tool.name); return () => {}; } },
+    tools: { getAll: () => [], get: () => undefined, execute: async () => ({}), register: (tool) => { registered.push(tool.name); return () => {}; } },
     logger: { warn() {} },
     on: () => () => {},
     effect: (fn, label) => { effects.push(label); return fn(); },
@@ -111,7 +111,7 @@ let registeredOnClash = 0;
 let clashEffects = 0;
 let clashHooks = 0;
 const clashCtx = {
-    tools: { schemas: () => [], get: (n) => (n === "tool_search" ? {} : undefined), execute: async () => ({}), register: () => { registeredOnClash++; return () => {}; } },
+    tools: { getAll: () => [], get: (n) => (n === "tool_search" ? {} : undefined), execute: async () => ({}), register: () => { registeredOnClash++; return () => {}; } },
     logger: { warn() {} },
     on: () => { clashHooks++; return () => {}; },
     effect: (fn) => { clashEffects++; return fn(); },
@@ -173,6 +173,39 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
     const value = await call.execute({ name: "glob", arguments: {} }, { callId: "c1", agent: undefined });
     const parsed = JSON.parse(value);
     ok("nested failure is explained, not echoed", parsed.ok === false && /call the tool directly/.test(parsed.error), value);
+    // A program call (parent token set) is refused before the nested batch: no execute()
+    // attempt, and the message names the PTC limit rather than a batch error.
+    let nestedAttempts = 0;
+    ctx.tools.execute = async () => { nestedAttempts++; throw new Error("Tool batch execution failed"); };
+    const ptcValue = await call.execute({ name: "glob", arguments: {} }, { callId: "c2", agent: undefined, parent: Symbol("program") });
+    const ptcParsed = JSON.parse(ptcValue);
+    ok("program call names the PTC limit", ptcParsed.ok === false && /inside run_code/.test(ptcParsed.error) && nestedAttempts === 0, ptcValue);
 }
-console.log(out.join("\n"));
+
+// 9. seat face: the eager override trims the SDK and suppresses the catalog
+{
+    const names = ["read", "write", "edit", "grep", "glob", "pwsh", "job_output", "godot-files"];
+    for (const bridge of ["tool_search", "tool_describe", "tool_call"]) names.push(bridge);
+    const seatSchemas = names.map((n) => ({ name: n, description: "d " + n, parameters: { type: "object", properties: {} } }));
+    for (let i = 0; i < 20; i++) seatSchemas.push({ name: "mcp__srv__tool_" + i, description: "d", parameters: { type: "object", properties: {} } });
+    const sdkText = "interface ToolArgsMap {\n" + seatSchemas.map((s) => "  " + s.name + ": { a?: string; };").join("\n")
+        + "\n}\ninterface ToolOutputMap {\n" + seatSchemas.map((s) => "  " + s.name + ": unknown;").join("\n") + "\n}";
+    const ptcAssembly = () => ({
+        sections: [{ name: "tools:ptc-only", text: "only run_code" }, { name: "tools:sdk", text: sdkText }],
+        tools: [{ name: "run_code" }],
+        contexts: [],
+    });
+    const seatCtx = { tools: { getAll: () => seatSchemas.map((s) => ({ ...s })), get: () => undefined }, logger: { warn() {} }, on() {} };
+    const seatEngine = createToolSearch(seatCtx);
+    const seatScope = { session: { id: "seat1", header: { cwd: process.cwd() } } };
+    const trimmed = await seatEngine.engine.assemble(ptcAssembly(), seatScope, { eager: new Set(["read", "write"]), manifest: false });
+    const declared = trimmed.sections.find((s) => s.name === "tools:sdk").text;
+    ok("seat face keeps the declared names", declared.includes("read:") && declared.includes("write:"));
+    ok("seat face drops undeclared host tools", !declared.includes("mcp__srv__tool_0"));
+    ok("seat face keeps the bridge declarations", declared.includes("tool_search:") && declared.includes("tool_describe:"));
+    ok("seat face adds no catalog", !trimmed.contexts.some((c) => c.name === "tool-search:catalog"));
+    const untrimmed = await seatEngine.engine.assemble(ptcAssembly(), seatScope, { eager: new Set(["read", "write"]) });
+    ok("control: without suppression the catalog returns", untrimmed.contexts.some((c) => c.name === "tool-search:catalog"));
+}
+// 10. skill gate: a packaged group leaves the catalog until its skill loads; the unlock
 console.log("RESULT tool-search-fixtures: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length + (real ? " (host modules)" : " (stubs)"));

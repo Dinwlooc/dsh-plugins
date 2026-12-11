@@ -28,13 +28,21 @@ window.__ModuleLoader__.load({
             zh: {
                 section: "Meta-tools 配置",
                 title: "Meta-tools",
-                subtitle: "元层库（.dsh）的工具与服务配置：路由/注入开关、推理摘要、库主题预设。改动即时生效，不需要重装插件。",
+                subtitle: "元层库（.dsh）的工具与服务配置：路由与注入开关、子代理前言、注册席位、库主题预设。改动即时生效，不需要重装插件。",
                 subagentPromptTitle: "子代理专用提示词",
                 subagentFileTitle: "提示词文件名",
                 subagentFileHint: "…/.dsh/meta/ 下的文件名（单个 .md，不可写路径；非法名回退 SUBAGENTS.md）",
                 subagentFilePresent: "已检测到文件，子代理收到该提示词",
                 subagentFileMissing: "未检测到文件：子代理当前不会收到任何提示词",
-                subagentPromptHint: "开启后，子代理改为注入 .dsh/meta/ 下指定文件的正文（默认 SUBAGENTS.md，可在本栏改名），并整体替换父会话的提示词集；文件名与是否检测到文件都在本栏可见。只影响新建子代理，主会话始终注入。",
+                subagentPromptHint: "开启后，子代理改为注入 .dsh/meta/ 下指定文件的正文（默认 SUBAGENTS.md，可在本栏改名），并整体替换父会话的提示词集。该文件是全英文前言，声明 SEAT: <id> 协议：席位正文随任务提示词下发，缺 SEAT 标记即 SEAT-UNKNOWN。只影响新建子代理，主会话始终注入。",
+                knobsTitle: "开关与数值",
+                seatsTitle: "注册席位",
+                seatsHint: "席位注册在 .dsh/meta/seats/<id>/：seat.json 写模型与用途，SEAT.md 写正文；派单时正文随提示词下发，不在此处编辑。",
+                noSeats: "（尚未注册席位）",
+                seatMissing: "正文缺失",
+                subagentInjectOff: "注入关闭：子代理只收任务提示词，席位正文随派单下发",
+                knobOn: "已开",
+                knobOff: "已关",
                 on: "ON",
                 off: "OFF",
                 loading: "读取中…",
@@ -63,13 +71,21 @@ window.__ModuleLoader__.load({
             en: {
                 section: "Meta Tools",
                 title: "Meta-tools",
-                subtitle: "Tools and services for the meta library (.dsh): routing/injection switches, the reasoning summary and theme presets. Changes apply immediately; no reinstall needed.",
+                subtitle: "Tools and services for the meta library (.dsh): routing and injection switches, the subagent preamble, registered seats and theme presets. Changes apply immediately; no reinstall needed.",
                 subagentPromptTitle: "Subagent-only prompt",
                 subagentFileTitle: "Prompt file name",
                 subagentFileHint: "a single .md name under …/.dsh/meta/ (no path; an invalid name falls back to SUBAGENTS.md)",
                 subagentFilePresent: "file found — children receive this prompt",
                 subagentFileMissing: "file missing — children currently receive no prompt",
-                subagentPromptHint: "ON: delegated children are injected with the file under .dsh/meta/ (default SUBAGENTS.md, renameable in this column) instead of the parent prompt set. The column also shows whether the file exists. Applies to newly created children; the main agent is always injected.",
+                subagentPromptHint: "ON: children receive the configured file under .dsh/meta/ (default SUBAGENTS.md) instead of the parent prompt set. That file is the English preamble declaring the SEAT: <id> protocol; the seat body arrives in the task prompt, and a missing SEAT marker means SEAT-UNKNOWN. Applies to newly created children; the main agent is always injected.",
+                knobsTitle: "Switches and values",
+                seatsTitle: "Registered seats",
+                seatsHint: "Seats live in .dsh/meta/seats/<id>/: seat.json holds model and purpose, SEAT.md holds the body. The body travels in the dispatch prompt and is edited as a file, not here.",
+                noSeats: "(no seats registered)",
+                seatMissing: "body missing",
+                subagentInjectOff: "Injection off: children receive only the task prompt; the seat body travels with the dispatch",
+                knobOn: "ON",
+                knobOff: "OFF",
                 on: "ON",
                 off: "OFF",
                 loading: "Loading…",
@@ -107,14 +123,22 @@ window.__ModuleLoader__.load({
         }
 
         const CSS = `
-.dmt-card{display:flex;flex-direction:column;gap:14px;padding:18px 20px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));border-radius:12px;background:var(--dsw-alias-bg-l1,transparent)}
+.dmt-card{display:flex;flex-direction:column;gap:20px;padding:22px 24px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));border-radius:12px;background:var(--dsw-alias-bg-l1,transparent)}
 .dmt-head{display:flex;align-items:flex-start;gap:10px}
 .dmt-head-text{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
 .dmt-title{font-size:15px;font-weight:650;color:var(--dsw-alias-label-primary,#1c2430)}
 .dmt-sub{font-size:12px;line-height:1.5;color:#e6ebf1;overflow-wrap:anywhere}
-.dmt-row{display:flex;align-items:center;justify-content:space-between;gap:16px}
-.dmt-label{display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--dsw-alias-label-primary,#1c2430)}
-.dmt-hint{font-size:11px;line-height:1.5;color:#e6ebf1;max-width:62ch}
+.dmt-row{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}
+.dmt-group{display:flex;flex-direction:column;gap:12px;padding-top:18px;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18))}
+.dmt-knobs{display:flex;flex-direction:column;gap:16px}
+.dmt-knob{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}
+.dmt-seats{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none}
+.dmt-seat{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.10));border-radius:8px;font-size:12px}
+.dmt-seat-id{font-weight:650;flex:none}
+.dmt-seat-model{flex:1;min-width:0;color:#e6ebf1;overflow-wrap:anywhere}
+.dmt-seat-state{flex:none;font-size:11px;color:#e6ebf1}
+.dmt-label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--dsw-alias-label-primary,#1c2430)}
+.dmt-hint{font-size:11px;line-height:1.6;color:#e6ebf1;max-width:72ch}
 .dmt-toggle{flex:none;min-width:64px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
 .dmt-toggle[data-on=true]{border-color:var(--dsw-alias-state-success-primary,#2f9e6b);color:var(--dsw-alias-state-success-primary,#2f9e6b)}
 .dmt-toggle:disabled{opacity:.5;cursor:default}
@@ -201,7 +225,7 @@ window.__ModuleLoader__.load({
             return { state, error, busy, status, reload: load, post };
         }
 
-        function KnobsInline() {
+        function KnobsInline({ t }) {
             const st = react.useState(null); const state = st[0]; const setState = st[1];
             const er = react.useState(undefined); const error = er[0]; const setError = er[1];
             react.useEffect(() => {
@@ -218,21 +242,21 @@ window.__ModuleLoader__.load({
                     .then((json) => { if (json && json.ok === true) { setState(json); setError(undefined); } else setError(String(json && json.error ? json.error : "save failed")); })
                     .catch((e) => setError(String(e && e.message ? e.message : e)));
             };
-            if (state === null || state.ok !== true) return error === undefined ? h("div", { className: "dmt-hint" }, "读取中…") : h("div", { className: "dmt-error" }, error);
-            return h("div", null,
-                h("div", { className: "dmt-section-title" }, "开关与数值"),
+            if (state === null || state.ok !== true) return error === undefined ? h("div", { className: "dmt-hint" }, t.loading) : h("div", { className: "dmt-error" }, error);
+            return h("div", { className: "dmt-group" },
+                h("div", { className: "dmt-section-title" }, t.knobsTitle),
                 error !== undefined ? h("div", { className: "dmt-error" }, error) : null,
-                state.fields.map((f) => h("div", { key: f.key, className: "dmt-label" },
-                    h("span", null, f.label || f.key),
+                h("div", { className: "dmt-knobs" }, state.fields.map((f) => h("div", { key: f.key, className: "dmt-knob" },
+                    h("div", { className: "dmt-label" },
+                        h("span", null, f.label || f.key),
+                        f.hint ? h("span", { className: "dmt-hint" }, f.hint) : null),
                     f.type === "boolean"
-                        ? h("button", { className: "dmt-toggle", "data-on": state.values[f.key] === true ? "true" : "false", onClick: () => save(f.key, !(state.values[f.key] === true)) }, state.values[f.key] === true ? "已开" : "已关")
+                        ? h("button", { className: "dmt-toggle", "data-on": state.values[f.key] === true ? "true" : "false", onClick: () => save(f.key, !(state.values[f.key] === true)) }, state.values[f.key] === true ? t.knobOn : t.knobOff)
                         : f.type === "enum"
-                            ? h("select", { className: "dmt-input", defaultValue: state.values[f.key] ?? "", onChange: (e) => save(f.key, e.target.value) },
-                                (f.options ?? []).map((o) => h("option", { key: o.value, value: o.value }, o.label ?? o.value)))
+                            ? h("select", { className: "dmt-input", defaultValue: state.values[f.key] ?? "", onChange: (e) => save(f.key, e.target.value) }, (f.options ?? []).map((o) => h("option", { key: o.value, value: o.value }, o.label ?? o.value)))
                             : f.type === "string"
                                 ? h("input", { className: "dmt-input", defaultValue: state.values[f.key] === null ? "" : String(state.values[f.key]), onBlur: (e) => save(f.key, e.target.value) })
-                                : h("input", { className: "dmt-input", type: "number", defaultValue: state.values[f.key] === null ? "" : String(state.values[f.key]), onBlur: (e) => save(f.key, Number(e.target.value)) }),
-                    f.hint ? h("span", { className: "dmt-hint" }, f.hint) : null)));
+                                : h("input", { className: "dmt-input", type: "number", defaultValue: state.values[f.key] === null ? "" : String(state.values[f.key]), onBlur: (e) => save(f.key, Number(e.target.value)) })))));
         }
 
         function Panel() {
@@ -281,7 +305,7 @@ const subOn = state?.bootstrapSubagents === true;
             return h(
                 "div",
                 { className: "dmt-card" },
-                h(KnobsInline),
+                h(KnobsInline, { t }),
                 h(
                     "div",
                     { className: "dmt-head" },
@@ -292,9 +316,9 @@ const subOn = state?.bootstrapSubagents === true;
                     h("button", { type: "button", className: "dmt-btn", onClick: reload }, t.refresh),
                 ),
 
+                h("div", { className: "dmt-section-title" }, t.subagentPromptTitle),
                 h("div", { className: "dmt-row" },
                     h("div", { className: "dmt-label" },
-                        h("span", null, t.subagentPromptTitle),
                         h("span", { className: "dmt-hint" }, t.subagentPromptHint)),
                     h("div", { className: "dmt-form" },
                         h("input", {
@@ -320,7 +344,17 @@ const subOn = state?.bootstrapSubagents === true;
                             disabled: busy || state === undefined,
                             onClick: () => void post({ subagentPrompt: !subPromptOn }),
                         }, subPromptOn ? t.on : t.off)),
-                    h("span", { className: "dmt-hint" }, (state?.subagentPromptPresent === true ? t.subagentFilePresent : t.subagentFileMissing) + (fileSave ? " · " + fileSave : ""))),
+                    h("span", { className: "dmt-hint" }, (!subPromptOn ? t.subagentInjectOff : (state?.subagentPromptPresent === true ? t.subagentFilePresent : t.subagentFileMissing)) + (fileSave ? " · " + fileSave : ""))),
+
+                h("div", { className: "dmt-section-title" }, t.seatsTitle),
+                h("div", { className: "dmt-hint" }, t.seatsHint),
+                (state?.seats?.length ?? 0) === 0
+                    ? h("div", { className: "dmt-hint" }, t.noSeats)
+                    : h("ul", { className: "dmt-seats" },
+                        state.seats.map((seat) => h("li", { className: "dmt-seat", key: seat.id },
+                            h("span", { className: "dmt-seat-id" }, seat.id),
+                            h("span", { className: "dmt-seat-model" }, seat.provider + "/" + seat.model),
+                            h("span", { className: "dmt-seat-state" }, seat.present === false ? t.seatMissing : "")))),
 
                 h("div", { className: "dmt-label" },
                     h("span", { className: "dmt-section-title" }, t.themesTitle),

@@ -19,7 +19,7 @@ async function tempDir() {
     throw new Error("no writable temp directory");
 }
 import {
-    createCustomToolTool, entryFromSource, findTool, parseHeader, renderOutline, renderType, scanLibrary, saveCache,
+    createCustomToolTool, entryFromSource, findTool, isCallable, isModuleSource, pagesOf, parseHeader, renderOutline, renderType, scanLibrary, saveCache,
 } from "../lib/tool-lib.js";
 
 let pass = 0, failCount = 0;
@@ -49,6 +49,11 @@ const MJS = [
     "import zlib from 'node:zlib';",
     "export function encodePng(w, h, rgba) { return null; }",
     "export const HEX = 1;",
+].join("\n");
+const MOD = [
+    "// Envelope helpers: imported by tools, never invoked on its own.",
+    "// @module",
+    "export function ok(data) { return data; }",
 ].join("\n");
 
 await check("py header summary comes from the docstring, usage kept apart", () => {
@@ -158,6 +163,7 @@ async function fixture() {
     const lib = join(root, ".dsh", "custom_tools");
     for (const dir of ["plugin/audit", "plugin/check", "chore/misc", "shared/util"]) await mkdir(join(lib, dir), { recursive: true });
     await writeFile(join(lib, "shared", "util", "io.mjs"), MJS, "utf8");
+    await writeFile(join(lib, "shared", "util", "lib.mjs"), MOD, "utf8");
     await writeFile(join(lib, "plugin", "audit", "cache-audit.mjs"), MJS, "utf8");
     await writeFile(join(lib, "plugin", "check", "shape.mjs"), MJS, "utf8");
     await writeFile(join(lib, "chore", "misc", "bench.py"), PY, "utf8");
@@ -260,12 +266,12 @@ await check("op=run only accepts indexed tools and never throws on spawn failure
     assert.equal(unknown.code, "UNKNOWN_TOOL");
     // Present in the library: either it runs (exit >= 0) or the environment refuses
     // the spawn — both are reported, never thrown.
+    // Documented contract: a .py runs detached unless async:false is passed.
     const ran = await exec(tool, { op: "run", tool: "chore/misc/bench", args: [] });
     assert.equal(ran.code, "OK");
-    assert.equal(typeof ran.exit, "number");
-    assert.equal(typeof ran.output, "string");
-    assert.equal(typeof ran.ms, "number");
-    await rm(root, { recursive: true, force: true });
+    assert.equal(ran.exit, "async", "a py run is detached by default");
+    assert.equal(typeof ran.pid, "number");
+    assert.equal(typeof ran.log, "string");
 });
 
 await check("list is names off the folders; classification rides on the inventory data and show", async () => {
@@ -346,7 +352,7 @@ await check("the plugin actually registers custom_tool on its tool face", async 
         tools: {
             register: (def) => { registered.push(def.name); return () => {}; },
             get: () => undefined,
-            schemas: () => [],
+            getAll: () => [],
         },
     };
     const { apply, normalizeConfig } = await import("../lib/index.js");
@@ -355,6 +361,57 @@ await check("the plugin actually registers custom_tool on its tool face", async 
     assert.ok(registered.includes("meta_route"), "the pre-existing tools stay registered");
     const tool = "custom_tool";
     assert.equal(typeof tool, "string");
+});
+
+await check("a leading-comment @module is a module; shape alone is not a declaration", () => {
+    assert.equal(entryFromSource("shared/ptc/envelope.mjs", MOD).role, "module");
+    assert.equal(entryFromSource("texture/pixel.mjs", MJS).role, "entry", "no marker means an entry");
+    assert.equal(isModuleSource(["export function a() { return 1; }", "// @module"].join("\n")), false, "a marker below code does not count");
+});
+
+await check("pagesOf never writes a page for a module", () => {
+    const pages = pagesOf([entryFromSource("plugin/audit/a.mjs", MJS), entryFromSource("shared/ptc/envelope.mjs", MOD)]);
+    assert.deepEqual(Object.keys(pages), ["plugin"]);
+    assert.ok(!pages.plugin.includes("envelope"));
+});
+
+await check("the tool face lists entries only and reports how many modules it hid", async () => {
+    const { root, tool } = await fixture();
+    const out = await exec(tool, { op: "list" });
+    assert.equal(out.total, 4, "a module is not a tool");
+    assert.equal(out.modules, 1, "the hidden count is reported, never silent");
+    assert.equal(out.types.find((t) => t.type === "shared").count, 1);
+    const tree = await exec(tool, { op: "list", type: "shared" });
+    assert.ok(!/^  lib$/m.test(tree.rows), "a module is absent from the tree");
+    await rm(root, { recursive: true, force: true });
+});
+
+await check("show and run on a module answer MODULE instead of a doc or a spawn", async () => {
+    const { root, tool } = await fixture();
+    const shown = await exec(tool, { op: "show", tool: "lib" });
+    assert.equal(shown.code, "MODULE");
+    assert.match(shown.hint, /shared\/util\/lib\.mjs/);
+    const ran = await exec(tool, { op: "run", tool: "lib" });
+    assert.equal(ran.code, "MODULE");
+    assert.equal(ran.exit, undefined, "no process is spawned for a module");
+    assert.equal((await exec(tool, { op: "run", tool: "cache-audit" })).id, "plugin/audit/cache-audit");
+    await rm(root, { recursive: true, force: true });
+});
+
+await check("callable = CLI run entry or PTC shape, read from code not comments", () => {
+    assert.equal(isCallable(MJS, false), false, "a plain export is not callable");
+    assert.equal(isCallable("// process.argv in a comment only" + String.fromCharCode(10) + "export const a = 1;", false), false);
+    assert.equal(isCallable("if (process.argv[2] === 'x') { run(); }", false), true, "a CLI run entry counts");
+    assert.equal(isCallable(PY, true), false);
+    assert.equal(isCallable(PY + String.fromCharCode(10) + "if __name__ == '__main__':" + String.fromCharCode(10) + "    raise SystemExit(0)", true), true);
+    assert.equal(isCallable("import { guard } from '../envelope.mjs';" + String.fromCharCode(10) + "export function runAll(tools) { return guard(() => 1); }", false), true, "a PTC package counts");
+});
+
+await check("the inventory warns about exposed tools that op=run cannot run", async () => {
+    const { root, tool } = await fixture();
+    const out = await exec(tool, { op: "list" });
+    assert.match(out.hint, /4 exposed tool\(s\) are neither CLI-runnable nor PTC-shaped/);
+    await rm(root, { recursive: true, force: true });
 });
 
 console.log("RESULT tool-lib: pass=" + pass + " fail=" + failCount);

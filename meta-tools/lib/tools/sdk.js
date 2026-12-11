@@ -9,8 +9,8 @@
  * the bridge tools stay callable from inside `run_code`.
  * @module dsh-tool-search/sdk
  */
-// Local divergence: host 0.2.2-rc.1 moved the renderer to @deepseek-ai/dsh-tool-executor-ptc;
-// ../peer.js resolves it at runtime from either package.
+// Local divergence: host 0.2.2-rc.1 moved the renderer to @deepseek-ai/dsh-tool-executor-ptc,
+// later hosts to @deepseek-ai/dsh-tool-registry-ptc; ../peer.js resolves either at runtime.
 import { loadPeers } from '../peer.js';
 const { renderToolsSdk, renderToolsSdkPy } = await loadPeers();
 /** The `dsh-tools` prompt section carrying the generated PTC declarations. */
@@ -34,7 +34,7 @@ function rendererFor(text) {
     if (text.includes('interface ToolArgsMap'))
         return renderToolsSdk;
     if (text.includes('TypedDict'))
-        return renderToolsSdkPy;
+        return typeof renderToolsSdkPy === 'function' ? renderToolsSdkPy : undefined;
     return undefined;
 }
 /**

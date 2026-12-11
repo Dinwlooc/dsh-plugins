@@ -3,7 +3,7 @@
  *
  * The library root is `<workspace>/.dsh`. Every path a model hands to the tools is
  * resolved and confined there (lexical + realpath, symlink escape guard — same
- * discipline as the godot-creator plugin's project_files, design paper
+ * discipline as the godot-creator plugin's godot-files, design paper
  * `.dsh/public/plugin/0017-智能查询与删除工具设计.md`).
  *
  * Layout (Owner draft, folded with H review decisions):
@@ -24,6 +24,7 @@
  */
 import { createVolatile, updateVolatile } from "@deepseek-ai/cosmokit";
 import { access, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { listSeats } from "./seats.js";
 
 /** Model-recognized error codes (weak-model forwardable; never throw past execute). */
 export const CODES = Object.freeze([
@@ -104,14 +105,12 @@ export function normalizeConfig(raw) {
             }))
             .filter((p) => p.theme !== ""),
         routeMaxFiles: Number.isInteger(c.routeMaxFiles) && c.routeMaxFiles > 0 ? c.routeMaxFiles : 40,
-        // v3.1: the inventory call also returns the per-type must-read path plan.
-        inventoryPlan: c.inventoryPlan !== false,
+        // v3.1, reversed 2026-11-30: the zero-arg inventory must stay small; the
+        // per-type path plan is opt-in (default OFF) so type mode is always explicit.
+        inventoryPlan: c.inventoryPlan === true,
         // v3.2: type-independent must-read bodies are injected into the prompt.
         bootstrap: c.bootstrap !== false,
         bootstrapMaxChars: Number.isInteger(c.bootstrapMaxChars) && c.bootstrapMaxChars > 0 ? c.bootstrapMaxChars : 64000,
-        // Per-step reasoning summary (Owner 2026-11-13).
-        reasoningStrip: c.reasoningStrip !== false,
-        reasoningKeepChars: typeof c.reasoningKeepChars === 'number' ? c.reasoningKeepChars : 0,
         // v4: inject `.dsh/meta/<file>` into delegated children (REPLACES the parent
         // prompt set). Instance defaults; the project file wins. The FILE NAME is
         // Owner-visible config, editable in the Meta-tools settings column.
@@ -513,6 +512,7 @@ export async function metaSettingsState(cfg) {
     // The Settings column must never claim "on" while the child gets nothing.
     state.subagentPromptPresent = await isRegularFile(join(libRoot(workspaceScopedCfg(cfg)), "meta", state.subagentPromptFile));
     state.storage = ".dsh/meta/config.json";
+    state.seats = listSeats(libRoot(workspaceScopedCfg(cfg)));
     if (pcfg.configWarning !== undefined) state.configWarning = pcfg.configWarning;
     return state;
 }
@@ -601,6 +601,7 @@ export async function readProjectConfig(cfg, fallback = {}) {
         configWarning: undefined,
         modelAliases: {},
         taskTypeAliases: {},
+        skillDeclarations: {},
     };
     try {
         const raw = JSON.parse(await readFile(join(libRoot(workspaceScopedCfg(cfg)), "meta", "config.json"), "utf8"));
@@ -615,6 +616,9 @@ export async function readProjectConfig(cfg, fallback = {}) {
         // Task-type aliases (Owner 2026-11-16): alias name -> canonical type, one hop.
         // Same shape and same drop-junk discipline as modelAliases.
         result.taskTypeAliases = normalizeAliases(raw?.taskTypeAliases);
+        // Skill declarations (Owner 2026-12-03): a task type names skills the HARNESS
+        // loader resolves (plugin skills have no path under .dsh/skills).
+        result.skillDeclarations = normalizeSkillDeclarations(raw?.skillDeclarations);
     } catch {
         result.configWarning = "no/invalid .dsh/meta/config.json — using defaults";
     }
@@ -635,6 +639,30 @@ export function resolveTaskTypeAlias(aliases, name) {
     const hit = typeof map[raw] === "string" ? map[raw].trim() : "";
     return hit === "" ? raw : hit;
 }
+/**
+ * Skill declarations (Owner 2026-12-03): `{ "<taskType>": ["<skill-name>", ...] }`.
+ * The route reports the NAMES only — the harness skill loader owns resolution, so a
+ * plugin skill (no path under .dsh/skills) can be routed like a type manual. Junk is
+ * dropped per entry so one bad value cannot empty the table.
+ */
+export function normalizeSkillDeclarations(input) {
+    const out = {};
+    if (input === null || typeof input !== "object" || Array.isArray(input)) return out;
+    for (const [type, names] of Object.entries(input)) {
+        const key = typeof type === "string" ? type.trim() : "";
+        if (key === "") continue;
+        const list = Array.isArray(names) ? names : [names];
+        const clean = [];
+        for (const value of list) {
+            const name = typeof value === "string" ? value.trim() : "";
+            if (name === "" || clean.includes(name)) continue;
+            clean.push(name);
+        }
+        if (clean.length > 0) out[key] = clean;
+    }
+    return out;
+}
+
 /** SINGLE BOM-strip choke point (H round 9): every text consumer (read, search,
  * write disk-recheck, revlog) sees stripped text, so all hashes agree even when a
  * foreign process re-adds a BOM. Strips ALL leading U+FEFF (stacked-BOM robust). */

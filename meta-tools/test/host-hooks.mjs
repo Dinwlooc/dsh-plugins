@@ -11,7 +11,8 @@ import path from "node:path";
 
 const STUBS = {
     "@deepseek-ai/dsh-llm": "data:text/javascript,export function ToolCallId(v){return String(v)}",
-    "@deepseek-ai/dsh-tools": "data:text/javascript,export function defineTool(o){return o}export function renderToolsSdk(){return ''}export function renderToolsSdkPy(){return ''}",
+    "@deepseek-ai/dsh-tools": "data:text/javascript,export function defineTool(o){return o}",
+    "@deepseek-ai/dsh-tool-registry-ptc": "data:text/javascript,export function renderToolsSdk(){return ''}export function renderToolsSdkPy(){return ''}",
 };
 
 /** Locate the host bundle's node_modules, if this process can see it. */
@@ -31,9 +32,14 @@ export const hostNm = findHostNm();
 /** True when the real host modules (not the stand-ins) are in use. */
 export const HOST_MODULES_OK = hostNm !== null;
 
+const hostFile = (name) => {
+    const entry = path.join(hostNm, name, "lib", "index.js");
+    return existsSync(entry) ? pathToFileURL(entry).href : null;
+};
 const map = {
-    "@deepseek-ai/dsh-llm": hostNm === null ? STUBS["@deepseek-ai/dsh-llm"] : pathToFileURL(path.join(hostNm, "dsh-llm", "lib", "index.js")).href,
-    "@deepseek-ai/dsh-tools": hostNm === null ? STUBS["@deepseek-ai/dsh-tools"] : pathToFileURL(path.join(hostNm, "dsh-tools", "lib", "index.js")).href,
+    "@deepseek-ai/dsh-llm": hostNm === null ? STUBS["@deepseek-ai/dsh-llm"] : hostFile("dsh-llm"),
+    "@deepseek-ai/dsh-tools": hostNm === null ? STUBS["@deepseek-ai/dsh-tools"] : hostFile("dsh-tools"),
+    "@deepseek-ai/dsh-tool-registry-ptc": hostNm === null ? STUBS["@deepseek-ai/dsh-tool-registry-ptc"] : (hostFile("dsh-tool-registry-ptc") ?? STUBS["@deepseek-ai/dsh-tool-registry-ptc"]),
 };
 registerHooks({
     resolve(specifier, context, nextResolve) {

@@ -2,16 +2,18 @@
 // Upstream: https://github.com/Letter2025/dsh-tool-search — see ../LICENSE.upstream.
 // Local divergence lives in ../tool-search.js (session-frozen manifest), not here.
 import { snapshotCatalog, describeTool, buildCatalogView } from "./catalog.js";
-import { FORCED_EAGER } from "./groups.js";
+import { FORCED_EAGER, groupFor } from "./groups.js";
 import { BRIDGE_NAMES } from "./bridge.js";
 import { keywordSearch, searchCatalog } from "./matcher.js";
 import { applyDisclosure, budgetFor, computeDisclosure, computeTier, withManifest } from "./disclosure.js";
-import { isPtcOnlyAssembly, transportNamesIn, withoutPtcUndeclared } from "./ptc.js";
-import { applySdkSection, PTC_MANIFEST_HEADER, sdkSchemas } from "./sdk.js";
+import { PTC_TRANSPORT_TOOL, isPtcOnlyAssembly, transportNamesIn, withoutPtcUndeclared } from "./ptc.js";
+import { applySdkSection, PTC_MANIFEST_HEADER, SDK_SECTION, sdkSchemas } from "./sdk.js";
+import { parseSdkDeclarations, trimSdkDeclarations } from "./sdk-trim.js";
 import { estimateTokens } from "./catalog.js";
 import { buildGroupedManifest } from "./groups.js";
 import { validateGroups } from "./groups.js";
 import { ShadowStore } from "./shadow.js";
+import { augmentDescribed } from "./describe-augment.js";
 /** Extract the last non-empty user text from a session, or `''` when none. */
 function lastUserText(session) {
     const derive = session.deriveMessages;
@@ -61,8 +63,12 @@ export class ToolSearchEngine {
     config;
     store;
     /** Session id → tool name → last-use sequence (warm set, LRU-bounded). */
+    /** Session key → parsed `tools:sdk` catalog (strict `ptc` scopes only). */
+    ptcCatalog = new Map();
     warm = new Map();
     /** Workspace shadow configs, mtime-cached (see ./shadow.js). */
+    /** Skill gate (lib/skill-visibility.js): packaged groups stay hidden until their skill loads. */
+    skillGate = undefined;
     shadowStore = new ShadowStore();
     /** Sessions whose preload already ran. */
     preloadedSessions = new Set();
@@ -88,25 +94,34 @@ export class ToolSearchEngine {
      * @returns the filtered catalog entries.
      */
     async entriesFor(agent, groups) {
-        const entries = snapshotCatalog(this.ctx.tools.schemas(agent ?? undefined), groups);
+        const live = this.ctx.tools.getAll(agent ?? undefined);
+        // A strict `ptc` scope answers [run_code] for every listing call, so the parsed
+        // declarations stand in for the registry there (see recordPtcCatalog).
+        const parsed = Array.isArray(live) && live.length > 1 ? undefined : this.ptcEntriesFor(agent);
+        const entries = parsed !== undefined
+            ? parsed.map((entry) => ({ name: entry.name, description: entry.description, parameters: entry.parameters, declaration: entry.declaration, group: groupFor(entry.name, groups) }))
+            : snapshotCatalog(Array.isArray(live) ? live : [], groups);
         const shadow = await this.shadowStore.resolve(cwdOf(agent));
-        if (shadow.patterns.length === 0)
-            return entries;
-        return entries.filter((entry) => !shadow.has(entry.name));
+        const gate = this.skillGate;
+        return entries.filter((entry) => {
+            if (shadow.patterns.length > 0 && shadow.has(entry.name)) return false;
+            if (gate !== undefined && gate.isHidden(entry.name, agent)) return false;
+            return true;
+        });
     }
     /**
      * Whether a tool is shadowed for this agent's workspace.
      * @param name - the tool name.
      * @param agent - the calling agent.
-     * @returns true when the name is in the workspace shadow set.
+     * @returns true when the workspace shadow set or the skill gate hides the name.
      */
     async isShadowed(name, agent) {
+        if (this.skillGate !== undefined && this.skillGate.isHidden(name, agent)) return true;
         const shadow = await this.shadowStore.resolve(cwdOf(agent));
         return shadow.patterns.length > 0 && shadow.has(name);
     }
     /**
-     * Transform one settled assembly: replace `assembly.tools` with the eager
-     * core, bridge tools, and warm tools, re-render the `tools:sdk` declarations
+     * Transform one settled assembly: replace `assembly.tools` with the eager core,
      * for that same surface, and append the tiered manifest as a runtime context
      * (sections may be clobbered by a complete prompt; contexts survive). A strict
      * `ptc` scope keeps its collapsed tool table — the `run_code` transport — and
@@ -117,7 +132,7 @@ export class ToolSearchEngine {
      * @param scope - the calling agent (or undefined for the global view).
      * @returns the transformed assembly.
      */
-    async assemble(assembly, scope) {
+    async assemble(assembly, scope, face) {
         // A strict `ptc` scope owns its tool table: `dsh-tools` collapses it to the
         // `run_code` transport and moves every declaration into `tools:sdk`.
         // Replacing the table would delete `run_code` from the prompt, so that path
@@ -126,8 +141,19 @@ export class ToolSearchEngine {
         const agent = agentOf(scope);
         const runtime = await this.store.resolve(this.config.configScope, cwdOf(agent));
         const groups = runtime.config.groups ?? [];
+        if (ptc) {
+            try { this.recordPtcCatalog(agent, assembly); } catch { /* a broken catalog must not fail the turn */ }
+        }
         const entries = await this.entriesFor(agent, groups);
-        const eager = await this.eagerNames(agent, entries, runtime.config, transportNamesIn(assembly));
+        const eager = face !== undefined && face.eager !== undefined
+            ? new Set([...face.eager, ...this.warmNamesFor(agent)])
+            : await this.eagerNames(agent, entries, runtime.config, transportNamesIn(assembly));
+        // A `ptc` scope hides the rest of the surface from every listing call, so the
+        // generated declarations are the only place the deferred set can be trimmed.
+        if (ptc && entries.length <= 1) {
+            const trimmed = this.trimPtcDeclarations(assembly, eager);
+            if (trimmed !== undefined) return trimmed;
+        }
         const deferred = entries.filter(entry => !eager.has(entry.name));
         if (deferred.length === 0)
             return assembly;
@@ -152,10 +178,50 @@ export class ToolSearchEngine {
         const disclosure = computeDisclosure(entries, eager, new Set(BRIDGE_NAMES), tier, ptc ? PTC_MANIFEST_HEADER : undefined);
         const declared = sdkSchemas(disclosure.tools, name => this.ctx.tools.get(name, agent ?? undefined)?.output.schema);
         if (ptc) {
-            // `tool_call` 在 PTC 里必然失败（批量执行器不允许嵌套），不得声明给模型。
-            return withManifest(applySdkSection(assembly, withoutPtcUndeclared(declared)), disclosure.manifest);
+            // The declarations ARE the surface here: trim them in place, then keep the
+            // deferred set discoverable through the tiered manifest, exactly as the
+            // native path does with the tool table.
+            return withManifest(this.trimPtcDeclarations(assembly, eager) ?? assembly, face !== undefined && face.manifest === false ? "" : disclosure.manifest);
         }
         return applySdkSection(applyDisclosure(assembly, disclosure), declared);
+    }
+    /** Parse and remember the `ptc` declarations: the only catalog a strict scope exposes. */
+    recordPtcCatalog(agent, assembly) {
+        const section = (assembly.sections ?? []).find(entry => entry && entry.name === SDK_SECTION);
+        if (section === undefined || typeof section.text !== 'string') return undefined;
+        const parsed = parseSdkDeclarations(section.text);
+        if (parsed === undefined || parsed.length === 0) return undefined;
+        const id = agent?.session?.id;
+        const key = typeof id === 'string' && id !== '' ? 'session:' + id : 'global';
+        this.ptcCatalog.set(key, parsed);
+        return parsed;
+    }
+    /** The last parsed `ptc` catalog for this session. */
+    ptcEntriesFor(agent) {
+        const id = agent?.session?.id;
+        const key = typeof id === 'string' && id !== '' ? 'session:' + id : 'global';
+        return this.ptcCatalog.get(key);
+    }
+    /**
+     * Trim the generated `tools:sdk` declarations when the host collapsed the public table.
+     * A strict `ptc` scope answers [run_code] for every listing call, so the section text
+     * is the only carrier of the full surface; trimming it keeps the eager core and the
+     * bridge and drops every other member. Returns undefined when the text is not
+     * recognizable, so a host format change degrades to no trimming instead of a broken
+     * declaration block.
+     * @param assembly - the settled assembly carrying the SDK section.
+     * @param eager - tool names that stay declared.
+     * @returns the assembly with trimmed declarations, or undefined.
+     */
+    trimPtcDeclarations(assembly, eager) {
+        const section = (assembly.sections ?? []).find(entry => entry && entry.name === SDK_SECTION);
+        if (section === undefined || typeof section.text !== 'string') return undefined;
+        // `tool_call` cannot work inside run_code, so it must not stay declared either.
+        const bridgeKept = withoutPtcUndeclared([...BRIDGE_NAMES].map((name) => ({ name }))).map((entry) => entry.name);
+        const keep = new Set([...eager, ...bridgeKept, PTC_TRANSPORT_TOOL]);
+        const result = trimSdkDeclarations(section.text, keep);
+        if (result === undefined || result.removed === 0) return undefined;
+        return { ...assembly, sections: assembly.sections.map(entry => (entry === section ? { ...entry, text: result.text } : entry)) };
     }
     /**
      * Search the deferred catalog. Uses the configured rerank matcher when
@@ -209,10 +275,15 @@ export class ToolSearchEngine {
     async describe(name, scope) {
         const agent = agentOf(scope);
         const entries = await this.entriesFor(agent, []);
-        const schema = describeTool(entries, name);
-        if (schema !== undefined)
-            this.warmTools(agent, [name]);
-        return schema;
+        const entry = entries.find(candidate => candidate.name === name);
+        if (entry === undefined)
+            return undefined;
+        this.warmTools(agent, [name]);
+        // A `ptc` scope has no JSON schema to hand back; the declaration block is what
+        // the model reads to call the tool inside run_code.
+        if (entry.declaration !== undefined)
+            return augmentDescribed({ name: entry.name, description: entry.description, declaration: entry.declaration });
+        return describeTool(entries, name);
     }
     /** The grouped catalog view the setup skill reads to propose grouping. */
     async catalogView(scope) {

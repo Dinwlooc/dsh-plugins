@@ -13,12 +13,13 @@
  */
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { openSync } from 'node:fs';
 import { readFile, readdir, rm, stat, mkdir, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { composeTaskTypes, libRoot, readProjectConfig, resolveRootCfg, resolveTaskTypeAlias } from './library.js';
 import { MESSAGES, render as fill } from './messages.js';
 
-export const GEN_VERSION = 4;
+export const GEN_VERSION = 8;
 const SKIP_DIRS = new Set(['node_modules', '__pycache__', '.git', '.tmp', 'legacy-route']);
 const SRC_RE = /\.(?:mjs|py)$/;
 
@@ -29,6 +30,28 @@ function stripComment(line) {
     return line.replace(/^\s*(?:\/\/(?!\/)|\/?\*+|#+)\s?/, '').replace(/\s*\*\/$/, '').trim();
 }
 
+/** The LEADING comment block only: a marker placed below code is not a declaration. */
+export function leadingComment(text) {
+    const body = [];
+    for (const line of text.split(/\r?\n/)) {
+        if (!/^\s*(?:\/\/|#|\/?\*)/.test(line)) break;
+        body.push(line);
+    }
+    return body.join('\n');
+}
+
+/** Callable from the face: a CLI run entry, or a PTC package (envelope + tools/run). */
+export function isCallable(text, isPy) {
+    const code = text.split(/\r?\n/).filter((l) => !/^\s*(?:\/\/|#|\*)/.test(l)).join('\n');
+    const cli = isPy ? /__name__\s*==\s*['"]__main__['"]/.test(code) : /process\.argv/.test(code);
+    const ptc = /envelope\.mjs|safe_call\.mjs/.test(text)
+        && /export\s+(?:async\s+)?function\s+(?:run|runAll|main)\s*\(|\(\s*tools\b/.test(text);
+    return cli || ptc;
+}
+/** `@module` in the leading comment: reference-only, never an entry on the tool face. */
+export function isModuleSource(text) {
+    return /@module\b/.test(leadingComment(text));
+}
 /** Header comment: py docstring / leading # lines, mjs leading // or block comment. */
 export function parseHeader(text) {
     const lines = text.split(/\r?\n/);
@@ -129,6 +152,8 @@ export function entryFromSource(relPath, text) {
         summary: header.summary,
         detail: header.detail,
         usage: header.usage,
+        role: isModuleSource(text) ? 'module' : 'entry',
+        runnable: isCallable(text, isPy),
         exports: parseExports(text, isPy),
     };
 }
@@ -196,6 +221,7 @@ export function renderOutline(list, type, subtitle = '') {
 export function pagesOf(tools) {
     const byType = new Map();
     for (const tool of tools) {
+        if (tool.role === 'module') continue;
         if (!byType.has(tool.type)) byType.set(tool.type, []);
         byType.get(tool.type).push(tool);
     }
@@ -323,6 +349,23 @@ function runTool({ exe, file, argv, cwd, timeoutMs }) {
         });
     });
 }
+/**
+ * Start a .py tool DETACHED: the terminal is slower than the PTC node runtime, so a
+ * synchronous wait on python blocks the whole turn. Returns immediately with pid + log;
+ * the caller reads the log afterwards. stderr shares the log so failures stay visible.
+ */
+async function runToolAsync({ exe, file, argv, cwd, logDir, name }) {
+    await mkdir(logDir, { recursive: true });
+    const log = join(logDir, String(name || 'tool').replace(/[\\/]/g, '_') + '-' + Date.now() + '.log');
+    const fd = openSync(log, 'a');
+    try {
+        const child = spawn(exe, [file, ...argv], { cwd, shell: false, windowsHide: true, detached: true, stdio: ['ignore', fd, fd] });
+        child.unref();
+        return { code: 'OK', exit: 'async', ms: 0, pid: child.pid, log, output: 'started async pid=' + child.pid + ' log=' + log };
+    } catch (error) {
+        return { code: 'OK', exit: -1, ms: 0, output: 'spawn failed: ' + String(error && error.message) };
+    }
+}
 
 export function createCustomToolTool(ctx, cfg) {
     async function paths(exec) {
@@ -359,7 +402,7 @@ export function createCustomToolTool(ctx, cfg) {
 
     return {
         name: 'custom_tool',
-        description: 'Workspace custom-tool library (.dsh/custom_tools) by TASK TYPE: list the task types (or the tool NAMES of one type), show a generated doc (header comment + exported signatures, headings mirror the folders), or run one tool. Docs come from a cache keyed by file size+mtime+generator version, so unchanged tools are never re-parsed. Long doc pages come back as an outline (mode=outline) so you can narrow with group= or tool= instead of pulling everything at once. op=run executes a listed .mjs/.py from the workspace root with an argv array, no shell, and a timeout.',
+        description: 'Workspace custom-tool library (.dsh/custom_tools) by TASK TYPE: list the task types (or the tool NAMES of one type), show a generated doc (header comment + exported signatures, headings mirror the folders), or run one tool. Docs come from a cache keyed by file size+mtime+generator version, so unchanged tools are never re-parsed. Long doc pages come back as an outline (mode=outline) so you can narrow with group= or tool= instead of pulling everything at once. op=run executes a listed .mjs synchronously and a .py detached by default (pass async=false to wait), from the workspace root with an argv array, no shell, and a timeout. A file whose LEADING COMMENT contains @module is reference-only: it is excluded from the inventory, the folder tree, the doc pages and op=run, and op=show/op=run on it returns code MODULE. That is how a library module stays importable without being offered as a tool. An exposed entry must be callable: either a CLI run entry (process.argv, or the __main__ guard) or a PTC package (unified envelope plus tools/run); op=list reports how many exposed entries are neither, because procedures take tools only from the face.',
         parameters: {
             type: 'object',
             additionalProperties: false,
@@ -391,6 +434,9 @@ export function createCustomToolTool(ctx, cfg) {
             const op = typeof args?.op === 'string' ? args.op : 'list';
             const lib = await loaded(exec, op === 'refresh');
             if (lib.tools.length === 0) return { code: 'EMPTY_LIBRARY', hint: lib.dir };
+            const face = lib.tools.filter((t) => t.role !== 'module');
+            const modules = lib.tools.length - face.length;
+            const nonrunnable = face.filter((t) => t.runnable !== true);
             const pcfg = await readProjectConfig(lib.rcfg);
             const rawType = typeof args?.type === 'string' && args.type !== '' ? args.type : null;
             const typeFilter = rawType === null ? null : resolveTaskTypeAlias(pcfg.taskTypeAliases, rawType);
@@ -404,16 +450,18 @@ export function createCustomToolTool(ctx, cfg) {
                     // Names only, straight off the scanned folders (Owner 2026-11-20): a wall of
                     // one-line summaries per tool hides the layout that actually exists on disk,
                     // and classification labels were derived from the registry rather than the tree.
-                    const types = typesOf(lib.tools).map((t) => ({ ...t, kind: classifyType(t.type, lib.registered, lib.shared) }));
+                    const types = typesOf(face).map((t) => ({ ...t, kind: classifyType(t.type, lib.registered, lib.shared) }));
                     return {
-                        code: 'OK', total: lib.tools.length, types, reused: lib.reused, root: lib.dir, mode: 'types',
+                        code: 'OK', total: face.length, modules, types, reused: lib.reused, root: lib.dir, mode: 'types',
                         taskTypeAliases: pcfg.taskTypeAliases,
                         rows: types.map((t) => t.type + ' (' + t.count + ')').join('\n'),
-                        hint: 'pass type=<one of these> for its tool names, tool=<id> for one doc page',
+                        hint: 'pass type=<one of these> for its tool names, tool=<id> for one doc page'
+                            + (modules > 0 ? '; ' + modules + ' module(s) excluded from the face (leading @module)' : '')
+                            + (nonrunnable.length > 0 ? '; ' + nonrunnable.length + ' exposed tool(s) are neither CLI-runnable nor PTC-shaped' : ''),
                     };
                 }
-                const scoped = lib.tools.filter((t) => t.type === typeFilter);
-                if (scoped.length === 0) return { code: 'UNKNOWN_TYPE', hint: rawType, types: typesOf(lib.tools), taskTypeAliases: pcfg.taskTypeAliases };
+                const scoped = face.filter((t) => t.type === typeFilter);
+                if (scoped.length === 0) return { code: 'UNKNOWN_TYPE', hint: rawType, types: typesOf(face), taskTypeAliases: pcfg.taskTypeAliases };
                 // One line per folder, one line per tool, names only: the folder path IS the
                 // hierarchy, so the listing mirrors the disk instead of restating each header.
                 const lines = [typeFilter + ' (' + scoped.length + ')'];
@@ -421,9 +469,11 @@ export function createCustomToolTool(ctx, cfg) {
                     lines.push('[' + group + '] ' + tools.length);
                     for (const tool of tools) lines.push('  ' + tool.name);
                 }
+                const scopedModules = lib.tools.filter((t) => t.role === 'module' && t.type === typeFilter).length;
+                if (scopedModules > 0) lines.push('[modules] ' + scopedModules + ' excluded (@module; import only)');
                 return {
                     code: 'OK', total: scoped.length, rows: lines.join('\n'), reused: lib.reused,
-                    root: lib.dir, types: typesOf(lib.tools), mode: 'tree',
+                    root: lib.dir, types: typesOf(face), mode: 'tree',
                 };
             }
 
@@ -432,23 +482,24 @@ export function createCustomToolTool(ctx, cfg) {
                 if (wanted !== '') {
                     const hit = findTool(lib.tools, wanted);
                     if (hit === null) return { code: 'UNKNOWN_TOOL', hint: wanted };
+                    if (hit.role === 'module') return { code: 'MODULE', hint: hit.path + ' is a library module (import it); modules are not on the tool face' };
                     return { code: 'OK', doc: renderType([hit], hit.type + '/' + (hit.group === '' ? '' : hit.group + '/') + hit.name, MARK[classifyType(hit.type, lib.registered, lib.shared)]), mode: 'full', chars: 0 };
                 }
                 const type = typeFilter === null ? null : typeFilter;
                 const limitAll = Number(cfg.custToolOutlineChars ?? 4000);
                 if (type === null) {
-                    const fullAll = renderType(lib.tools, 'all');
+                    const fullAll = renderType(face, 'all');
                     const outlineAll = args?.mode === 'outline' || (args?.mode !== 'full' && fullAll.length > limitAll);
                     return {
                         code: 'OK',
-                        doc: outlineAll ? renderOutline(lib.tools, 'all') : fullAll,
+                        doc: outlineAll ? renderOutline(face, 'all') : fullAll,
                         mode: outlineAll ? 'outline' : 'full',
                         chars: fullAll.length,
-                        types: typesOf(lib.tools),
+                        types: typesOf(face),
                     };
                 }
                 const group = typeof args?.group === 'string' && args.group !== '' ? args.group : null;
-                let list = lib.tools.filter((t) => t.type === type);
+                let list = face.filter((t) => t.type === type);
                 if (list.length === 0) return { code: 'UNKNOWN_TYPE', hint: type };
                 if (group !== null) {
                     list = list.filter((t) => (t.group === '' ? '(root)' : t.group) === group);
@@ -468,17 +519,22 @@ export function createCustomToolTool(ctx, cfg) {
                 if (wanted === '') return { code: 'USAGE', hint: 'tool is required for op=run' };
                 const hit = findTool(lib.tools, wanted);
                 if (hit === null) return { code: 'UNKNOWN_TOOL', hint: wanted };
+                if (hit.role === 'module') return { code: 'MODULE', hint: hit.path + ' is a library module (import it); modules are not on the tool face' };
                 const argv = Array.isArray(args?.args) ? args.args.map((a) => String(a)) : [];
                 const cap = Number(cfg.custToolTimeoutMs ?? 120000);
                 const asked = Number(args?.timeoutMs ?? cap);
                 const timeoutMs = Number.isFinite(asked) && asked > 0 ? Math.min(asked, cap) : cap;
-                const exe = hit.kind === 'py' ? String(cfg.custToolPython ?? 'python') : process.execPath;
+                const exe = hit.kind === 'py' ? String(cfg.custToolPython || 'python') : process.execPath;
                 // The cache lives in the workspace and is editable: never trust a path
                 // that does not resolve back under the library root.
                 const file = resolve(lib.dir, hit.path);
                 const inside = relative(lib.dir, file);
                 if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) {
                     return { code: 'OUTSIDE_LIBRARY', hint: hit.path };
+                }
+                if (hit.kind === 'py' && args?.async !== false) {
+                    const runLog = join(lib.dir, '..', '.cache', 'tool-runs');
+                    return { ...(await runToolAsync({ exe, file, argv, cwd: lib.root, logDir: runLog, name: hit.name })), id: hit.id };
                 }
                 const result = await runTool({ exe, file, argv, cwd: lib.root, timeoutMs });
                 return { ...result, id: hit.id };
