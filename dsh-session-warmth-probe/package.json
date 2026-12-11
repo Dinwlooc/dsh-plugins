@@ -1,0 +1,12 @@
+{
+    "name": "@dinwlooc/dsh-session-warmth-probe",
+    "version": "0.0.1",
+    "description": "Probe: verifies agent followup contract and archived-session timer behaviour.",
+    "type": "module",
+    "main": "./index.js",
+    "exports": { ".": "./index.js", "./package.json": "./package.json" },
+    "files": ["index.js", "cordis.patch.yml", "README.md"],
+    "license": "MIT",
+    "private": true,
+    "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

@@ -1,0 +1,9 @@
+# dsh-session-warmth-probe bundle 层：只做契约探针，不提供任何工具与界面。
+
+- insert:
+    - id: session-warmth-probe
+      name: '@dinwlooc/dsh-session-warmth-probe'
+      config:
+        enabled: true
+        probeDelayMs: 120000
+        maxFires: 1

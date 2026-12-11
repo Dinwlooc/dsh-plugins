@@ -1,0 +1,23 @@
+{
+  "meta": {
+    "title": "指令模板",
+    "description": "输入框上方的两组指令条：选型指令、快速追加指令，以及按 K/M/B 拨付预算。"
+  },
+  "bar.title": "指令模板",
+  "bar.expand": "展开",
+  "bar.collapse": "收起",
+  "bar.reload": "重载",
+  "help.append": "点指令后追加至输入框末行",
+  "help.lead": "点指令后插入至输入框首行",
+  "help.grant": "拨款按「重计」记：granted 直接替换为本次额度，单位 K / M / B（如 100K、1M）。",
+  "group.presets": "选型",
+  "group.quick": "快速追加",
+  "menu.taskType": "选任务类型",
+  "menu.seat": "选席位",
+  "menu.empty": "注册表不可用：将只插入原文",
+  "grant.placeholder": "拨款额度（如 100K）",
+  "grant.apply": "拨款",
+  "grant.done": "预算已重置为 {granted}（剩余额度同步重置）",
+  "grant.failed": "拨款失败：请填 100K / 1M 这类额度",
+  "templates.empty": "尚无用户模板"
+}

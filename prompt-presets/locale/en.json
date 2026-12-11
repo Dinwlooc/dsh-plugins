@@ -1,0 +1,23 @@
+{
+  "meta": {
+    "title": "Prompt Presets",
+    "description": "Two-group command bar above the composer: pick-a-type commands and quick appends, plus K/M/B budget grants."
+  },
+  "bar.title": "Prompt presets",
+  "bar.expand": "Show",
+  "bar.collapse": "Hide",
+  "bar.reload": "Reload",
+  "help.append": "Clicking a command appends it to the end of the input",
+  "help.lead": "This command is inserted at the start of the input",
+  "help.grant": "Grants re-baseline: granted becomes this amount. Units K / M / B.",
+  "group.presets": "Pick",
+  "group.quick": "Quick append",
+  "menu.taskType": "Task type",
+  "menu.seat": "Seat",
+  "menu.empty": "Registry unavailable: inserts the raw text",
+  "grant.placeholder": "tokens to grant",
+  "grant.apply": "Grant",
+  "grant.done": "Budget reset to {granted} (remaining reset too)",
+  "grant.failed": "Grant failed: use an amount like 100K or 1M",
+  "templates.empty": "No user templates yet"
+}

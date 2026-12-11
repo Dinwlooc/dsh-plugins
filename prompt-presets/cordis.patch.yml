@@ -1,0 +1,9 @@
+# dsh-prompt-presets bundle：指令模板条 + 手动拨款按钮，挂在输入卡上方。
+# 模板来源混合：cordis.patch.yml 的 config.templates 为内置集，
+# $DSH_HOME/prompt-presets/templates.json 为用户可编辑集（同 id 时文件覆盖内置）。
+
+- insert:
+    - id: prompt-presets
+      name: '@dinwlooc/dsh-prompt-presets'
+      config:
+        enabled: true

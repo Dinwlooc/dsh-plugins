@@ -1,0 +1,19 @@
+{
+    "name": "@dinwlooc/dsh-session-warmth",
+    "version": "0.2.0",
+    "description": "Session warmth for DeepSeek Harness: configurable idle thresholds, prompt-cache keepalive rounds and archive-ready closeouts.",
+    "type": "module",
+    "main": "./index.js",
+    "exports": {
+        ".": "./index.js",
+        "./client": { "default": "./client.js" },
+        "./package.json": "./package.json"
+    },
+    "files": ["readings.js", "daemon.js", "models.js", "index.js", "client.js", "fields.js", "settings.js", "duration.js", "cordis.patch.yml", "README.md"],
+    "license": "MIT",
+    "private": true,
+    "dsh": {
+        "bundle": { "patch": "./cordis.patch.yml" },
+        "client": { "platform": "web", "external": [] }
+    }
+}
