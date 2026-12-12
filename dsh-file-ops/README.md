@@ -34,7 +34,7 @@ A file that changed between the read and the commit is refused, not overwritten.
 | `replace_in_files` | case-sensitive literal replace in every file with one suffix under a directory; `match` takes one spelling or an array of alternative spellings (longest wins); `preview: true` shows every hit with up to 7 words of context per side before writing; hits must not touch an ASCII letter/digit/underscore, so a CJK spelling matches every substring; empty replacement deletes |
 | `copy_block` | copy a line range to a target line, same file or another; `position` after/before, `mode` insert/overwrite |
 | `move_block` | move a line range and remove the source lines; same-file targets are rebased |
-| `replace_lines` | **equal-line editor**: rewrite lines `start`..`end` without restating them; the range of N lines takes exactly N lines back — fewer leaves blank lines, more is trimmed, and the result says which happened. Cannot insert or delete (use `copy_block` / `move_block`); replacement from `text` or another file's block |
+| `replace_lines` | **range replacer**: replace lines `start`..`end` without restating them; the block is written as given — fewer lines shrink the range, more lines extend it (the overflow is inserted, never trimmed); `end = start - 1` inserts before `start`. Replacement from `text` or another file's block. Guarded against line drift inside one program |
 | `insert_line` | **pure insert**: add lines before a single line number, pushing that line and everything below it down; never deletes. The result gives the inserted line count and the first five characters of the line that got pushed down |
 | `delete_lines` | **pure delete**: drop lines `start`..`end` from one file, no destination and no temporary file; `end` may be omitted to delete through the end. The result gives the removed count, the remaining count and the first five characters of the line that now occupies `start` |
 | `copy_messages` | copy messages that already exist in this conversation into a file; select by `role` / `last` / `contains` / `seq_start`..`seq_end`, then `append` / `insert` / `overwrite` (a line range) |
@@ -42,22 +42,32 @@ A file that changed between the read and the commit is refused, not overwritten.
 
 ### replace_lines
 
-An **equal-line editor**: you name the lines to rewrite and hand back the same number of lines. The range of
-N lines takes exactly N lines — a shorter block leaves blank lines behind, a longer one is trimmed — and the
-write still lands, with the result naming which of the two happened. That is deliberate: an off-by-one in a
-line range stops being a silent shape change and becomes a visible sentence.
+A **range replacer**: you name the lines to replace and hand back the block, and the block is written exactly
+as given. The file follows the block — a shorter block shrinks the range (those lines are gone), a longer
+block extends it (the overflow is inserted) — and the result reports by how many lines the file moved and
+which way. Nothing is trimmed and nothing is blank-filled: the old equal-line rule buried an off-by-one
+behind a repair sentence, and in PTC that sentence never reached the model anyway.
 
-It therefore cannot insert or delete lines: `end = start - 1` is a 0-line range that writes nothing, and
-creating a file is out of scope. To add lines use `copy_block` or `insert_line`, to drop them use `delete_lines`.
+`end = start - 1` is a 0-line range, i.e. a pure insert before `start`; that is also how a missing file gets
+created. The replacement is inline `text` or a block taken from another file (`src` / `src_start` /
+`src_end`), with the same arithmetic. The text being replaced is never restated.
 
-The replacement is inline `text` or a block taken from another file (`src` / `src_start` / `src_end`); a src
-block is trimmed to the slot count the same way. The text being replaced is never restated.
+### line drift
+
+Line numbers are a snapshot: one insert or delete above shifts every line below it, so inside one `run_code`
+program the line tools have to run **bottom-up** — every line-changing call to a file starts above the one
+before it. The guard keys on `exec.rootCallId` and records, per program and per file, the smallest start line
+already written. A call that starts at or above it is rejected as `line drift:` and is not executed: the
+error is thrown rather than returned as text, so the program stops where it happened, and every later
+file-ops call of that same program is refused with the same message. Equal-line replacements move nothing themselves, but
+after a line count changes their numbers are stale too, so they are judged against the same floor: they may
+only start above it, and they never lower it. `copy_block` and `move_block` are not guarded yet.
 
 ### insert_line
 
-Pure insertion, and the only tool here that adds lines: name ONE line number, the text lands before it, and
-that line and everything below it moves down. Nothing is deleted, so it cannot silently reshape the file the
-way an off-by-one line range can.
+Pure insertion: name ONE line number, the text lands before it, and that line and everything below it moves
+down. Nothing is deleted, but the line count does change, so it is subject to the line-drift guard above:
+inside one program it must start above every earlier line-changing call to the same file.
 
 The result carries the two facts you need to trust the write without re-reading: how many lines went in, and
 the first five characters of the line that got pushed down (the anchoring check). `line = last + 1` appends;

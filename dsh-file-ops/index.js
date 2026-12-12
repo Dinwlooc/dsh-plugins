@@ -11,6 +11,7 @@ import { formatBlocks, readMessage, searchMessages, selectMessages, splice } fro
 import { normalizeShaping, registerShaping } from './lib/shaping/register.js';
 import { installCompression, normalizeCompress, restoreOriginal } from './lib/shaping/compress.js';
 import { resetStats, RUNTIME, snapshot } from './lib/shaping/telemetry.js';
+import { createDriftGuard } from './lib/drift.js';
 
 export const name = 'dsh-file-ops';
 export const inject = ['tools', 'fs', 'workingDirectory'];
@@ -130,17 +131,23 @@ function wrap(handler) {
     try {
       return await handler(args || {}, exec);
     } catch (error) {
+      // 行漂移是程序的致命错误：以错误穿出工具外壳，PTC 侧据此中止该程序，而不是留一段文字。
+      if (error && error.drift === true) throw error;
       const detail = error && error.message ? error.message : String(error);
       return 'error: ' + detail;
     }
   };
 }
 
+// 行漂移守卫：以 PTC 程序的 rootCallId 为域，跨文件工具调用共享一份行网格。
+const DRIFT = createDriftGuard();
+
 function runWith(handler) {
   return wrap(async (args, exec) => {
+    DRIFT.enter(exec);
     const root = await workspaceRoot(ctx_ref, exec);
     const host = fsHost(ctx_ref, exec, root);
-    const engine = createEngine(host);
+    const engine = createEngine(host, { note: (file, start, shift, tool) => DRIFT.note(exec, file, start, shift, tool) });
     const text = await handler({ engine, host, args, exec, root });
     const diffs = host.changes();
     if (diffs.length > 0) {
@@ -358,15 +365,15 @@ function createMove() {
 function createReplaceLines() {
   return {
     name: 'replace_lines',
-    description: 'Use when you already know which lines to rewrite: overwrite lines start..end without restating the old text. It is an EQUAL-LINE editor - a range of N lines takes exactly N lines back; writing fewer leaves blank lines and writing more drops the overflow, and the result says which happened (the write still lands). It cannot insert or delete lines: to add lines use insert_line or copy_block, to drop them use delete_lines.',
+    description: 'Use when you already know which lines to rewrite: replace lines start..end with your block without restating the old text. The block lands exactly as given - fewer lines than the range shrink the file, more lines extend it (the overflow is inserted, never trimmed), and end = start - 1 is a pure insert before start. Because the line count can change, take line numbers as the file looked when the program started and write bottom-up: inside one run_code every later call to that file must start above the last one that changed its line count, or the call is rejected as line drift and the rest of the program is discarded.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         target: { type: 'string', description: 'File being rewritten, relative to the workspace root. Created when it does not exist.' },
         start: { type: 'integer', description: 'First line to cut, 1-based and inclusive.' },
-        end: { type: 'integer', description: 'Last line to rewrite, 1-based and inclusive. The range must already exist; start - 1 means a 0-line range, which writes nothing.' },
-        text: { type: 'string', description: 'Replacement lines, newline separated. Must hold exactly (end - start + 1) lines; a shorter block leaves blank lines, a longer one is trimmed. Give this or src, not both.' },
+        end: { type: 'integer', description: 'Last line to rewrite, 1-based and inclusive. The range must already exist; start - 1 means a 0-line range, which inserts before start.' },
+        text: { type: 'string', description: 'Replacement lines, newline separated. Written as given: a shorter block shrinks the range, a longer one extends it by inserting the overflow. Give this or src, not both.' },
         src: { type: 'string', description: 'File to take the replacement block from, instead of text.' },
         src_start: { type: 'integer', description: 'First line of the replacement block when src is used.' },
         src_end: { type: 'integer', description: 'Last line of the replacement block when src is used.' },
@@ -384,22 +391,27 @@ function createReplaceLines() {
         throw new Error('nothing to insert: pass text, or src with src_start/src_end');
       }
       const outcome = await engine.replaceRange(args);
-      const span = 'lines ' + outcome.start + '-' + outcome.end + ' (' + outcome.slots + ' line slot(s))';
-      const warn = outcome.adjustment === null ? ''
-        : outcome.adjustment.kind === 'blank'
-          ? '\nERROR: only ' + outcome.inserted + ' line(s) given for ' + outcome.slots + ' line slot(s) — ' + outcome.adjustment.n + ' blank line(s) were left in ' + outcome.to
-          : '\nERROR: ' + (outcome.inserted + outcome.adjustment.n) + ' line(s) given for ' + outcome.slots + ' line slot(s) — ' + outcome.adjustment.n + ' line(s) were trimmed from the write';
-      return 'wrote ' + outcome.inserted + ' line(s) into ' + span + ' of ' + outcome.to + ' from ' + outcome.from + ' via ' + outcome.via + warn;
+      const shift = outcome.inserted - outcome.removed;
+      const moved = shift === 0 ? ''
+        : shift > 0
+          ? '; ' + outcome.to + ' grew by ' + shift + ' line(s), so every line below ' + outcome.start + ' moved down'
+          : '; ' + outcome.to + ' shrank by ' + (-shift) + ' line(s), so every line below ' + outcome.start + ' moved up';
+      if (outcome.removed === 0) {
+        return 'inserted ' + outcome.inserted + ' line(s) before line ' + outcome.start + ' of ' + outcome.to
+          + ' from ' + outcome.from + ' via ' + outcome.via + moved;
+      }
+      return 'wrote ' + outcome.inserted + ' line(s) into lines ' + outcome.start + '-' + outcome.end + ' of '
+        + outcome.to + ' from ' + outcome.from + ' via ' + outcome.via + moved;
     }),
   };
 }
 
 // 纯插入：在单一行号前插入内容，原行与其后整体下移，一行都不删。
-// 与 replace_lines（等量行编辑器）互补：那个只改不改行数，这个只加不删。
+// 与 replace_lines（区间改写）互补：那个按区间换内容，这个只加不删。
 function createInsertLine() {
   return {
     name: 'insert_line',
-    description: 'Use when you need to ADD lines without deleting any: insert text before a single line number, pushing that line and everything below it down. Pairs with replace_lines (which rewrites in place and cannot change the line count); use this instead of rewriting the whole file with write.',
+    description: 'Use when you need to ADD lines without deleting any: insert text before a single line number, pushing that line and everything below it down. Inside one run_code every later call to that file must start above the last one that changed its line count, or the call is rejected as line drift and the rest of the program is discarded.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -424,11 +436,11 @@ function createInsertLine() {
 // Copy already-written conversation text into a file. No message body is ever sent by the model:
 // it names which messages (role / last / seq / contains), the host resolves them and writes the bytes.
 // 行删除：整段搬走，不要求调用方给出原文本，也不借道临时文件。
-// 与 insert_line（只加不删）、replace_lines（等量行改写）互补；此前删除只能靠 move_block 搬入弃置位。
+// 与 insert_line（只加不删）、replace_lines（区间改写）互补；此前删除只能靠 move_block 搬入弃置位。
 function createDeleteLines() {
   return {
     name: 'delete_lines',
-    description: 'Use when a line range must simply go away: delete lines start..end from one file without restating the text and without a temporary file. Unlike move_block it needs no destination; unlike replace_lines it changes the line count. Returns how many lines were removed, how many remain, and the head of the line that now sits where the range began.',
+    description: 'Use when a line range must simply go away: delete lines start..end from one file without restating the text and without a temporary file. Unlike move_block it needs no destination. Returns how many lines were removed, how many remain, and the head of the line that now sits where the range began. Inside one run_code every later call to that file must start above the last one that changed its line count, or the call is rejected as line drift and the rest of the program is discarded.',
     parameters: {
       type: 'object',
       additionalProperties: false,

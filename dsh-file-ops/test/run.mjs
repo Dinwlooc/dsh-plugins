@@ -47,10 +47,14 @@ const ctx = {
   emit(name, target, value) { if (name === 'fs/observed') observed.push({ path: target.abs, version: value.version }); },
 };
 apply(ctx);
-async function run(name, args, agent = 'fixture-agent') {
+let calls = 0;
+// 每次调用各自成域（callId 唯一）；传入 scope 时模拟同一个 run_code（rootCallId 相同）。
+async function run(name, args, agent = 'fixture-agent', scope) {
   const definition = tools.get(name);
   if (definition === undefined) throw new Error('tool not registered: ' + name);
-  const value = await definition.execute(args, { callId: 'fixture-call', signal: undefined, agent });
+  calls += 1;
+  const exec = { callId: 'fixture-call-' + calls, signal: undefined, agent, ...(scope === undefined ? {} : { rootCallId: scope }) };
+  const value = await definition.execute(args, exec);
   const meta = definition.output.presentationMeta ? definition.output.presentationMeta(args) : undefined;
   return { text: value, diffs: meta && meta.diffs ? meta.diffs : [] };
 }
@@ -267,26 +271,35 @@ check('copy_messages refuses an unreadable target', ctxLocked.text.includes('cou
 check('copy_messages leaves an unreadable target alone', read('ctx/locked.md'), 'KEEP\n');
 const ctxCard = tools.get('copy_messages').presentResult({}, { isError: false, meta: { diffs: [{ path: 'a.md', oldText: '', newText: 'x' }] } });
 check('context_copy reports a diff card', ctxCard.title, 'Copy from conversation');
-
-// --- replace_lines: range overwrite that never restates the old lines ---
-// --- replace_lines: 等量行修改（Owner 定：区间几行就只写几行）---
+// --- replace_lines: 覆盖区间而不复述原文；溢出行以插入落笔 ---
 write('rl/a.txt', 'one\ntwo\nthree\nfour\n');
 const rl1 = await run('replace_lines', { target: 'rl/a.txt', start: 2, end: 3, text: 'TWO\nTHREE' });
 check('replace_lines overwrites a range', read('rl/a.txt'), 'one\nTWO\nTHREE\nfour\n');
-check('replace_lines reports the span', rl1.text, 'wrote 2 line(s) into lines 2-3 (2 line slot(s)) of rl/a.txt from inline text via edit');
+check('replace_lines reports the span', rl1.text, 'wrote 2 line(s) into lines 2-3 of rl/a.txt from inline text via edit');
+// 溢出以插入落笔（Owner 定）：多写的行不再被裁掉。
+write('rl/ov.txt', 'a\nb\nc\nd\n');
+const rlOver = await run('replace_lines', { target: 'rl/ov.txt', start: 2, end: 3, text: 'B\nX\nY' });
+check('overflow lines are inserted, never trimmed', read('rl/ov.txt'), 'a\nB\nX\nY\nd\n');
+check('an overflow write reports the growth', rlOver.text, 'wrote 3 line(s) into lines 2-3 of rl/ov.txt from inline text via edit; rl/ov.txt grew by 1 line(s), so every line below 2 moved down');
+// 少写即删行。
+write('rl/sh.txt', 'p\nq\nr\ns\n');
+const rlShort = await run('replace_lines', { target: 'rl/sh.txt', start: 2, end: 4, text: 'Q' });
+check('a short block deletes the extra lines', read('rl/sh.txt'), 'p\nQ\n');
+check('a short write reports the shrink', rlShort.text.includes('shrank by 2 line(s)'), true);
+// end = start - 1 为纯插入。
 write('rl/b.txt', 'a\nb\nc\n');
 const rlInsert = await run('replace_lines', { target: 'rl/b.txt', start: 2, end: 1, text: 'INSERTED' });
-check('a 0-slot range writes nothing', read('rl/b.txt'), 'a\nb\nc\n');
-check('an insert reports the trimmed write', rlInsert.text.includes('1 line(s) were trimmed from the write'), true);
+check('a 0-slot range inserts before start', read('rl/b.txt'), 'a\nINSERTED\nb\nc\n');
+check('a pure insert says where it landed', rlInsert.text, 'inserted 1 line(s) before line 2 of rl/b.txt from inline text via edit; rl/b.txt grew by 1 line(s), so every line below 2 moved down');
 write('rl/c.txt', 'p\nq\nr\n');
 const rlDel = await run('replace_lines', { target: 'rl/c.txt', start: 2, end: 3, text: '' });
-check('a short write leaves blank lines instead of deleting', read('rl/c.txt'), 'p\n\n\n');
-check('a delete reports the blank lines', rlDel.text.includes('2 blank line(s) were left in rl/c.txt'), true);
+check('an empty block deletes the range', read('rl/c.txt'), 'p\n');
+check('a delete reports the shrink', rlDel.text.includes('shrank by 2 line(s)'), true);
 write('rl/src.txt', 'from\nsource\n');
 write('rl/dst.txt', 'k1\nk2\nk3\n');
 const rlSrc = await run('replace_lines', { target: 'rl/dst.txt', start: 2, end: 2, src: 'rl/src.txt', src_start: 1, src_end: 2 });
-check('a src block is trimmed to the slot count', read('rl/dst.txt'), 'k1\nfrom\nk3\n');
-check('a trimmed src block says so', rlSrc.text.includes('were trimmed from the write'), true);
+check('a src block may be longer than the range', read('rl/dst.txt'), 'k1\nfrom\nsource\nk3\n');
+check('a longer src block reports the growth', rlSrc.text.includes('grew by 1 line(s)'), true);
 write('rl/e.txt', 'only\n');
 const rlMissing = await run('replace_lines', { target: 'rl/e.txt', start: 2, end: 2, text: 'x' });
 check('replace_lines refuses a range past the end', rlMissing.text.includes('exceeds file length'), true);
@@ -294,11 +307,52 @@ const rlBoth = await run('replace_lines', { target: 'rl/e.txt', start: 1, end: 1
 check('replace_lines refuses text and src together', rlBoth.text.includes('not both'), true);
 const rlNeither = await run('replace_lines', { target: 'rl/e.txt', start: 1, end: 1 });
 check('replace_lines refuses an empty replacement', rlNeither.text.includes('nothing to insert'), true);
-// 等量行规则下本工具不再负责造文件：空文件没有行槽位，写进去必被裁掉。
+// 0 行区间是纯插入，因此空文件可以被造出来。
 const rlFresh = await run('replace_lines', { target: 'rl/fresh.txt', start: 1, end: 0, text: 'born\n' });
-check('replace_lines cannot create a file any more', rlFresh.text.includes('were trimmed from the write'), true);
+check('a 0-slot range creates the missing file', read('rl/fresh.txt'), 'born\n');
 const rlCard = tools.get('replace_lines').presentResult({}, { isError: false, meta: { diffs: [{ path: 'a', oldText: 'x', newText: 'y' }] } });
 check('replace_lines reports a diff card', rlCard.title, 'Replace lines');
+
+// --- 行漂移守卫：同一 run_code 内对同一文件必须自下而上写 ---
+write('drift/x.txt', '1\n2\n3\n4\n5\n');
+const dScope = 'ptc-root-drift-ok';
+await run('delete_lines', { target: 'drift/x.txt', start: 4, end: 5 }, 'fixture-agent', dScope);
+check('bottom-up: the lower edit lands first', read('drift/x.txt'), '1\n2\n3\n');
+await run('delete_lines', { target: 'drift/x.txt', start: 1, end: 1 }, 'fixture-agent', dScope);
+check('bottom-up: the upper edit still lands', read('drift/x.txt'), '2\n3\n');
+write('drift/y.txt', '1\n2\n3\n4\n5\n');
+const yScope = 'ptc-root-drift-bad';
+await run('insert_line', { target: 'drift/y.txt', line: 2, text: 'X' }, 'fixture-agent', yScope);
+let driftText = '';
+try { await run('delete_lines', { target: 'drift/y.txt', start: 4, end: 4 }, 'fixture-agent', yScope); } catch (error) { driftText = error.message; }
+check('an out-of-order line change is rejected as drift', driftText.startsWith('line drift:'), true);
+check('the rejected write did not land', read('drift/y.txt'), '1\nX\n2\n3\n4\n5\n');
+let afterDrift = '';
+try { await run('insert_line', { target: 'drift/y.txt', line: 1, text: 'Z' }, 'fixture-agent', yScope); } catch (error) { afterDrift = error.message; }
+check('every later call of that run_code is discarded', afterDrift.startsWith('line drift:'), true);
+check('the discarded call did not land', read('drift/y.txt'), '1\nX\n2\n3\n4\n5\n');
+// 等量行改写不移动行号，不参与逆序判定。
+write('drift/z.txt', '1\n2\n3\n');
+const eqScope = 'ptc-root-eq';
+await run('replace_lines', { target: 'drift/z.txt', start: 2, end: 2, text: 'two' }, 'fixture-agent', eqScope);
+const eq2 = await run('replace_lines', { target: 'drift/z.txt', start: 3, end: 3, text: 'three' }, 'fixture-agent', eqScope);
+check('equal-line replaces never trip the guard', read('drift/z.txt'), '1\ntwo\nthree\n');
+check('an equal-line replace reports no movement', eq2.text, 'wrote 1 line(s) into lines 3-3 of drift/z.txt from inline text via edit');
+
+// 收紧（Owner 定）：行数变更之后，等行改写同样用着失效的行号，一并受判。
+write('drift/e.txt', '1\n2\n3\n4\n5\n');
+const strictScope = 'ptc-root-strict';
+await run('insert_line', { target: 'drift/e.txt', line: 2, text: 'X' }, 'fixture-agent', strictScope);
+let staleEqual = '';
+try { await run('replace_lines', { target: 'drift/e.txt', start: 5, end: 5, text: 'FIVE' }, 'fixture-agent', strictScope); } catch (error) { staleEqual = error.message; }
+check('an equal-line write below a shift is drift too', staleEqual.startsWith('line drift:'), true);
+check('the stale equal-line write did not land', read('drift/e.txt'), '1\nX\n2\n3\n4\n5\n');
+write('drift/f.txt', 'a\nb\nc\n');
+const aboveScope = 'ptc-root-above';
+await run('insert_line', { target: 'drift/f.txt', line: 3, text: 'B2' }, 'fixture-agent', aboveScope);
+const above = await run('replace_lines', { target: 'drift/f.txt', start: 1, end: 1, text: 'A' }, 'fixture-agent', aboveScope);
+check('an equal-line write above the shift still lands', read('drift/f.txt'), 'A\nb\nB2\nc\n');
+check('the above-shift write keeps the floor', above.text.includes('wrote 1 line(s) into lines 1-1'), true);
 
 // --- read & write shaping (迁自 dsh-exploration-guard / godot-creator) ---
 // 锚定 Owner 原话：「把.md和.gd的读写功能优化全部汇总到高级文段工具插件，并写出其配置项。」

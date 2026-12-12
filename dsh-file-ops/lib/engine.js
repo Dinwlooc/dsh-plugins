@@ -63,7 +63,10 @@ export function minimalChunk(before, after) {
  *   edit: async (abs, oldChunk, newChunk) => void,
  * }
  */
-export function createEngine(host) {
+export function createEngine(host, trace) {
+  // 行漂移守卫：未提供时按无守卫处理（纯函数夹具可直接跑）。
+  const drift = trace !== undefined && trace !== null && typeof trace.note === 'function' ? trace : { note() {} };
+
   async function root() {
     return await host.root();
   }
@@ -167,25 +170,17 @@ export function createEngine(host) {
       if (detail.startsWith('not found:')) return { text: '', stamp: undefined };
       throw error;
     });
-    // 等量行修改（Owner 定）：目标区间有几行，就只写几行。
-    // 少写的用空行补齐、多写的裁掉，且**不阻止写入**——只在报告里写明补偿动作。
-    // 区间为 end = start - 1（0 行）时，任何写入都属溢出，全部裁掉。
+    // 行数不补齐也不裁剪（Owner 定）：给多少行就写多少行，多出的行以插入形式落笔，
+    // 少给的行就是删行。行数一变，其后的行号整体移动，所以落笔前先过行漂移守卫。
     const start = Number(args.start);
     const end = Number(args.end);
-    const slots = Math.max(0, end - start + 1);
-    let adjustment = null;
-    if (block.length < slots) {
-      adjustment = { kind: 'blank', n: slots - block.length };
-      block = block.concat(new Array(slots - block.length).fill(''));
-    } else if (block.length > slots) {
-      adjustment = { kind: 'trim', n: block.length - slots };
-      block = block.slice(0, slots);
-    }
     const outcome = replaceLines(dstRead.text, start, end, block);
+    const to = relative(base, dstAbs);
+    drift.note(to, start, block.length - outcome.removed, 'replace_lines');
     const via = await commit(dstAbs, dstRead.text, outcome.text, dstRead.stamp);
     return {
-      op: 'replaceRange', to: relative(base, dstAbs), start, end,
-      removed: outcome.removed, inserted: block.length, slots, adjustment, from, via,
+      op: 'replaceRange', to, start, end,
+      removed: outcome.removed, inserted: block.length, from, via,
     };
   }
 
@@ -198,6 +193,7 @@ export function createEngine(host) {
     const end = Number(args.end);
     const last = Number.isInteger(end) ? end : parseText(read.text).lines.length;
     const outcome = deleteLines(read.text, start, last);
+    drift.note(relative(base, abs), start, -(last - start + 1), 'delete_lines');
     const via = await commit(abs, read.text, outcome.text, read.stamp);
     const after = parseText(outcome.text).lines;
     return {
@@ -219,10 +215,12 @@ export function createEngine(host) {
       if (detail.startsWith('not found:')) return { text: '', stamp: undefined };
       throw error;
     });
-    const outcome = insertLines(read.text, Number(args.line), block);
+    const line = Number(args.line);
+    const outcome = insertLines(read.text, line, block);
+    drift.note(relative(base, abs), line, block.length, 'insert_line');
     const via = await commit(abs, read.text, outcome.text, read.stamp);
     return {
-      op: 'insertLines', to: relative(base, abs), line: Number(args.line),
+      op: 'insertLines', to: relative(base, abs), line,
       inserted: outcome.inserted, shiftedHead: outcome.shiftedHead, shifted: outcome.shifted, via,
     };
   }
