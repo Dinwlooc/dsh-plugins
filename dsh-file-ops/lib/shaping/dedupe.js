@@ -12,7 +12,8 @@
 // Pointer targets are originals only: a delivery whose body was itself rewritten (pointer line or
 // span replacement) is never cited, and among equal originals the earliest one wins. Citing a
 // rewritten record would make find_messages return a pointer again — a citation chain that never
-// reaches the text the model needs.
+// reaches the text the model needs. A compressed delivery is the same case: the model saw a marker
+// and a restore pointer, not the body, so it is not an original either.
 
 const SESSIONS = new Map();
 const SESSION_LIMIT = 200;
@@ -169,11 +170,12 @@ export function tagResult({ text, toolName, sessionId, cfg, skipDedupe, ordinal:
     }
   }
   // `pristine` = this delivery showed the body verbatim, so a later pointer may cite it.
-  state.recent.unshift({ ordinal: ordinal === null ? '?' : ordinal, text, lines: text.split(OCTET), startLine: numberedStart(text), root: rootCallId, at: Date.now(), pristine: body === text });
+  const entry = { ordinal: ordinal === null ? '?' : ordinal, text, lines: text.split(OCTET), startLine: numberedStart(text), root: rootCallId, at: Date.now(), pristine: body === text };
+  state.recent.unshift(entry);
   const verbose = ordinal !== null && state.notices < (cfg.ordinalNoticeCount === undefined ? 3 : cfg.ordinalNoticeCount);
   if (verbose) state.notices += 1;
   while (state.recent.length > cfg.dedupeRecent) state.recent.pop();
-  return { text: body, ordinal, verbose, hits, savedBytes };
+  return { text: body, ordinal, verbose, hits, savedBytes, entry };
 }
 /**
  * Dedupe repeated blocks INSIDE one final output (run_code only). Returns the rewritten text;

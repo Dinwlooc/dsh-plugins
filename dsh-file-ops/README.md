@@ -155,8 +155,11 @@ the last `dedupeRecent` bodies is replaced by the same pointer carrying `lines a
 A reload restarts the ordinal counter for the sessions already open, so a dev-time reload can repeat a
 number; every pointer also carries the body's first line and byte count, which is what makes it locatable
 with `find_messages` even then.
+
+A delivery that was compressed is never cited: it showed a marker plus a restore pointer instead of
+the body, so it is excluded from the cite set for both whole-body and span matches.
+
 `run_code` 的最终输出另有一层**输出内去重**：同一次输出里连续重复的整块（≥ `intraDedupeMinLines` 行且 ≥ `intraDedupeMinChars` 字符）只保留第一份，后出现的那份换成一行 `[same as an earlier block in this output: N lines, starts "…"]`；**最常命中的是连续相同的行**——一行连续出现 ≥ `intraDedupeRepeatRuns`（默认 4）次时折叠成一行加 `[same line above, repeated N more time(s)]`。它只作用于顶层 run_code 结果，不碰嵌套调用日志、不发序号、不跨结果引用；改写前先把**未去重、未压缩的原文**写进 spill 存储，还原指针与压缩是同一条 `restore_tool_output` 通道。触发门槛 `intraDedupeMinBytes`（默认 4000），体积小的输出不进这一层。
-`run_code` 的最终输出另有一层**输出内去重**：同一次输出里连续重复的整块（≥ `intraDedupeMinLines` 行且 ≥ `intraDedupeMinChars` 字符）只保留第一份，后出现的那份换成一行 `[same as an earlier block in this output: N lines, starts "…"]`。它只作用于顶层 run_code 结果，不碰嵌套调用日志、不发序号、不跨结果引用；改写前先把**未去重、未压缩的原文**写进 spill 存储，还原指针与压缩是同一条 `restore_tool_output` 通道。触发门槛 `intraDedupeMinBytes`（默认 4000），体积小的输出不进这一层。
 
 PTC 子调用（`run_code` 程序内部调用的工具）不受本机制影响：程序拿到的值与它的日志副本都保持逐字节一致——不加序号前缀、不替换成指针、不压缩。`tools/ptc-dispatch-log` 只做记账（记录哪次 run_code 查过 `find_messages`），不改写块内容；改写只发生在顶层工具结果上。
 

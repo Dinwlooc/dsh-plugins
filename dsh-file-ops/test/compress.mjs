@@ -176,13 +176,14 @@ check('the late route answers the same snapshot', JSON.parse(lateRes.out.body).o
 // --- S4: ordinal prefix + pointer dedupe ---
 installCompression(ctx, {});
 const dAgent = { session: { header: { id: 'dedupe-1' } } };
-const firstRun = (await shape({ name: 'pwsh', arguments: {}, agent: dAgent }, bigTable)).content[0].text;
+const dedupeBody = Array.from({ length: 60 }, (_, i) => 'row' + i + ' | value' + i + ' | ' + (i * 3)).join('\n');
+const firstRun = (await shape({ name: 'pwsh', arguments: {}, agent: dAgent }, dedupeBody)).content[0].text;
 check('a result carries an ordinal prefix', /^⟦1⟧/.test(firstRun), true);
-const replay = (await shape({ name: 'pwsh', arguments: {}, agent: dAgent }, bigTable)).content[0].text;
+const replay = (await shape({ name: 'pwsh', arguments: {}, agent: dAgent }, dedupeBody)).content[0].text;
 check('an identical replay becomes a pointer', replay.startsWith('⟦2⟧') && replay.includes('[same as ⟦1⟧'), true);
 check('the pointer names the record type and ordinal', replay.includes('same as ⟦1⟧ (tool result'), true);
 check('the pointer names the retrieval tool', replay.includes('find_messages needle="⟦1⟧"'), true);
-const repeatedHead = bigTable.split('\n').slice(0, 30).join('\n');
+const repeatedHead = dedupeBody.split('\n').slice(0, 30).join('\n');
 const spanText = repeatedHead + '\n' + Array.from({ length: 200 }, (_, i) => 'unique' + i + ' | x' + i).join('\n');
 const spanOut = (await shape({ name: 'grep', arguments: {}, agent: dAgent }, spanText)).content[0].text;
 check('a repeated multi-line block becomes a span pointer', spanOut.includes('same as ⟦') && spanOut.includes('(tool result'), true);
@@ -237,6 +238,21 @@ const mixedId = (mixedOut.match(/\[([0-9a-f]{12}) compressed:/) || [])[1];
 check('a deduped-and-compressed result still carries a marker', typeof mixedId, 'string');
 check('restore returns the pre-dedupe original', restoreOriginal({ id: mixedId }).text.length, mixed.length);
 check('restore does not hand back the pointer copy', restoreOriginal({ id: mixedId }).text.includes('same as ⟦'), false);
+// --- a compressed delivery is not a dedupe source (2026-12-13) ---
+installCompression(ctx, {});
+const compAgent = { session: { header: { id: 'comp-src-1' } } };
+const compFirst = (await shape({ name: 'pwsh', arguments: {}, agent: compAgent }, bigTable)).content[0].text;
+check('setup: the big body is compressed', compFirst.includes('compressed:'), true);
+const compReplay = (await shape({ name: 'pwsh', arguments: {}, agent: compAgent }, bigTable)).content[0].text;
+check('a compressed result never becomes a whole-body pointer', compReplay.includes('same as ⟦1⟧'), false);
+const compHead = bigTable.split('\n').slice(0, 30).join('\n');
+const compMixed = compHead + '\n' + Array.from({ length: 200 }, (_, i) => 'mix' + i + ' | ' + (i * 11)).join('\n');
+const compMixedOut = (await shape({ name: 'pwsh', arguments: {}, agent: compAgent }, compMixed)).content[0].text;
+check('a compressed result never becomes a span source', compMixedOut.includes('same as ⟦1⟧'), false);
+const plainAgent = { session: { header: { id: 'comp-src-2' } } };
+const plainBody = Array.from({ length: 120 }, (_, i) => 'plain' + i + ' | ' + (i * 5)).join('\n');
+await shape({ name: 'pwsh', arguments: {}, agent: plainAgent }, plainBody);
+check('control: an uncompressed replay still cites its original', (await shape({ name: 'pwsh', arguments: {}, agent: plainAgent }, plainBody)).content[0].text.includes('same as ⟦1⟧'), true);
 // --- inline dedupe is built for read: the model re-reads the same lines constantly ---
 installCompression(ctx, {});
 const rereadAgent = { session: { header: { id: 'reread-1' } } };

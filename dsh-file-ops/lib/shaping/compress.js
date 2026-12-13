@@ -222,7 +222,13 @@ export function installCompression(ctx, raw) {
     let body = tagged.text;
     if (!COMPRESS_EXEMPT.has(toolName)) {
       const shaped = await shapeOne({ text: body, source: text, toolName, isError, agent, callId });
-      if (shaped !== null) body = shaped;
+      if (shaped !== null) {
+        body = shaped;
+        // A compressed delivery showed a marker and a restore pointer, not the body, so it must
+        // never become a dedupe source: a later span read would cite text the model never saw,
+        // and find_messages would hand back the marker again.
+        if (tagged.entry !== undefined) tagged.entry.pristine = false;
+      }
     }
     return { text: body, ordinal: tagged.ordinal, verbose: tagged.verbose };
 
