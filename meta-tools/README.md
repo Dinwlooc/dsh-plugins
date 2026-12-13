@@ -297,8 +297,16 @@ the plugin creates it with the first agent of each model library, cold start
 never reads it, and `bin/attention.mjs` records one occurrence per lapse at
 close-out. Every record names the clause it violates, so classification never rests on a feeling; counts drive the strength of the calibration wording (1-2 observation,
 3-5 emphasis, 6+ clause candidate); the model library keeps only the calibration
-sentence and a pointer. See the attention-layer manual for the schema and the
-maintenance protocol.
+sentence and a pointer. Model-facing maintenance is the `meta_attention` tool
+(list/show/record/archive/report/check): one call to consult the layer, register a
+lapse, retire a record or read the distribution verdict, never a hand-edit of the
+JSON. `bin/attention.mjs` serves a host without the tool face and shares the same
+`lib/memory.js` criteria. A lapse whose basis no longer exists (tool refactored,
+clause withdrawn, merged, scope retired) is ARCHIVED rather than deleted: the count
+and its events stay as evidence, the record leaves the live distribution, and a
+repeat afterwards starts a new episode instead of bending the old count. See the
+attention-layer manual for the schema, the archive protocol and the verdict
+thresholds.
 
 ## Configuration (independent "Meta-tools" settings column)
 

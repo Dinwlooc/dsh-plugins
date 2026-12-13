@@ -8,6 +8,7 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "./memory.test.mjs";
+import "./attention-tool.test.mjs";
 import "./seat.test.mjs";
 import "./skill-visibility.test.mjs";
 import "./tool-search.test.mjs";

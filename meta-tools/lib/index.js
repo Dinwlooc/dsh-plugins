@@ -36,6 +36,7 @@ import { createMetaTaskTypeTool } from "./tasktype.js";
 import { createMetaAliasTool } from "./alias.js";
 import { createCustomToolTool } from "./tool-lib.js";
 import { createMetaKbTool } from "./kb.js";
+import { createMetaAttentionTool } from "./attention.js";
 import { createThemeTool } from "./theme-tool.js";
 import { join } from "node:path";
 import { installSeatPresets, lastSeatPresetReport } from "./seat-presets.js";
@@ -167,6 +168,7 @@ ctx.effect(() => ctx.tools.register(createMetaTaskTypeTool(ctx, cfg)), "dsh-meta
     ctx.effect(() => ctx.tools.register(createThemeTool(cfg)), "dsh-meta-tools: meta_theme");
     ctx.effect(() => ctx.tools.register(createCustomToolTool(ctx, cfg)), "dsh-meta-tools: custom_tool");
     ctx.effect(() => ctx.tools.register(createMetaKbTool(ctx, cfg)), "dsh-meta-tools: meta_kb");
+    ctx.effect(() => ctx.tools.register(createMetaAttentionTool(ctx, cfg)), "dsh-meta-tools: meta_attention");
 
     // Seat tool faces (Owner 2026-12-03): one Agent preset per seat whose
     // seat.json declares `tools`, so the declared face is structural instead of
