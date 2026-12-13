@@ -315,6 +315,7 @@ export class ToolSearchEngine {
             ...input.matcher !== undefined ? { matcher: input.matcher } : {},
             ...input.preload !== undefined ? { preload: input.preload } : {},
             ...input.core !== undefined ? { core: input.core } : {},
+            ...input.coreMode !== undefined ? { coreMode: input.coreMode } : {},
         };
         const path = await this.store.write(target, cwdOf(agent), next);
         this.warm.clear();
@@ -325,6 +326,9 @@ export class ToolSearchEngine {
             groups: (next.groups ?? []).map(group => ({ name: group.name, tools: [...(group.tools ?? []), ...(group.prefixes ?? [])] })),
             matcherConfigured: next.matcher !== undefined,
             preloadEnabled: next.preload?.enabled === true,
+            coreMode: next.coreMode ?? 'extend',
+            core: [...new Set([...(next.coreMode === 'replace' ? [] : this.config.core), ...(next.core ?? [])])],
+            newSessionsOnly: true,
         };
     }
     /**
@@ -367,7 +371,90 @@ export class ToolSearchEngine {
     }
     async eagerNames(agent, entries, runtime, transport = []) {
         const preload = await this.preloadNames(agent, entries, runtime);
-        return new Set([...this.config.core, ...(runtime.core ?? []), ...FORCED_EAGER, ...transport, ...this.warmNamesFor(agent), ...preload]);
+        return new Set([...this.coreNames(runtime), ...FORCED_EAGER, ...transport, ...this.warmNamesFor(agent), ...preload]);
+    }
+    /**
+     * The configured core before the forced names: the base table plus the
+     * runtime list under `extend`, or the runtime list alone under `replace`
+     * (a legacy file without `coreMode` is `extend`).
+     * @param runtime - the resolved runtime config.
+     * @returns the core names, base first.
+     */
+    coreNames(runtime) {
+        const base = runtime.coreMode === 'replace' ? [] : this.config.core;
+        return [...new Set([...base, ...(runtime.core ?? [])])];
+    }
+    /**
+     * Live view for the settings panel: the core in effect, where each key came
+     * from, what stays deferred, and why a written config may not apply.
+     * @param agent - the calling agent (drives the workspace), or undefined for the global view.
+     * @param frozen - the session-frozen scopes (see ../tool-search.js).
+     * @returns the status object.
+     */
+    async status(agent, frozen = new Map()) {
+        const cwd = cwdOf(agent);
+        const resolved = await this.store.resolve(this.config.configScope, cwd);
+        const runtime = resolved.config;
+        const groups = runtime.groups ?? [];
+        const entries = await this.entriesFor(agent, groups);
+        const eager = await this.eagerNames(agent, entries, runtime);
+        const core = this.coreNames(runtime);
+        const coreMode = runtime.coreMode ?? 'extend';
+        const layer = async (scope, path) => {
+            if (path === undefined)
+                return { scope, path: null, present: false };
+            const data = await this.store.read(path);
+            return {
+                scope,
+                path,
+                present: data !== undefined,
+                core: data?.core,
+                coreMode: data?.coreMode,
+                error: this.store.errorFor(path),
+            };
+        };
+        const project = await layer('project', cwd === undefined ? undefined : this.store.projectPath(cwd));
+        const user = await layer('user', this.store.userPath());
+        const defaultLayer = { scope: 'default', path: null, present: true, core: this.config.core, coreMode: 'extend' };
+        const layers = [project, user, defaultLayer];
+        const coreSource = coreMode === 'replace' || runtime.core !== undefined ? resolved.scope : 'default';
+        const notes = [];
+        for (const item of [project, user]) {
+            if (item.error !== undefined)
+                notes.push(`${item.scope} config ignored: ${item.path}: ${item.error}`);
+        }
+        if (resolved.scope === 'project' && user.core !== undefined && runtime.core === undefined)
+            notes.push('user "core" is overridden by the project config file');
+        if (resolved.scope === 'user' && project.present === false && this.config.configScope === 'project')
+            notes.push('no project config found; falling back to the user config');
+        if (resolved.scope === 'user' && cwd === undefined)
+            notes.push('global view: no workspace given, the project layer is not resolved');
+        const sessionId = agent?.session?.id;
+        if (frozen.size > 0)
+            notes.push(`the tool face is frozen for ${frozen.size} session(s); a changed core applies to new sessions only`);
+        const deferred = entries.filter(entry => !eager.has(entry.name) && !BRIDGE_NAMES.includes(entry.name));
+        return {
+            enabled: this.config.enabled,
+            configScope: this.config.configScope,
+            configPath: resolved.path,
+            activeScope: resolved.scope,
+            coreMode,
+            core,
+            coreSource,
+            layers,
+            forcedEager: [...FORCED_EAGER],
+            eagerCount: eager.size,
+            deferredCount: deferred.length,
+            groups: groups.map(group => ({ name: group.name, tools: (group.tools ?? []).length, prefixes: (group.prefixes ?? []).length })),
+            matcherConfigured: runtime.matcher !== undefined,
+            matcherModel: runtime.matcher?.model ?? null,
+            preloadEnabled: runtime.preload?.enabled === true && runtime.matcher !== undefined,
+            preloadTopK: runtime.preload?.topK ?? null,
+            frozenScopes: frozen.size,
+            sessionFrozen: typeof sessionId === 'string' ? frozen.has('session:' + sessionId) : null,
+            env: { DSH_HOME: process.env.DSH_HOME ?? null },
+            notes,
+        };
     }
     async preloadNames(agent, entries, runtime) {
         const preload = runtime.preload;

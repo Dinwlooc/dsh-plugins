@@ -21,6 +21,7 @@ function validateUpdateInput(input) {
     let matcher;
     let preload;
     let core;
+    let coreMode;
     if (input.scope !== undefined) {
         if (input.scope !== 'user' && input.scope !== 'project') {
             throw new Error('"scope" must be "user" or "project"');
@@ -82,12 +83,19 @@ function validateUpdateInput(input) {
     if (input.core !== undefined) {
         core = arrayOfStrings(input.core, 'core');
     }
+    if (input.coreMode !== undefined) {
+        if (input.coreMode !== 'extend' && input.coreMode !== 'replace') {
+            throw new Error('"coreMode" must be "extend" or "replace"');
+        }
+        coreMode = input.coreMode;
+    }
     return {
         ...scope !== undefined ? { scope } : {},
         ...groups !== undefined ? { groups } : {},
         ...matcher !== undefined ? { matcher } : {},
         ...preload !== undefined ? { preload } : {},
         ...core !== undefined ? { core } : {},
+        ...coreMode !== undefined ? { coreMode } : {},
     };
 }
 function arrayOfStrings(value, where) {
@@ -123,7 +131,7 @@ export function registerManagementTools(ctx, engine) {
         })),
         ctx.tools.register(defineTool({
             name: 'tool_slimmer_update_config',
-            description: 'Validate and persist dsh-tool-search configuration (groups, rerank matcher, optional preload, extra core tools) to the user or project config file.',
+            description: 'Validate and persist dsh-tool-search configuration (groups, rerank matcher, optional preload, core tools with coreMode extend|replace) to the user or project config file. coreMode "replace" lists ONLY the given core tools as directly visible (bridge tools always stay); the result is live for new sessions only.',
             parameters: {
                 scope: { type: 'string', enum: ['user', 'project'] },
                 groups: {
@@ -157,6 +165,7 @@ export function registerManagementTools(ctx, engine) {
                     },
                 },
                 core: { type: 'array', items: { type: 'string' } },
+                coreMode: { type: 'string', enum: ['extend', 'replace'] },
             },
             output: { schema: { type: 'string' }, render: textRender },
             async execute(args, exec) {

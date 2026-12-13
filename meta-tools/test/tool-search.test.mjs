@@ -207,5 +207,55 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
     const untrimmed = await seatEngine.engine.assemble(ptcAssembly(), seatScope, { eager: new Set(["read", "write"]) });
     ok("control: without suppression the catalog returns", untrimmed.contexts.some((c) => c.name === "tool-search:catalog"));
 }
+// 11. core mode: "replace" drops the base table, never the forced bridge names
+{
+    const { FORCED_EAGER } = await import("../lib/tools/groups.js");
+    const { parseRuntimeFile } = await import("../lib/tools/config.js");
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const b = createToolSearch(makeTools().ctx);
+    const base = b.config.core[0];
+    const extend = await b.engine.eagerNames(undefined, [], { core: ["x_extra"] });
+    const legacy = await b.engine.eagerNames(undefined, [], { core: ["x_extra"] }); // no coreMode
+    const replace = await b.engine.eagerNames(undefined, [], { core: ["x_extra"], coreMode: "replace" });
+    const empty = await b.engine.eagerNames(undefined, [], { core: [], coreMode: "replace" });
+    ok("extend keeps base core and runtime core", extend.has(base) && extend.has("x_extra") && [...FORCED_EAGER].every((n) => extend.has(n)));
+    ok("legacy file without coreMode is extend", legacy.has(base) && [...legacy].every((n) => extend.has(n)));
+    ok("replace drops the base core, keeps runtime core", !replace.has(base) && replace.has("x_extra"));
+    ok("replace keeps every FORCED_EAGER", [...FORCED_EAGER].every((n) => replace.has(n)));
+    ok("empty replace leaves only FORCED_EAGER", [...empty].every((n) => FORCED_EAGER.includes(n)) && empty.size === FORCED_EAGER.length);
+    ok("bad sample: replace is not extend", replace.size < extend.size);
+    ok("parser accepts coreMode", parseRuntimeFile('{"core":[],"coreMode":"replace"}', "x").coreMode === "replace");
+    let rejected = false;
+    try { parseRuntimeFile('{"coreMode":"bogus"}', "x"); } catch { rejected = true; }
+    ok("parser rejects an unknown coreMode", rejected);
+    // write path: a project file in a throwaway workspace carries coreMode
+    const tmp = await mkdtemp(join(tmpdir(), "mt-coremode-"));
+    try {
+        const agent = { session: { id: "coremode", header: { cwd: tmp } } };
+        const written = await b.engine.updateConfig({ scope: "project", core: ["x_extra"], coreMode: "replace" }, agent);
+        ok("update writes coreMode", written.coreMode === "replace" && written.core.join() === "x_extra" && written.newSessionsOnly === true);
+        const view = await b.engine.status(agent);
+        ok("status reports the project layer", view.activeScope === "project" && view.coreSource === "project" && view.core.join() === "x_extra" && view.coreMode === "replace");
+        ok("status lists the three layers", view.layers.length === 3 && view.layers[0].present === true && view.layers[2].scope === "default");
+        ok("status counts deferred tools", view.deferredCount > 0 && view.forcedEAGER === undefined && view.forcedEager.length === FORCED_EAGER.length);
+        const after = await b.engine.eagerNames(agent, [], { core: ["x_extra"], coreMode: "replace" });
+        ok("live status and eagerNames agree on the base", !after.has(base));
+    } finally {
+        await rm(tmp, { recursive: true, force: true });
+    }
+    // malformed project file: reported, not silently dropped
+    const bad = await mkdtemp(join(tmpdir(), "mt-corebad-"));
+    try {
+        const { mkdir, writeFile } = await import("node:fs/promises");
+        await mkdir(join(bad, ".dsh"), { recursive: true });
+        await writeFile(join(bad, ".dsh", "dsh-tool-search.json"), "{ not json", "utf8");
+        const view = await b.engine.status({ session: { id: "bad", header: { cwd: bad } } });
+        ok("status names the malformed file", view.activeScope === "user" && view.notes.some((n) => n.startsWith("project config ignored")));
+    } finally {
+        await rm(bad, { recursive: true, force: true });
+    }
+}
 // 10. skill gate: a packaged group leaves the catalog until its skill loads; the unlock
 console.log("RESULT tool-search-fixtures: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length + (real ? " (host modules)" : " (stubs)"));

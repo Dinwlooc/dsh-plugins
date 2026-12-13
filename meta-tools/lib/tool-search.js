@@ -66,7 +66,7 @@ const TUNING = {
     maxSearchLimit: 20,
     minCatalogSize: 12,
     configScope: "auto",
-    core: ["todo_write", "meta_route", "meta_kb", "meta_tasktype", "meta_alias", "meta_theme", "custom_tool", "replace_in_files", "copy_block", "move_block", "replace_lines", "insert_line", "delete_lines", "find_messages", "copy_messages"],
+    core: ["todo_write"],
     matcherTimeoutMs: 15000,
     maxWarmTools: 8,
 };
@@ -257,6 +257,30 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
         // Name-only listing runs BEFORE the freeze so the frozen text is the slim one.
         return freezeManifest(applyNamesOnly(assembled), freezeScopeOf(context), frozen);
     }), "dsh-meta-tools: tool-search disclosure");
+
+    // Read-only live view for the settings panel (lib/client.js "工具检索"). Optional
+    // `?cwd=<workspace>` resolves the project layer; without it the view is global.
+    if (typeof ctx.webServer?.register === "function") {
+        ctx.effect(() => ctx.webServer.register({
+            kind: "exact",
+            path: "/api/meta-tools/tool-search",
+            handler: async (req, res) => {
+                const send = (status, value) => {
+                    const body = JSON.stringify(value);
+                    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+                    res.end(body);
+                };
+                try {
+                    const cwd = new URL(req.url ?? "", "http://local").searchParams.get("cwd") ?? undefined;
+                    const agent = cwd === undefined ? undefined : { session: { header: { cwd } } };
+                    send(200, { ok: true, ...(await engine.status(agent, frozen)) });
+                }
+                catch (error) {
+                    send(500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+                }
+            },
+        }), "dsh-meta-tools: tool-search status");
+    }
 
     // Never take the whole meta-tools plugin down over a name clash: another
     // disclosure engine (usually the original dsh-tool-search) may still hold the

@@ -36,6 +36,33 @@ window.__ModuleLoader__.load({
                 subagentFileMissing: "未检测到文件：子代理当前不会收到任何提示词",
                 subagentPromptHint: "开启后，子代理改为注入 .dsh/meta/ 下指定文件的正文（默认 SUBAGENTS.md，可在本栏改名），并整体替换父会话的提示词集。该文件是全英文前言，声明 SEAT: <id> 协议：席位正文随任务提示词下发，缺 SEAT 标记即 SEAT-UNKNOWN。只影响新建子代理，主会话始终注入。",
                 knobsTitle: "开关与数值",
+                tsTitle: "工具检索",
+                tsHint: "读取运行中的实时值（非配置文件）。来源优先级：项目 .dsh/dsh-tool-search.json → 用户 ~/.dsh/dsh-tool-search.json → 默认表；环境变量目前只有 DSH_HOME（决定用户文件位置），没有 core 的环境变量入口。",
+                tsCoreMode: "core 模式",
+                tsModeExtend: "extend：默认表 + 配置 core",
+                tsModeReplace: "replace：只保留配置 core",
+                tsCore: "有效 core",
+                tsCoreSource: "core 来源",
+                tsSrcDefault: "默认表",
+                tsSrcProject: "项目文件",
+                tsSrcUser: "用户文件",
+                tsForced: "始终直接声明",
+                tsDeferred: "延迟工具数",
+                tsGroups: "groups",
+                tsNoGroups: "（无）",
+                tsMatcher: "rerank matcher",
+                tsMatcherOff: "未配置（关键词回退）",
+                tsPreload: "preload",
+                tsFrozen: "当前会话",
+                tsFrozenYes: "已冻结：改动只对新会话生效",
+                tsFrozenNo: "未冻结",
+                tsFrozenUnknown: "无会话上下文（全局视图）",
+                tsLayers: "配置文件",
+                tsAbsent: "不存在",
+                tsPresent: "已读取",
+                tsNotes: "未生效原因",
+                tsNoNotes: "无",
+                tsEnv: "环境变量",
                 seatsTitle: "注册席位",
                 seatsHint: "席位注册在 .dsh/meta/seats/<id>/：seat.json 写模型与用途，SEAT.md 写正文；派单时正文随提示词下发，不在此处编辑。",
                 noSeats: "（尚未注册席位）",
@@ -79,6 +106,33 @@ window.__ModuleLoader__.load({
                 subagentFileMissing: "file missing — children currently receive no prompt",
                 subagentPromptHint: "ON: children receive the configured file under .dsh/meta/ (default SUBAGENTS.md) instead of the parent prompt set. That file is the English preamble declaring the SEAT: <id> protocol; the seat body arrives in the task prompt, and a missing SEAT marker means SEAT-UNKNOWN. Applies to newly created children; the main agent is always injected.",
                 knobsTitle: "Switches and values",
+                tsTitle: "Tool search",
+                tsHint: "Live runtime values (not the files). Precedence: project .dsh/dsh-tool-search.json → user ~/.dsh/dsh-tool-search.json → default table; the only environment variable is DSH_HOME (locates the user file) — there is no core environment key.",
+                tsCoreMode: "core mode",
+                tsModeExtend: "extend: default table + configured core",
+                tsModeReplace: "replace: configured core only",
+                tsCore: "Effective core",
+                tsCoreSource: "core source",
+                tsSrcDefault: "default table",
+                tsSrcProject: "project file",
+                tsSrcUser: "user file",
+                tsForced: "Always declared",
+                tsDeferred: "Deferred tools",
+                tsGroups: "groups",
+                tsNoGroups: "(none)",
+                tsMatcher: "rerank matcher",
+                tsMatcherOff: "not configured (keyword fallback)",
+                tsPreload: "preload",
+                tsFrozen: "Current session",
+                tsFrozenYes: "frozen: changes apply to new sessions only",
+                tsFrozenNo: "not frozen",
+                tsFrozenUnknown: "no session context (global view)",
+                tsLayers: "Config files",
+                tsAbsent: "absent",
+                tsPresent: "read",
+                tsNotes: "Why a config may not apply",
+                tsNoNotes: "none",
+                tsEnv: "Environment",
                 seatsTitle: "Registered seats",
                 seatsHint: "Seats live in .dsh/meta/seats/<id>/: seat.json holds model and purpose, SEAT.md holds the body. The body travels in the dispatch prompt and is edited as a file, not here.",
                 noSeats: "(no seats registered)",
@@ -259,6 +313,43 @@ window.__ModuleLoader__.load({
                                 : h("input", { className: "dmt-input", type: "number", defaultValue: state.values[f.key] === null ? "" : String(state.values[f.key]), onBlur: (e) => save(f.key, Number(e.target.value)) })))));
         }
 
+        function ToolSearchInline() {
+            const t = STR[pickLocale()];
+            const st = react.useState(null); const state = st[0]; const setState = st[1];
+            const er = react.useState(undefined); const error = er[0]; const setError = er[1];
+            react.useEffect(() => {
+                let live = true;
+                fetch("/api/meta-tools/tool-search", { headers: { accept: "application/json" } })
+                    .then((r) => r.json())
+                    .then((json) => { if (live) (json && json.ok === true ? setState(json) : setError(String(json && json.error ? json.error : "load failed"))); })
+                    .catch((e) => { if (live) setError(String(e && e.message ? e.message : e)); });
+                return () => { live = false; };
+            }, []);
+            const row = (label, value) => h("div", { className: "dmt-knob" },
+                h("div", { className: "dmt-label" }, h("span", null, label)),
+                h("div", { className: "dmt-hint" }, value));
+            const list = (items) => (items ?? []).length === 0 ? t.tsNoGroups : (items ?? []).join(", ");
+            if (state === null) return error === undefined ? h("div", { className: "dmt-hint" }, t.loading) : h("div", { className: "dmt-error" }, error);
+            const src = { default: t.tsSrcDefault, project: t.tsSrcProject, user: t.tsSrcUser };
+            const frozenText = state.sessionFrozen === null ? t.tsFrozenUnknown : (state.sessionFrozen === true ? t.tsFrozenYes : t.tsFrozenNo);
+            return h("div", { className: "dmt-group" },
+                h("div", { className: "dmt-section-title" }, t.tsTitle),
+                h("div", { className: "dmt-hint" }, t.tsHint),
+                h("div", { className: "dmt-knobs" },
+                    row(t.tsCoreMode, state.coreMode === "replace" ? t.tsModeReplace : t.tsModeExtend),
+                    row(t.tsCore + " (" + state.core.length + ")", list(state.core)),
+                    row(t.tsCoreSource, (src[state.coreSource] ?? state.coreSource) + " · " + state.configPath),
+                    row(t.tsForced, list(state.forcedEager)),
+                    row(t.tsDeferred, String(state.deferredCount)),
+                    row(t.tsGroups, state.groups.length === 0 ? t.tsNoGroups : state.groups.map((g) => g.name + " (" + g.tools + ")").join(", ")),
+                    row(t.tsMatcher, state.matcherConfigured ? state.matcherModel : t.tsMatcherOff),
+                    row(t.tsPreload, state.preloadEnabled ? "ON · topK " + state.preloadTopK : "OFF"),
+                    row(t.tsFrozen, frozenText + " (" + state.frozenScopes + ")"),
+                    row(t.tsEnv, "DSH_HOME=" + (state.env.DSH_HOME ?? t.tsAbsent)),
+                    row(t.tsLayers, state.layers.map((l) => (src[l.scope] ?? l.scope) + ": " + (l.path ?? "—") + " " + (l.present ? t.tsPresent + (l.error ? " ✗ " + l.error : "") : t.tsAbsent)).join(" | ")),
+                    row(t.tsNotes, state.notes.length === 0 ? t.tsNoNotes : state.notes.join(" | "))));
+        }
+
         function Panel() {
             const t = STR[pickLocale()];
             const { state, error, busy, status, reload, post } = useSettings();
@@ -306,6 +397,7 @@ const subOn = state?.bootstrapSubagents === true;
                 "div",
                 { className: "dmt-card" },
                 h(KnobsInline, { t }),
+                h(ToolSearchInline),
                 h(
                     "div",
                     { className: "dmt-head" },

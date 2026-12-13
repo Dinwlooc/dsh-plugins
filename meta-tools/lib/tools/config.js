@@ -39,6 +39,7 @@ export const ToolSearchConfigSchema = z.object({
     minCatalogSize: z.number().default(12).min(0),
     configScope: z.union([z.const('user'), z.const('project'), z.const('auto')]).default('auto'),
     core: z.array(z.string()).default(['todo_write']),
+    coreMode: z.union([z.const('extend'), z.const('replace')]).default('extend'),
     matcherTimeoutMs: z.number().default(15000).min(1000),
     maxWarmTools: z.number().default(8).min(0),
 });
@@ -131,6 +132,12 @@ export function parseRuntimeFile(text, path) {
         if (core !== undefined)
             config.core = core;
     }
+    if (record.coreMode !== undefined) {
+        if (record.coreMode !== 'extend' && record.coreMode !== 'replace') {
+            throw new Error(`dsh-tool-search: ${path}: "coreMode" must be "extend" or "replace"`);
+        }
+        config.coreMode = record.coreMode;
+    }
     return config;
 }
 function arrayOfStrings(value, where) {
@@ -151,6 +158,12 @@ function isNodeError(error) {
  */
 export class RuntimeConfigStore {
     cache = new Map();
+    /** Path → reason, for every runtime file that exists but failed to parse. */
+    errors = new Map();
+    /** Why a runtime file is being ignored, or undefined when it reads clean or is absent. */
+    errorFor(path) {
+        return this.errors.get(path);
+    }
     warn;
     constructor(warn) {
         this.warn = warn;
@@ -220,11 +233,15 @@ export class RuntimeConfigStore {
             const text = await readFile(path, 'utf8');
             const data = parseRuntimeFile(text, path);
             this.cache.set(path, { mtimeMs: meta.mtimeMs, data });
+            this.errors.delete(path);
             return data;
         }
         catch (error) {
-            if (isNodeError(error) && error.code === 'ENOENT')
+            if (isNodeError(error) && error.code === 'ENOENT') {
+                this.errors.delete(path);
                 return undefined;
+            }
+            this.errors.set(path, error instanceof Error ? error.message : String(error));
             this.warn(`dsh-tool-search: ignoring unreadable runtime config ${path}: ${error instanceof Error ? error.message : String(error)}`);
             return undefined;
         }
