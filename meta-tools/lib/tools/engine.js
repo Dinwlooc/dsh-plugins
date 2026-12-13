@@ -1,6 +1,7 @@
 // Vendored verbatim from dsh-tool-search 0.1.8 (MIT, author Letter2025).
 // Upstream: https://github.com/Letter2025/dsh-tool-search — see ../LICENSE.upstream.
-// Local divergence lives in ../tool-search.js (session-frozen manifest), not here.
+// Local divergence: the session-frozen manifest lives in ../tool-search.js; the
+// run_code/tool_call assembly rule and the live status view are kept in this file.
 import { snapshotCatalog, describeTool, buildCatalogView } from "./catalog.js";
 import { FORCED_EAGER, groupFor } from "./groups.js";
 import { BRIDGE_NAMES } from "./bridge.js";
@@ -51,6 +52,25 @@ function agentOf(scope) {
 /** The session workspace of an agent, when the session carries one. */
 function cwdOf(agent) {
     return agent?.session.header.cwd;
+}
+/**
+ * Local rule: an assembly that declares `run_code` must not carry `tool_call`.
+ * The PTC executor owns dispatch as a batch, so a nested call can never succeed;
+ * the name is removed from the native table and from the `tools:sdk` declarations.
+ * @param assembly - the settled assembly.
+ * @returns the assembly without the parts this plugin controls.
+ */
+function withoutToolCall(assembly) {
+    const tools = Array.isArray(assembly.tools) ? assembly.tools.filter(tool => tool?.name !== 'tool_call') : assembly.tools;
+    const sections = Array.isArray(assembly.sections) ? assembly.sections.map((entry) => {
+        if (!entry || entry.name !== SDK_SECTION || typeof entry.text !== 'string') return entry;
+        const parsed = parseSdkDeclarations(entry.text);
+        if (parsed === undefined) return entry;
+        const keep = new Set(parsed.map(item => item.name).filter(name => name !== 'tool_call'));
+        const result = trimSdkDeclarations(entry.text, keep);
+        return result === undefined || result.removed === 0 ? entry : { ...entry, text: result.text };
+    }) : assembly.sections;
+    return { ...assembly, tools, sections };
 }
 /**
  * The dsh-tool-search engine: resolves runtime config, computes the slimmed
@@ -138,28 +158,35 @@ export class ToolSearchEngine {
         // Replacing the table would delete `run_code` from the prompt, so that path
         // keeps the table and slims the declarations instead.
         const ptc = isPtcOnlyAssembly(assembly);
+        // Local policy (2026-12-13): `tool_call` cannot dispatch inside `run_code`, so an
+        // assembly that declares the transport must not carry it — not only a strict `ptc`
+        // scope. Without `run_code` it stays: there it is the only dispatch path.
+        const runCode = ptc || transportNamesIn(assembly).length > 0;
+        const base = runCode ? withoutToolCall(assembly) : assembly;
+        const bridges = runCode ? new Set([...BRIDGE_NAMES].filter(name => name !== 'tool_call')) : new Set(BRIDGE_NAMES);
         const agent = agentOf(scope);
         const runtime = await this.store.resolve(this.config.configScope, cwdOf(agent));
         const groups = runtime.config.groups ?? [];
         if (ptc) {
-            try { this.recordPtcCatalog(agent, assembly); } catch { /* a broken catalog must not fail the turn */ }
+            try { this.recordPtcCatalog(agent, base); } catch { /* a broken catalog must not fail the turn */ }
         }
-        const entries = await this.entriesFor(agent, groups);
+        const catalog = await this.entriesFor(agent, groups);
+        const entries = runCode ? catalog.filter(entry => entry.name !== 'tool_call') : catalog;
         const eager = face !== undefined && face.eager !== undefined
             ? new Set([...face.eager, ...this.warmNamesFor(agent)])
-            : await this.eagerNames(agent, entries, runtime.config, transportNamesIn(assembly));
+            : await this.eagerNames(agent, entries, runtime.config, transportNamesIn(base));
         // A `ptc` scope hides the rest of the surface from every listing call, so the
         // generated declarations are the only place the deferred set can be trimmed.
         if (ptc && entries.length <= 1) {
-            const trimmed = this.trimPtcDeclarations(assembly, eager);
+            const trimmed = this.trimPtcDeclarations(base, eager);
             if (trimmed !== undefined) return trimmed;
         }
         const deferred = entries.filter(entry => !eager.has(entry.name));
         if (deferred.length === 0)
-            return assembly;
+            return base;
         const forced = this.config.enabled === 'on';
         if (!forced && entries.length <= this.config.minCatalogSize)
-            return assembly;
+            return base;
         const budget = budgetFor(this.config.thresholdPct, this.config.contextWindow, this.config.listingMaxTokens);
         const computedTier = computeTier({
             catalogSize: entries.length,
@@ -175,15 +202,15 @@ export class ToolSearchEngine {
         // Schemas come back on demand through tool_describe; the face itself is frozen
         // per session by ../tool-search.js.
         const tier = Math.min(computedTier, 2);
-        const disclosure = computeDisclosure(entries, eager, new Set(BRIDGE_NAMES), tier, ptc ? PTC_MANIFEST_HEADER : undefined);
-        const declared = sdkSchemas(disclosure.tools, name => this.ctx.tools.get(name, agent ?? undefined)?.output.schema);
+        const disclosure = computeDisclosure(entries, eager, bridges, tier, runCode ? PTC_MANIFEST_HEADER : undefined);
+        const declared = sdkSchemas(disclosure.tools, name => this.ctx.tools.get(name, agent ?? undefined)?.output?.schema);
         if (ptc) {
             // The declarations ARE the surface here: trim them in place, then keep the
             // deferred set discoverable through the tiered manifest, exactly as the
             // native path does with the tool table.
-            return withManifest(this.trimPtcDeclarations(assembly, eager) ?? assembly, face !== undefined && face.manifest === false ? "" : disclosure.manifest);
+            return withManifest(this.trimPtcDeclarations(base, eager) ?? base, face !== undefined && face.manifest === false ? "" : disclosure.manifest);
         }
-        return applySdkSection(applyDisclosure(assembly, disclosure), declared);
+        return applySdkSection(applyDisclosure(base, disclosure), declared);
     }
     /** Parse and remember the `ptc` declarations: the only catalog a strict scope exposes. */
     recordPtcCatalog(agent, assembly) {

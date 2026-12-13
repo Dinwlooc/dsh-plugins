@@ -257,5 +257,33 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
         await rm(bad, { recursive: true, force: true });
     }
 }
+// 12. run_code present -> tool_call is never assembled (2026-12-13)
+{
+    const names = ["run_code", "tool_search", "tool_describe", "tool_call", "read", "glob"];
+    for (let i = 0; i < 20; i++) names.push("deferred_" + i);
+    const schemas = names.map((n) => ({ name: n, description: "d " + n, parameters: { type: "object", properties: {} } }));
+    const sdkText = "interface ToolArgsMap {\n" + schemas.map((s) => "  " + s.name + ": { a?: string; };").join("\n")
+        + "\n}\ninterface ToolOutputMap {\n" + schemas.map((s) => "  " + s.name + ": unknown;").join("\n") + "\n}";
+    const ctx = { tools: { getAll: () => schemas.map((s) => ({ ...s })), get: (n) => schemas.find((s) => s.name === n) }, logger: { warn() {} }, on() {} };
+    const b = createToolSearch(ctx);
+    const scope = (id) => ({ session: { id, header: { cwd: process.cwd() } } });
+    // strict `ptc`: the transport is the table; declarations are the surface.
+    const ptc = { sections: [{ name: "tools:ptc-only", text: "only run_code" }, { name: "tools:sdk", text: sdkText }], tools: [{ name: "run_code" }], contexts: [] };
+    const pout = await b.engine.assemble(ptc, scope("tc-ptc"));
+    const pdecl = pout.sections.find((s) => s.name === "tools:sdk").text;
+    ok("ptc: tool_call leaves the declarations", !pdecl.includes("tool_call:"));
+    ok("ptc: tool_search/tool_describe stay", pdecl.includes("tool_search:") && pdecl.includes("tool_describe:"));
+    // run_code declared beside a native table (no tools:ptc-only section).
+    const both = { sections: [{ name: "tools:sdk", text: sdkText }], tools: [{ name: "run_code" }], contexts: [] };
+    const bout = await b.engine.assemble(both, scope("tc-both"));
+    ok("run_code face drops tool_call from the table", Array.isArray(bout.tools) && bout.tools.length > 0 && !bout.tools.some((t) => t.name === "tool_call"), "tools=" + (bout.tools || []).map((t) => t.name).join(","));
+    ok("run_code face keeps the other bridges", bout.tools.some((t) => t.name === "tool_search") && bout.tools.some((t) => t.name === "tool_describe"));
+    const manifest = bout.contexts.find((c) => c.name === "tool-search:catalog");
+    ok("run_code catalog never lists tool_call", manifest === undefined || !/^- tool_call$/m.test(manifest.text));
+    // control: without the transport the bridge keeps tool_call.
+    const native = { sections: [{ name: "tools:sdk", text: sdkText }], tools: [], contexts: [] };
+    const nout = await b.engine.assemble(native, scope("tc-native"));
+    ok("without run_code tool_call stays declared", nout.tools.some((t) => t.name === "tool_call"));
+}
 // 10. skill gate: a packaged group leaves the catalog until its skill loads; the unlock
 console.log("RESULT tool-search-fixtures: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length + (real ? " (host modules)" : " (stubs)"));
