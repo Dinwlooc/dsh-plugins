@@ -578,15 +578,27 @@ check('daemon: cache loss subtracts current context from cumulative misses', () 
     const snap = d.daemon.snapshot('s1');
     assert.equal(snap.cacheMissTokens, 1400);
     assert.equal(snap.cachedTokens, 200);
-    assert.equal(snap.cacheLossTokens, 1200);
-    assert.ok(Math.abs(snap.cacheLossRate - 6) < 1e-9);
+    assert.equal(snap.contextTokens, 1200);
+    assert.equal(snap.cacheLossTokens, 200);
+    assert.ok(Math.abs(snap.cacheLossRate - 200 / 1200) < 1e-9);
 });
 check('daemon: cache loss goes negative before any re-entry', () => {
     const d = makeColdDaemon();
     d.daemon.noteUsage('s1', 500, { prompt_tokens: 500, prompt_cache_hit_tokens: 400, prompt_cache_miss_tokens: 100 });
     const snap = d.daemon.snapshot('s1');
-    assert.equal(snap.cacheLossTokens, -300);
-    assert.ok(Math.abs(snap.cacheLossRate + 0.75) < 1e-9);
+    assert.equal(snap.cacheLossTokens, -400);
+    assert.ok(Math.abs(snap.cacheLossRate + 0.8) < 1e-9);
+});
+check('daemon: context compression restarts the loss accounting', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteUsage('s1', 200000, { prompt_tokens: 200000, prompt_cache_hit_tokens: 198000, prompt_cache_miss_tokens: 2000 });
+    assert.ok(d.daemon.snapshot('s1').cacheLossRate < -0.9);
+    d.daemon.noteUsage('s1', 50000, { prompt_tokens: 50000, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 50000 });
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.epoch, 1);
+    assert.equal(snap.cacheMissTokens, 50000);
+    assert.equal(snap.cacheLossTokens, 0);
+    assert.equal(snap.cacheLossRate, 0);
 });
 check('daemon: snapshot exposes the cooldown countdown', () => {
     const d = makeColdDaemon();

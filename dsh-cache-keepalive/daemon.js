@@ -13,6 +13,8 @@ export const SMOKE_TEXT = 'Warmth check: reply with exactly OK and do not call t
 /** 连续多少个错误轮次后停止保活。 */
 const PERSIST = process.env.DSH_SESSION_WARMTH_PERSIST !== '0';
 export const MAX_TURN_ERRORS = 2;
+/** 上下文压缩判定：压缩多发生于上下文六成以上并回落至两成半以下，故以半数作分界。 */
+export const COMPACT_SHRINK_RATIO = 0.5;
 
 export const CLOSEOUT_TEXT = [
     'Closeout requested: the session is about to be archived.',
@@ -66,7 +68,7 @@ function missTokens(usage) {
     return disjoint ? Math.max(0, input) : Math.max(0, input - hit);
 }
 
-/** 单轮命中的缓存量：上下文里可以复用的前缀长度，用作丢失率的分母。 */
+/** 单轮命中的缓存量：只作展示与诊断，丢失率的分母是会话上下文总量。 */
 function cacheReadOf(usage) {
     const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
     const u = usage || {};
@@ -98,7 +100,7 @@ export function createDaemon(options) {
         let st = sessions.get(id);
         if (st === undefined) {
             const saved = counters[id] || {};
-            st = { id, agent: null, model: '', provider: '', createdAt: now(), lastActivity: now(), smokes: 0, closedOut: false, warmingStopped: false, promptTokens: 0, ratio: 0, windowTokens: 0, lastDecision: null, cumMiss: Number(saved.cumMiss) || 0, cachedTokens: Number(saved.cached) || 0, contextTokens: 0, cooldownStart: null, cooldownFired: false, cooldownFiredFor: null };
+            st = { id, agent: null, model: '', provider: '', createdAt: now(), lastActivity: now(), smokes: 0, closedOut: false, warmingStopped: false, promptTokens: 0, ratio: 0, windowTokens: 0, lastDecision: null, cumMiss: Number(saved.cumMiss) || 0, cachedTokens: Number(saved.cached) || 0, contextTokens: 0, cooldownStart: null, cooldownFired: false, cooldownFiredFor: null, epoch: 0, epochStartedAt: null };
             sessions.set(id, st);
             st.cooldownArmed = true;
             st.selfTurn = false;
@@ -151,6 +153,14 @@ export function createDaemon(options) {
         if (id === null) return;
         const st = stateFor(id);
         if (Number.isFinite(promptTokens) && promptTokens >= 0) {
+            // 上下文压缩近似于自动重开会话：累计未命中与命中读数归零，丢失率按新世代重计。
+            // 压缩后的首轮本身即新世代的冷启动或继承，照常计入新世代。
+            if (st.contextTokens > 0 && promptTokens < st.contextTokens * COMPACT_SHRINK_RATIO) {
+                st.epoch += 1;
+                st.epochStartedAt = now();
+                st.cumMiss = 0;
+                st.cachedTokens = 0;
+            }
             st.promptTokens = promptTokens;
             const window = st.windowTokens > 0 ? st.windowTokens : windowTokens;
             st.ratio = Math.min(1, promptTokens / window);
@@ -344,14 +354,13 @@ function followupMessage(text) {
         const cdWindow = cfg.cooldownShared === true ? windows.get(warmKey(st.provider, st.model)) : undefined;
         const cdStart = cdWindow === undefined ? st.cooldownStart : cdWindow.startAt;
         const cdElapsed = cdStart === null ? 0 : Math.max(0, now() - cdStart);
-        // 丢失率可以为负，且负值是真信息而非记账错位：本会话首轮就命中了同一存续窗口内
-        // 其他会话或分叉写入的前缀（继承前缀），它没有为自己的冷启动支付未命中费用，实际是热启动。
-        // 于是「自付未命中 cumMiss < 本次命中 cachedTokens」，比值必然为负。
-        // 真冷启动的会话首轮 cacheRead≈0、cumMiss 一次性记下整段前缀，此后该值停在 0 附近；
-        // 所以负值幅值越接近 -1，表示继承得越彻底（本工作区实测约 -0.98）。
-        // 口径见〈S021 供应商缓存与保活可行性〉2.9、3.7、4.6、5.6。
-        const lossTokens = st.cumMiss - st.cachedTokens;
-        const lossRate = st.cachedTokens > 0 ? lossTokens / st.cachedTokens : 0;
+        // 丢失率＝（自付累计未命中 − 上下文总量）／上下文总量。上下文只追加不收缩，
+        // 无损时每个 token 只在首次进入付一次未命中，故 cumMiss 与上下文总量相等、读数恒为 0；
+        // 转正表示同一段前缀被重付，转负表示继承了他人前缀（cumMiss 为零即 −1，越接近 −1 继承越彻底）。
+        // 上下文压缩后按新世代重计。口径见〈S021 供应商缓存与保活可行性〉4.6、5.6。
+        const contextTotal = st.contextTokens > 0 ? st.contextTokens : 0;
+        const lossTokens = contextTotal > 0 ? st.cumMiss - contextTotal : 0;
+        const lossRate = contextTotal > 0 ? lossTokens / contextTotal : null;
         return {
             session: st.id,
             model: st.model === '' ? null : st.model,
@@ -377,6 +386,7 @@ function followupMessage(text) {
             cachedTokens: st.cachedTokens,
             cacheLossTokens: lossTokens,
             cacheLossRate: lossRate,
+            epoch: st.epoch,
             cooldown: cd === null ? null : {
                 totalMs: cdTotal,
                 elapsedMs: cdElapsed,
