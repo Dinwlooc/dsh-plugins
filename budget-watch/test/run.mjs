@@ -502,6 +502,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     check('panel: state carries the budget only',
         st.coldStart === undefined && st.stepPct === undefined && st.stepHit === undefined
         && Math.abs(st.budgetPct - 0.5) < 1e-6 && st.level === 'ok', JSON.stringify(st));
+    check('panel: rates snapshot names the loaded price book', st.rates !== undefined && st.rates.loaded === false && typeof st.rates.status === 'string' && st.rates.models === 0, JSON.stringify(st.rates));
     await meter(stream, 'spanel', usage(1000));
     const st2 = await readState();
     check('panel: level becomes stop at the grant line', st2.level === 'stop' && st2.budgetPct >= 1, JSON.stringify(st2));
@@ -705,6 +706,74 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     await runRequest(request, agent, { turn: 4, step: 1 });
     const notice = agent.session.events.find((e) => JSON.stringify(e).includes('auto-registered'));
     check('auto-register notice follows noticeChannel (user)', notice && notice.type === 'user/message', JSON.stringify(agent.session.events.map((e) => e.type)));
+}
+// 34) 前端：口径徽标在三态下可读（价表就绪 / 过期 / 未加载 / 回退计数）
+function loadClientHalf(payload) {
+    const file = new URL('../client.js', import.meta.url);
+    const source = fs.readFileSync(file, 'utf8');
+    const stubReact = {
+        createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+        useState: () => [payload, () => {}],
+        useEffect: () => {},
+    };
+    const registrations = [];
+    const ctx = {
+        effect: (fn) => fn(),
+        slots: {
+            inject: (name, fn) => fn(),
+            register: (entry, render) => { registrations.push({ entry, render }); },
+        },
+    };
+    let mod = null;
+    const doc = { getElementById: () => null, createElement: () => ({ set id(v) {}, set textContent(v) {}, style: {}, appendChild() {} }), head: { appendChild() {} } };
+    const savedWindow = globalThis.window;
+    const savedDocument = globalThis.document;
+    globalThis.window = { __ModuleLoader__: { load: (def) => { mod = def.factory(() => stubReact); } } };
+    globalThis.document = doc;
+    try {
+        new Function('window', 'document', source)(globalThis.window, doc);
+    } finally {
+        if (savedWindow === undefined) delete globalThis.window; else globalThis.window = savedWindow;
+        if (savedDocument === undefined) delete globalThis.document; else globalThis.document = savedDocument;
+    }
+    if (!mod || typeof mod.apply !== 'function') throw new Error('client module did not export apply');
+    mod.apply(ctx);
+    // header 槽位的 render 返回 h(Chip, props)：再调一次组件本身才是真渲染。
+    const element = registrations[0].render({});
+    return element.type(element.props);
+}
+/** 把元素树里的正文与 title 收成两段，便于断言。 */
+function textsOf(node, into = { text: '', titles: [] }) {
+    if (node === null || node === undefined || node === false) return into;
+    if (typeof node === 'string' || typeof node === 'number') { into.text += String(node); return into; }
+    if (Array.isArray(node)) { for (const one of node) textsOf(one, into); return into; }
+    const props = node.props || {};
+    if (typeof props.title === 'string') into.titles.push(props.title);
+    for (const child of node.children || []) textsOf(child, into);
+    return into;
+}
+{
+    const ready = loadClientHalf({ ok: true, budgetPct: 0.5, granted: 2000, used: 1000, level: 'ok', ratesFallback: 0, rates: { present: true, loaded: true, status: 'ready', models: 42, conflicts: 0, fetchedAt: 1765400000000, lastError: null } });
+    const seen = textsOf(ready);
+    check('chip: a loaded price book shows 口径✓', seen.text.includes('口径✓'), seen.text);
+    check('chip: loaded book is toned ok', ready.props['data-tone'] === 'ok', String(ready.props['data-tone']));
+    check('chip: title names the model count', seen.titles.some((t) => t.includes('价表已加载 42 个模型')), String(seen.titles));
+
+    const stale = loadClientHalf({ ok: true, budgetPct: 0.5, level: 'ok', ratesFallback: 0, rates: { present: true, loaded: true, status: 'stale', models: 42, conflicts: 2, fetchedAt: 1765400000000, lastError: null } });
+    check('chip: an expired cache reads 口径旧', textsOf(stale).text.includes('口径旧'), textsOf(stale).text);
+    check('chip: conflicts are named in the title', textsOf(stale).titles.some((t) => t.includes('2 个模型报价冲突')), String(textsOf(stale).titles));
+
+    const absent = loadClientHalf({ ok: true, budgetPct: 0.5, level: 'ok', ratesFallback: 0, rates: { present: false, loaded: false, status: 'absent', models: 0, conflicts: 0, fetchedAt: 0, lastError: 'rates source not created' } });
+    const seenAbsent = textsOf(absent);
+    check('chip: a missing price book reads 口径✕', seenAbsent.text.includes('口径✕'), seenAbsent.text);
+    check('chip: missing book turns the chip warn', absent.props['data-tone'] === 'warn', String(absent.props['data-tone']));
+    check('chip: title explains the fallback ratios', seenAbsent.titles.some((t) => t.includes('缓存读×0，输出×2')), String(seenAbsent.titles));
+
+    const counted = loadClientHalf({ ok: true, budgetPct: 0.5, level: 'ok', ratesFallback: 3, rates: { present: true, loaded: true, status: 'ready', models: 42, conflicts: 0, fetchedAt: 1765400000000, lastError: null } });
+    check('chip: fallback calls are counted in the title', textsOf(counted).titles.some((t) => t.includes('3 次调用按回退比例折算')), String(textsOf(counted).titles));
+
+    const empty = loadClientHalf({ ok: false, reason: 'no-ledger', rates: { present: true, loaded: true, status: 'ready', models: 42, conflicts: 0, fetchedAt: 0, lastError: null } });
+    check('chip: no ledger still reports the price book', textsOf(empty).text.includes('口径✓'), textsOf(empty).text);
 }
 const failed = results.filter((r) => !r.ok);
 console.log(`\nRESULT budget-watch test: pass=${results.length - failed.length} fail=${failed.length}`);

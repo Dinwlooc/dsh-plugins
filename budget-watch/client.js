@@ -20,6 +20,14 @@ window.__ModuleLoader__.load({
             document.head.appendChild(el);
         }
         const PANEL = "/api/budget-watch/panel";
+        /** 抓取时间的紧凑写法：12-11 16:32；非法值返回空串。 */
+        function fmtTime(ms) {
+            const n = Number(ms);
+            if (!Number.isFinite(n) || n <= 0) return "";
+            const d = new Date(n);
+            const pad = (v) => (v < 10 ? "0" + v : String(v));
+            return (d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+        }
         function Chip(props) {
             const sessionId = props && typeof props.sessionId === "string" && props.sessionId !== "" ? props.sessionId : null;
             const endpoint = PANEL + (sessionId === null ? "" : "?session=" + encodeURIComponent(sessionId));
@@ -34,18 +42,28 @@ window.__ModuleLoader__.load({
                 const timer = setInterval(load, 3000);
                 return () => { live = false; clearInterval(timer); };
             }, []);
-                        if (!state) return null;
+            if (!state) return null;
+            const rates = state.rates || null;
+            const loaded = rates !== null && rates.loaded === true;
+            const stale = loaded && rates.status === "stale";
+            const fbCalls = typeof state.ratesFallback === "number" ? state.ratesFallback : 0;
+            const fallback = !loaded || fbCalls > 0;
+            const badge = loaded ? (stale ? "口径旧" : "口径✓") : "口径✕";
+            const ratesTitle = loaded
+                ? "价表已加载 " + rates.models + " 个模型" + (stale ? "（缓存过期，后台刷新中）" : "") + (rates.fetchedAt > 0 ? "，抓取于 " + fmtTime(rates.fetchedAt) : "") + (rates.conflicts > 0 ? "，" + rates.conflicts + " 个模型报价冲突已按多数票取" : "")
+                : "价表未加载（" + (rates && (rates.lastError || rates.status) ? String(rates.lastError || rates.status) : "数据源缺位") + "）：本会话按默认比例折算（缓存读×0，输出×2）";
+            const fbTitle = fbCalls > 0 ? "；本会话有 " + fbCalls + " 次调用按回退比例折算" : "";
             if (state.ok !== true) {
                 const why = state.reason === "ambiguous-session" ? "多会话，无法确定示数" : state.reason === "no-ledger" ? "本会话尚无记录" : "读取失败";
-                return h("span", { className: "bw-chip", "data-tone": "ok", title: why }, h("span", { className: "bw-dot" }), h("span", null, "预算 —"));
+                return h("span", { className: "bw-chip", "data-tone": loaded && fbCalls === 0 ? "ok" : "warn", title: why + "；" + ratesTitle + fbTitle },
+                    h("span", { className: "bw-dot" }), h("span", null, "预算 — · " + badge));
             }
             const pct = typeof state.budgetPct === "number" ? Math.round(state.budgetPct * 100) : null;
-            const fallback = typeof state.ratesFallback === "number" && state.ratesFallback > 0;
             const granted = typeof state.granted === "number" ? state.granted : 0;
             const used = typeof state.used === "number" ? state.used : 0;
             const tone = state.level === "stop" ? "stop" : state.level === "warn" || fallback ? "warn" : "ok";
-            const text = (pct === null ? "预算 —" : "预算 " + pct + "%") + (fallback ? "·回退" : "");
-            const title = (pct === null ? "本会话尚未发放预算" : "已用 " + used + " / 发放 " + granted + "（折算单位）") + (fallback ? "；比例抓取故障，已回退默认比例（缓存读×0，输出×2）" : "");
+            const text = (pct === null ? "预算 —" : "预算 " + pct + "%") + " · " + badge;
+            const title = (pct === null ? "本会话尚未发放预算" : "已用 " + used + " / 发放 " + granted + "（折算单位）") + "；" + ratesTitle + fbTitle;
             return h("span", { className: "bw-chip", "data-tone": tone, title },
                 h("span", { className: "bw-dot" }), h("span", null, text));
         }

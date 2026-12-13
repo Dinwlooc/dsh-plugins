@@ -932,9 +932,31 @@ function recentLedgerSessions(config) {
     }
 }
 
+/** 折算口径快照：价表是否加载成功、收录多少模型、何时抓取、错误原文。 */
+function ratesSummary(config) {
+    const book = config && config.rates;
+    if (!book || typeof book.state !== 'function') {
+        return { present: false, loaded: false, status: 'absent', models: 0, conflicts: 0, fetchedAt: 0, lastError: 'rates source not created' };
+    }
+    let state = null;
+    try { state = book.state(); } catch { state = null; }
+    if (state === null || typeof state !== 'object') {
+        return { present: true, loaded: false, status: 'error', models: 0, conflicts: 0, fetchedAt: 0, lastError: 'rates state threw' };
+    }
+    const models = Number(state.models) || 0;
+    return {
+        present: true,
+        loaded: models > 0,
+        status: String(state.status || 'unknown'),
+        models,
+        conflicts: Number(state.conflicts) || 0,
+        fetchedAt: Number(state.fetchedAt) || 0,
+        lastError: state.lastError === null || state.lastError === undefined ? null : String(state.lastError),
+    };
+}
 export function panelState(config, sessionId) {
     const ledger = peekLedger(config, sessionId);
-    if (ledger === null) return { ok: false, reason: 'no-ledger', sessionId };
+    if (ledger === null) return { ok: false, reason: 'no-ledger', sessionId, rates: ratesSummary(config) };
     const task = ledger.task || null;
     const used = task
         ? Math.max(0, ledger.cost.weighted - (task.baselineWeighted || 0)) + Math.max(0, (ledger.cost.quota || 0) - (Number(task.baselineCost && task.baselineCost.quota) || 0))
@@ -947,6 +969,7 @@ export function panelState(config, sessionId) {
         budgetPct: task && task.granted > 0 ? used / task.granted : null,
         level: task && task.granted > 0 ? (used / task.granted >= 1.0 ? 'stop' : used / task.granted >= 0.6 ? 'warn' : 'ok') : 'idle',
         ratesFallback: Number(ledger.ratesFallback) || 0,
+        rates: ratesSummary(config),
         config: {
             autoRegister: config.autoRegister !== false,
             autoRegisterTokens: config.autoRegisterTokens,
