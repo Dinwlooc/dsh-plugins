@@ -2,6 +2,18 @@
 
 DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，可单独安装、单独发版。
 
+## 包名与迁移
+
+发布到 npm 的插件一律使用作者 scope：`@dinwlooc/<包名>`。旧的无前缀包名已全部标记为**弃用**（registry `deprecated` 字段），安装与升级请改用下表新名；`dsh-release-notes` 曾以无前缀名发布过 `0.2.0`，该版本已从 registry 删除，现在只在仓库内部使用。
+
+| 旧名（已弃用） | 新名 |
+|---|---|
+| `dsh-request-guard` | `@dinwlooc/dsh-request-guard` |
+| `dsh-exploration-guard` | `@dinwlooc/dsh-exploration-guard` |
+| `dsh-file-ops` | `@dinwlooc/dsh-file-ops` |
+| `dsh-meta-tools` | `@dinwlooc/dsh-meta-tools` |
+| `dsh-release-notes` | 无（内部使用，不发布） |
+
 | 目录 | npm 包 | 状态 | 说明 |
 |---|---|---|---|
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard@0.1.2` | 已发布（latest 0.1.2） | 三层请求守卫：写入层补空 tool-call id、请求层修消息数组、错误层配对 400 重试一次 |
@@ -9,7 +21,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools@0.9.0` | 已发布（latest 0.9.0） | 元层路由 / 签发（项目级开关，关闭不回卸载工具）/ 任务类型注册表 / 模型库身份别名；独立 Meta-tools 配置栏；知识论文不预载，路由后可检索；v3.1 冷启动清单一次给出各类型必读路径 |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch@0.7.0` | 已发布（latest 0.7.0） | 只提醒不中断的 token 预算看门狗（模型填报额度、确定性计数、阈值告警；比例缺失时回退缓存读×0/输出×2） |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops@0.4.0` | 已发布（latest 0.4.0） | 单文件结构化文本操作（按行号增删改写、批量替换），面向模型的行级工具面 |
-| `dsh-release-notes/` | `@dinwlooc/dsh-release-notes@0.2.0` | 内部（`private: true`，不发布） | Web GUI 里的只读版本发布说明面板 |
+| `dsh-release-notes/` | `@dinwlooc/dsh-release-notes@0.2.0` | 内部（`private: true`，npm 上无此包） | Web GUI 里的只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets@0.1.0` | 内部 | 输入框上方的操作员按钮面板：一键把指令模板注入草稿、一键向 `budget-watch` 拨款；预设取自任务类型与席位注册表。为「人在回路」与「人在环上」的人机协同而设计 |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive@0.3.0` | 内部 | 前缀缓存保活：空闲超时内发保活请求维持缓存，绝对过期时限前发过期预警并要求收尾；支持混合模式 |
 | `tools/session-repair/` | — | 工具 | 会话日志诊断与修复脚本（不依赖插件） |
