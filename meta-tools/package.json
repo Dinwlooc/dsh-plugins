@@ -1,5 +1,5 @@
 {
-    "name": "dsh-meta-tools",
+    "name": "@dinwlooc/dsh-meta-tools",
     "version": "0.9.0",
     "description": "Integrated meta-library tools for DeepSeek Harness: routing + cold-start plan + provisioning, seat registry, task-type registry, model-identity aliases, theme presets, prompt injection for the main agent and for delegated children (configurable meta/SUBAGENTS.md), and a vendored tool-search disclosure engine with a session-frozen catalog",
     "author": "Dinwlooc",

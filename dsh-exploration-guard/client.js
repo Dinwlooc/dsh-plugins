@@ -4,7 +4,7 @@
  * Data path: GET/POST /api/exploration-guard/config (whole-object patch; unknown keys are rejected).
  */
 window.__ModuleLoader__.load({
-    id: "dsh-exploration-guard",
+    id: "@dinwlooc/dsh-exploration-guard",
     factory: (require) => {
         const react = require("react");
         const h = react.createElement;

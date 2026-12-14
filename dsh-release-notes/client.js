@@ -3,7 +3,7 @@
 // 读宿主 /release-notes/api/report（GET，?force=1 跳过缓存）。
 // 手写客户端模块（无构建）：走 DSH 的 client-modules 握手 window.__ModuleLoader__.load。
 window.__ModuleLoader__.load({
-  id: 'dsh-release-notes',
+  id: '@dinwlooc/dsh-release-notes',
   factory(require) {
     const React = require('react');
     const h = React.createElement;

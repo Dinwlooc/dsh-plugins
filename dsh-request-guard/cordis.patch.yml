@@ -9,7 +9,7 @@
 #
 - insert:
     - id: request-guard
-      name: 'dsh-request-guard'
+      name: '@dinwlooc/dsh-request-guard'
       config:
         enabled: true
         repairRequests: true

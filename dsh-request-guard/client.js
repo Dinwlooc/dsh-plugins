@@ -9,7 +9,7 @@
  *            POST /api/request-guard/config -> { key: value } (whole-object patch)
  */
 window.__ModuleLoader__.load({
-    id: "dsh-request-guard",
+    id: "@dinwlooc/dsh-request-guard",
     factory: (require) => {
         const react = require("react");
         const h = react.createElement;

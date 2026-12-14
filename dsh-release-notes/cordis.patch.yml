@@ -7,4 +7,4 @@
 # 重启也不会好。（2026-10-30 实测：rows:[] + overrides:['dsh-release-notes']）
 - insert:
     - id: release-notes
-      name: 'dsh-release-notes'
+      name: '@dinwlooc/dsh-release-notes'

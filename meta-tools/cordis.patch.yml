@@ -3,4 +3,4 @@
 # workspace-specific: configure them in dsh Settings or a user patch layer.
 - insert:
     - id: dsh-meta-tools
-      name: 'dsh-meta-tools'
+      name: '@dinwlooc/dsh-meta-tools'

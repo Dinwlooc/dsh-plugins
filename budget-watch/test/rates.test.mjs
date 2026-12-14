@@ -32,7 +32,7 @@ const api = {
 const built = buildRatios(api);
 check('build: 首选 deepseek 的报价', built.byModel.get('deepseek-flash').out === 4);
 check('build: 多 provider 一致时收录', built.byModel.get('toy-1').out === 2);
-check('build: 报价冲突 → 记冲突且不收录', built.conflicts.has('clash-1') && !built.byModel.has('clash-1'));
+check('build: 报价冲突 → 多数票取一条（并列取先出现的）并记冲突', built.conflicts.has('clash-1') && built.byModel.has('clash-1') && built.byModel.get('clash-1').out === 2);
 check('build: 缺 cache_read 的条目不入账', !built.byModel.has('no-read'));
 
 // —— 3. 名字归一 ——

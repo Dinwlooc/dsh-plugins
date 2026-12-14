@@ -4,7 +4,7 @@
  * The bottom bar is one line by contract: nowrap + ellipsis, never a wrapped paragraph.
  */
 window.__ModuleLoader__.load({
-    id: "dsh-file-ops",
+    id: "@dinwlooc/dsh-file-ops",
     factory: (require) => {
         const react = require("react");
         const h = react.createElement;

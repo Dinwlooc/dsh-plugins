@@ -55,7 +55,7 @@ export function voteRatios(rows, model = '') {
 /**
  * api.json → { byModel: Map<model, ratios>, conflicts: Set<model> }。
  * 同一个 model id 在多个 provider 下出现：优先 PREFERRED_PROVIDERS，
- * 其次只有「所有报价一致」才收录，否则记冲突并丢弃（宁可退回也不猜）。
+ * 其次所有报价一致时直接收录；不一致时按多数票取一条并记进 conflicts 供诊断（并列取先出现的）。
  */
 export function buildRatios(api, options = {}) {
     const preferred = options.preferredProviders ?? PREFERRED_PROVIDERS;

@@ -4,12 +4,12 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 
 | 目录 | npm 包 | 状态 | 说明 |
 |---|---|---|---|
-| `dsh-request-guard/` | `dsh-request-guard@0.1.2` | 已发布（npm 0.1.1） | 三层请求守卫：写入层补空 tool-call id、请求层修消息数组、错误层配对 400 重试一次 |
-| `dsh-exploration-guard/` | `dsh-exploration-guard@0.9.1` | 已发布（npm 0.9.0） | 按任务进展熔断探索黑洞（不是按重复判据） |
-| `meta-tools/` | `dsh-meta-tools@0.9.0` | 已发布（npm 0.8.0） | 元层路由 / 签发（项目级开关，关闭不回卸载工具）/ 任务类型注册表 / 模型库身份别名；独立 Meta-tools 配置栏；知识论文不预载，路由后可检索；v3.1 冷启动清单一次给出各类型必读路径 |
-| `budget-watch/` | `@dinwlooc/dsh-budget-watch@0.7.0` | 已发布（npm 0.6.1） | 只提醒不中断的 token 预算看门狗（模型填报额度、确定性计数、阈值告警；比例缺失时回退缓存读×0/输出×2） |
-| `dsh-file-ops/` | `dsh-file-ops@0.4.0` | 已发布（npm 0.3.0） | 单文件结构化文本操作（按行号增删改写、批量替换），面向模型的行级工具面 |
-| `dsh-release-notes/` | `dsh-release-notes@0.2.0` | 未发布 | Web GUI 里的只读版本发布说明面板 |
+| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard@0.1.2` | 已发布（latest 0.1.2） | 三层请求守卫：写入层补空 tool-call id、请求层修消息数组、错误层配对 400 重试一次 |
+| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard@0.9.1` | 已发布（latest 0.9.1） | 按任务进展熔断探索黑洞（不是按重复判据） |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools@0.9.0` | 已发布（latest 0.9.0） | 元层路由 / 签发（项目级开关，关闭不回卸载工具）/ 任务类型注册表 / 模型库身份别名；独立 Meta-tools 配置栏；知识论文不预载，路由后可检索；v3.1 冷启动清单一次给出各类型必读路径 |
+| `budget-watch/` | `@dinwlooc/dsh-budget-watch@0.7.0` | 已发布（latest 0.7.0） | 只提醒不中断的 token 预算看门狗（模型填报额度、确定性计数、阈值告警；比例缺失时回退缓存读×0/输出×2） |
+| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops@0.4.0` | 已发布（latest 0.4.0） | 单文件结构化文本操作（按行号增删改写、批量替换），面向模型的行级工具面 |
+| `dsh-release-notes/` | `@dinwlooc/dsh-release-notes@0.2.0` | 已发布（latest 0.2.0） | Web GUI 里的只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets@0.1.0` | 内部 | 输入框上方的操作员按钮面板：一键把指令模板注入草稿、一键向 `budget-watch` 拨款；预设取自任务类型与席位注册表。为「人在回路」与「人在环上」的人机协同而设计 |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive@0.3.0` | 内部 | 前缀缓存保活：空闲超时内发保活请求维持缓存，绝对过期时限前发过期预警并要求收尾；支持混合模式 |
 | `tools/session-repair/` | — | 工具 | 会话日志诊断与修复脚本（不依赖插件） |
@@ -18,9 +18,12 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 ## 安装（从 npm）
 
 ```bash
-dsh plugin --profile desktop add dsh-request-guard
-dsh plugin --profile desktop add dsh-exploration-guard
-dsh plugin --profile desktop add dsh-meta-tools
+dsh plugin --profile desktop add @dinwlooc/dsh-request-guard
+dsh plugin --profile desktop add @dinwlooc/dsh-exploration-guard
+dsh plugin --profile desktop add @dinwlooc/dsh-meta-tools
+dsh plugin --profile desktop add @dinwlooc/dsh-budget-watch
+dsh plugin --profile desktop add @dinwlooc/dsh-file-ops
+dsh plugin --profile desktop add @dinwlooc/dsh-release-notes
 ```
 
 ## 本地开发

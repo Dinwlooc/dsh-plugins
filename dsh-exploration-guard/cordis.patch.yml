@@ -2,4 +2,4 @@
 # Install: dsh plugin --profile desktop add link:<abs path of this directory>
 - insert:
     - id: exploration-guard
-      name: dsh-exploration-guard
+      name: '@dinwlooc/dsh-exploration-guard'

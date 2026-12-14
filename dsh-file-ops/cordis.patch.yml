@@ -8,7 +8,7 @@
 # a shape is only used when it is actually smaller than the text it replaces.
 - insert:
     - id: file-ops
-      name: 'dsh-file-ops'
+      name: '@dinwlooc/dsh-file-ops'
       config:
         shaping:
           enabled: true            # master switch for all shaping
