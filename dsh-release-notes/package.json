@@ -1,6 +1,7 @@
 {
   "name": "@dinwlooc/dsh-release-notes",
   "version": "0.2.0",
+  "private": true,
   "description": "Read-only DSH release notes as a Web GUI panel: compares the running build with the newest published release and lists the notes between them. Registers no model tool; no install, no restart, 30-minute cache.",
   "author": "Dinwlooc",
   "license": "MIT",
