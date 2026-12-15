@@ -14,7 +14,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 |---|---|---|---|---|
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 0.1.2 | 已发布 | 三层请求护栏：写入层补 id、请求层修消息数组、错误层重试配对 400 一次 |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 0.9.1 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值） |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 0.9.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、工具检索与提示词注入 |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 0.9.1 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、工具检索与提示词注入 |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.7.0 | 已发布 | 只提醒不中断的 token 预算看门狗 |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.0 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | 内部（`private`） | Web GUI 只读版本发布说明面板 |
@@ -88,7 +88,7 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 |---|---|---|---|---|
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 0.1.2 | published | Three-layer request guard: write-side id fill, request-side message repair, one retry on pairing 400 |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 0.9.1 | published | Progress-gated exploration brake (soft/hard thresholds) |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 0.9.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 0.9.1 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.7.0 | published | Warn-only token budget watchdog |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.0 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | internal (`private`) | Read-only release-notes panel in the Web GUI |
