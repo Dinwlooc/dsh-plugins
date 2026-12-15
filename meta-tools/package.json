@@ -41,6 +41,7 @@
     },
     "files": [
         "settings.js",
+        "bin/attention.mjs",
         "lib/**/*.js",
         "cordis.patch.yml",
         "locale/*.json",
