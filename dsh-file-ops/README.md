@@ -1,203 +1,163 @@
+# @dinwlooc/dsh-file-ops
 
-A result is never deduped against another result of the **same execution**: inside one `run_code`, a
-nested call's log copy and the program's own printed output are the same bytes, and folding one into the
-other would hide the content from the model entirely. Cross-call repeats are what the pointer is for.
+[中文](#中文) · [English](#english)
 
-Because `read` takes part, a second read that *covers* an earlier range is delivered with the earlier
-block replaced inline: `[same as ⟦4⟧ (tool result, 1,031 bytes lines 30-49, starts "  30: …"); …]`. The
-line numbers are absolute file lines (taken from the numbered rendering), so the citation points at the
-file, not at the earlier window.
-# dsh-file-ops
+## 中文
 
-Structured text operations over one file or a whole tree: block copy / move, whole-word replace
-across a directory, whole-line edits, and **copying text out of the live conversation**.
+### 定位
 
-The point of the set is that text is never retyped: whatever the model already has in context — an earlier
-answer, the user's request, a tool result — is addressed by a selector and moved by the host.
+面向模型的结构化文本操作、读写整形与工具结果压缩插件：单文件与目录树的按行操作、块复制/移动、整词批量替换、对话文本落盘，以及同一 `tools/post-execute` 层上的 `.md`/`.gd` 读取整形、grep 摘要与超大结果压缩。文本始终按选择器或行号由宿主搬运，不要求模型重述原文。
 
-Seven model-facing tools. **Writes go through `ctx.fs`** — the mounted backend enforces the sandbox, writes atomically and checks the version — and **the tool presents its own diff card**, the same contract `@deepseek-ai/dsh-tool-fs` uses:
+### 功能与行为
 
-```js
-presentResult => { card: 'diff', title, diffs: [{ path, oldText, newText }], locations: [{ path }] }
-```
+**模型面工具（9 个）**：写操作经 `ctx.fs` 执行（沙箱、原子写、版本检查）并返回自身 diff card；修改前先经 `ctx.fs` 观察文件并发出 `fs/observed`，读后变更则拒绝覆盖。
 
-## Observation
-
-Every file is observed through `ctx.fs` immediately before it is mutated, and the resulting version is
-emitted as `fs/observed`, so a later `edit` by the model sees a fresh version instead of `FS_NOT_OBSERVED`.
-A file that changed between the read and the commit is refused, not overwritten.
-
-## Tools
-
-| tool | does |
+| 工具 | 行为 |
 |---|---|
-| `replace_in_files` | case-sensitive literal replace in every file with one suffix under a directory; `match` takes one spelling or an array of alternative spellings (longest wins); `preview: true` shows every hit with up to 7 words of context per side before writing; hits must not touch an ASCII letter/digit/underscore, so a CJK spelling matches every substring; empty replacement deletes |
-| `copy_block` | copy a line range to a target line, same file or another; `position` after/before, `mode` insert/overwrite |
-| `move_block` | move a line range and remove the source lines; same-file targets are rebased |
-| `replace_lines` | **range replacer**: replace lines `start`..`end` without restating them; the block is written as given — fewer lines shrink the range, more lines extend it (the overflow is inserted, never trimmed); `end = start - 1` inserts before `start`. Replacement from `text` or another file's block. Guarded against line drift inside one program |
-| `insert_line` | **pure insert**: add lines before a single line number, pushing that line and everything below it down; never deletes. The result gives the inserted line count and the first five characters of the line that got pushed down |
-| `delete_lines` | **pure delete**: drop lines `start`..`end` from one file, no destination and no temporary file; `end` may be omitted to delete through the end. The result gives the removed count, the remaining count and the first five characters of the line that now occupies `start` |
-| `copy_messages` | copy messages that already exist in this conversation into a file; select by `role` / `last` / `contains` / `seq_start`..`seq_end`, then `append` / `insert` / `overwrite` (a line range) |
+| `replace_in_files` | 在指定目录中按后缀对每个文件做区分大小写的字面替换；`match` 可给一个或多个同目标拼写（最长优先）；边界仅按 ASCII 字母数字下划线判定，故中文拼写按子串命中的所有出现；空替换即删除；`preview: true` 只报告命中与上下文不写盘 |
+| `copy_block` | 把源文件行区间复制到目标行（可同文件）；`position` 为 `after`/`before`，`mode` 为 `insert`/`overwrite` |
+| `move_block` | 移动源行区间并删除源行；同文件目标会重算行号；删行无目标时用 `delete_lines` |
+| `replace_lines` | 用给出行块替换 `start..end`，不必重述原文；行块比区间短则收缩，更长则溢出插入；`end = start - 1` 表示在 `start` 前纯插入；可取自 `text` 或另一文件的 `src`/`src_start`/`src_end` |
+| `insert_line` | 在单一行号前纯插入，不删除；返回插入行数与下移行首前五字符；`line = last + 1` 追加 |
+| `delete_lines` | 删除单文件 `start..end` 行，无需目标或临时文件；返回删除数、剩余数与占据 `start` 的新行前五字符 |
+| `restore_tool_output` | 按被压缩结果尾部的内容哈希 id 分页还原完整原文；`offset`/`limit` 默认 8000 字符、上限 64000，返回 `totalChars`/`hasMore` |
+| `find_messages` | 检索或读取当前对话：`needle` 列出命中行与 seq/行数，`seq` 展开消息，`from`+`back` 反向读取，`regex` 按正则，`limit` 限制条数 |
+| `copy_messages` | 按 `find_messages` 得到的 `seq` 把对话消息逐字节写入文件；`mode` 为 `append`/`insert`/`overwrite`，`provenance: true` 加 `<!-- seq N role -->` 注释；需带 `seq` |
 
+**行漂移守卫**：同一 `run_code` 程序内，对同一文件的每个改行操作必须从下往上执行（新调用的起始行必须高于此前已写入的最小行）；违反者抛 `line drift:` 并中止该程序，后续同程序 file-ops 调用同样被拒。`replace_lines`、`insert_line`、`delete_lines` 受守卫；`copy_block`、`move_block` 暂不受守卫。
 
-### replace_lines
+**读写整形**（`tools/post-execute`，唯一宿主）：`never-worse` 原则，仅在结果更小时替换；显式 `offset`/`limit` 读取永不整形；原生调用改写 content，PTC 嵌套调用改写 `value`。
 
-A **range replacer**: you name the lines to replace and hand back the block, and the block is written exactly
-as given. The file follows the block — a shorter block shrinks the range (those lines are gone), a longer
-block extends it (the overflow is inserted) — and the result reports by how many lines the file moved and
-which way. Nothing is trimmed and nothing is blank-filled: the old equal-line rule buried an off-by-one
-behind a repair sentence, and in PTC that sentence never reached the model anyway.
+| 整形项 | 行为 |
+|---|---|
+| Markdown 大纲 | 大 `.md`/`.mdx` 全文读改写为标题大纲 |
+| GDScript 大纲 | 大 `.gd` 全文读改写为成员表，并带每个成员上方 `##` 文档注释（可关） |
+| 编辑后验窗 | 紧接编辑后的读取返回该次编辑窗口 |
+| grep 摘要 | 大量命中时改为按文件索引，完整列表写入 spill 存储并给指针 |
 
-`end = start - 1` is a 0-line range, i.e. a pure insert before `start`; that is also how a missing file gets
-created. The replacement is inline `text` or a block taken from another file (`src` / `src_start` /
-`src_end`), with the same arithmetic. The text being replaced is never restated.
+**工具结果压缩与去重**（同一后处理层）：
 
-### line drift
+- 压缩管线先尝试无损（均匀 JSON 数组转 TOON 风格表），再结构化省略，最后行窗口/表格窗口；候选须同时满足体积、绝对节省与 token 估计三关。
+- 可逆是前置条件：原文先写入 spill 存储，写入失败则原样放行；结果首行带序号 `⟦n⟧`（前若干条附元数据说明），尾部带内容哈希 id 与还原方式；`restore_tool_output` 分页读回。
+- 重复结果按指针去重（`[same as ⟦k⟧ ...]`），被压缩的结果不进入引用集；`read` 与 `restore_tool_output` 不压缩，`restore_tool_output` 与 `find_messages` 不转为指针；PTC 程序内部调用的值与日志副本不改写。
+- `run_code` 最终输出另做输出内去重：连续重复整块折叠为一行说明，连续重复单行折叠为一行加计数；改写前先把未去重原文写入 spill 存储。
 
-Line numbers are a snapshot: one insert or delete above shifts every line below it, so inside one `run_code`
-program the line tools have to run **bottom-up** — every line-changing call to a file starts above the one
-before it. The guard keys on `exec.rootCallId` and records, per program and per file, the smallest start line
-already written. A call that starts at or above it is rejected as `line drift:` and is not executed: the
-error is thrown rather than returned as text, so the program stops where it happened, and every later
-file-ops call of that same program is refused with the same message. Equal-line replacements move nothing themselves, but
-after a line count changes their numbers are stale too, so they are judged against the same floor: they may
-only start above it, and they never lower it. `copy_block` and `move_block` are not guarded yet.
+### 接口与配置
 
-### insert_line
+- `GET /api/file-ops/compression`：返回压缩统计快照（采用次数、节省字节、恢复次数、每工具表、最近采用与 `lastError`）；`POST` 支持 `{enabled, reset}` 热开关与清零。
+- 设置页「文件整形与压缩」区块（`settings.section`，id `dsh-file-ops`，order 640）。
+- bundle 配置（`cordis.patch.yml` 的 `file-ops` 行）按组给出默认值：
 
-Pure insertion: name ONE line number, the text lands before it, and that line and everything below it moves
-down. Nothing is deleted, but the line count does change, so it is subject to the line-drift guard above:
-inside one program it must start above every earlier line-changing call to the same file.
-
-The result carries the two facts you need to trust the write without re-reading: how many lines went in, and
-the first five characters of the line that got pushed down (the anchoring check). `line = last + 1` appends;
-It sits in the host's core tool list (direct call, no disclosure hop), because a write path that needs two
-lookup calls before it can add a line does not get used.
-### copy_messages
-
-The message bodies never travel through the model: it sends a selector, the host resolves the messages off
-the session surface and writes the bytes. Defaults are the narrow ones — `user` and `assistant` only, one
-message, `append`; `system`, `developer` and `tool` must be named explicitly because they can carry
-credentials and absolute paths. `provenance: true` stamps each block with `<!-- seq N role -->` so a later
-reader can re-check the source. When the text has to land mid-file, write it to a draft with
-`copy_messages` and move the range with `copy_block`.
-
-Line numbers are 1-based and inclusive; paths resolve against the session workspace unless absolute.
-Searches skip `.git`, `.godot`, `.import`, `.trash`, `.tmp`, `node_modules`, `__pycache__`.
-
-## Safety
-
-- Cross-file move touches two files; if the second commit fails the first is restored, and the
-  restore is skipped (reported as such) when the file changed since this tool wrote it.
-- Mixed line endings in one file are refused; CRLF files keep their endings.
-
-## Read & write shaping (the only host)
-
-`.md` and `.gd` full-file reads, plus a read that directly follows an edit, are reshaped here: a large
-Markdown read becomes a heading outline, a large `.gd` read becomes a member list with the `##` doc comment
-above each member, an edited-then-reread file becomes that edit's window, and a grep with many hits becomes
-a per-file index with the full listing kept in the spill store. This used to live in `dsh-exploration-guard`
-(Markdown, verify window, grep) and `godot-creator` (GDScript) — two writers for one read, where assembly
-order decided what the model saw. One host now, so the order cannot matter.
-
-Every reshape is **never-worse**: it is used only when it is smaller than the text it replaces (PTC paths
-compare the JSON of `value`, because content does not reach the model there). Explicit `offset`/`limit` reads
-are never reshaped — that range is the caller's own choice.
-
-| config key (bundle row) | default | behaviour |
-| --- | --- | --- |
-| `shaping.enabled` | `true` | master switch for all of the below |
-| `shaping.mdOutline` | `true` | full read of a large `.md`/`.mdx` becomes a heading outline |
-| `shaping.gdOutline` | `true` | full read of a large `.gd` becomes a member list |
-| `shaping.verifyRegion` | `true` | a read right after an edit returns that edit's window |
-| `shaping.grepSummary` | `true` | a grep with many hits becomes a per-file index + spill pointer |
-| `shaping.minLines` | `80` | Markdown outline only above this line count |
-| `shaping.gdMinLines` | `20` | GDScript outline only above this line count |
-| `shaping.verifyRegionLines` | `24` | total lines of the edit-verification window |
-| `shaping.grepSummaryAfter` | `80` | summarise only when a grep shows at least this many hits |
-| `shaping.grepPerFile` | `3` | hits quoted per file in a grep summary |
-| `shaping.editAnchorTtlMs` | `1200000` | how long an edit anchor stays eligible for a verify window |
-| `shaping.gdDocComments` | `true` | show the `##` doc comment above each `.gd` member |
-
-Set them in the bundle row (`cordis.patch.yml`) or per call as `apply(ctx, { shaping: {...} })`; unknown or
-ill-typed values fall back to the default instead of throwing.
-
-## Tool-result compression (same layer as shaping)
-
-An oversized tool result is shrunk here, in the same post-execute layer that shapes reads and greps — one
-result, one rewriter. The pipeline is lossless first: a uniform JSON array becomes a TOON-style table with zero
-information loss; otherwise structural elision, then the tabular or head/tail line window. A candidate is used
-only when it passes all three gates: at most `keepRatioMax` of the original bytes, an absolute saving of at
-least `minSavingBytes`, and a strictly smaller token estimate.
-
-Reversibility is a precondition, not an option: the full original is written to the spill store first; if that
-fails, the result passes through untouched. The trailer carries a **content-hash id** (the same original always
-gets the same id) and the spill locator, and names the tool that reads it back:
-
-```
-[3f9a1c07be22 compressed: 41,727 -> 15,191 bytes (~64% smaller). The complete original is recoverable,
-not lost: call restore_tool_output id="3f9a1c07be22" (paged by offset/limit), or read it at <locator>.]
+```text
+shaping.enabled=true, mdOutline=true, gdOutline=true, verifyRegion=true, grepSummary=true,
+shaping.minLines=80, gdMinLines=20, verifyRegionLines=24, grepSummaryAfter=80, grepPerFile=3,
+shaping.editAnchorTtlMs=1200000, gdDocComments=true
+compression.enabled=true, minBytes=1400, errorMinBytes=6000, minSavingBytes=500, keepRatioMax=0.72,
+compression.maxLines=240, headLines=140, tailLines=80, tabularHeadRows=60, tabularTailRows=40,
+compression.tabularStrideSamples=50, longLineChars=420, jsonMaxParseBytes=524288, jsonlMinLines=8,
+compression.noticeFullTrailerCount=3, dedupeEnabled=true, dedupeRecent=20, dedupeMinLines=8,
+compression.dedupeMinChars=400, dedupeMinBytes=400, intraDedupe=true, intraDedupeMinBytes=4000,
+compression.intraDedupeMinLines=8, intraDedupeMinChars=400, intraDedupeRepeatRuns=4,
+compression.restoreWindow=8000, restoreWindowMax=64000, originalKeep=160, ordinalNoticeCount=3, ordinalPrefix=true
 ```
 
-`restore_tool_output` pages the original (`offset`/`limit`, default window 8000 chars) and reports
-`totalChars`/`hasMore`, so a long result costs only the window the model asks for. `read` and
-`restore_tool_output` are never compressed, and PTC program values are never touched. `read` keeps its
-bytes verbatim, but it *does* take part in the ordinal and inline dedupe below — the model re-reads the
-same file constantly, so a repeated read is the main case the pointer exists for.
+未知或类型不符的配置值回退默认而不抛错。
 
-Every delivered result also carries an **ordinal** on its own first line, written with a deliberately rare
-marker — `⟦12⟧` — because `#` reads as a Markdown heading. The first `ordinalNoticeCount` ordinals of a
-session carry a one-line disclaimer (`metadata, not content: every tool result carries one`), so the marker
-is never mistaken for body text. An identical body is replaced by `[same as ⟦7⟧ (tool result, 9,407
-bytes, starts "…"); find_messages needle="⟦7⟧" reads it]`; a contiguous run of lines that repeats one of
-the last `dedupeRecent` bodies is replaced by the same pointer carrying `lines a-b`. The prefix itself never
+### 边界
 
-A reload restarts the ordinal counter for the sessions already open, so a dev-time reload can repeat a
-number; every pointer also carries the body's first line and byte count, which is what makes it locatable
-with `find_messages` even then.
+- 行号以 1 开始、区间首尾闭合；相对路径按会话工作区解析，绝对路径原样使用；目录检索跳过 `.git`、`.godot`、`.import`、`.trash`、`.tmp`、`node_modules`、`__pycache__`。
+- 同一文件混用换行符时拒绝；CRLF 文件保持原换行风格。跨文件移动第二次提交失败时回滚第一次，若目标在本次写入后被改动则跳过回滚并报告。
 
-A delivery that was compressed is never cited: it showed a marker plus a restore pointer instead of
-the body, so it is excluded from the cite set for both whole-body and span matches.
+### 安装与测试
 
-`run_code` 的最终输出另有一层**输出内去重**：同一次输出里连续重复的整块（≥ `intraDedupeMinLines` 行且 ≥ `intraDedupeMinChars` 字符）只保留第一份，后出现的那份换成一行 `[same as an earlier block in this output: N lines, starts "…"]`；**最常命中的是连续相同的行**——一行连续出现 ≥ `intraDedupeRepeatRuns`（默认 4）次时折叠成一行加 `[same line above, repeated N more time(s)]`。它只作用于顶层 run_code 结果，不碰嵌套调用日志、不发序号、不跨结果引用；改写前先把**未去重、未压缩的原文**写进 spill 存储，还原指针与压缩是同一条 `restore_tool_output` 通道。触发门槛 `intraDedupeMinBytes`（默认 4000），体积小的输出不进这一层。
+```bash
+dsh plugin --profile desktop add @dinwlooc/dsh-file-ops
+dsh plugin --profile desktop add link:<插件目录绝对路径>   # 本地源码
+```
 
-PTC 子调用（`run_code` 程序内部调用的工具）不受本机制影响：程序拿到的值与它的日志副本都保持逐字节一致——不加序号前缀、不替换成指针、不压缩。`tools/ptc-dispatch-log` 只做记账（记录哪次 run_code 查过 `find_messages`），不改写块内容；改写只发生在顶层工具结果上。
+```bash
+node test/run.mjs       # RESULT dsh-file-ops: pass=129 fail=0
+node test/compress.mjs  # RESULT compress: pass=96 fail=0
+```
 
-| config key (bundle row) | default | behaviour |
-| --- | --- | --- |
-| `compression.enabled` | `true` | master switch for the compression arm |
-| `compression.minBytes` | `1400` | smallest result worth a candidate |
-| `compression.errorMinBytes` | `6000` | error results must be this large before they are touched |
-| `compression.minSavingBytes` | `500` | absolute saving a candidate must reach |
-| `compression.keepRatioMax` | `0.72` | candidate must be at most this fraction of the original |
-| `compression.maxLines` / `headLines` / `tailLines` | `240` / `140` / `80` | line window shape |
-| `compression.tabularHeadRows` / `tabularTailRows` / `tabularStrideSamples` | `60` / `40` / `50` | pipe-table window |
-| `compression.longLineChars` | `420` | lines longer than this are trimmed |
-| `compression.jsonMaxParseBytes` | `524288` | JSON/TOON routes only below this size |
-| `compression.noticeFullTrailerCount` | `3` | verbose trailer for the first N adoptions per process |
-| `compression.dedupeEnabled` | `true` | pointer dedupe for repeated bodies |
-| `compression.dedupeRecent` | `20` | how many recent bodies a pointer may cite |
-| `compression.dedupeMinLines` / `dedupeMinChars` | `8` / `400` | smallest repeated span worth a pointer |
-| `compression.intraDedupeRepeatRuns` | `4` | a line repeated this many times in a row collapses to one line plus a count |
-| `compression.dedupeMinBytes` | `400` | bodies smaller than this never become pointers |
-| `compression.intraDedupe` | `true` | dedupe repeated blocks inside one `run_code` output (top level only) |
-| `compression.intraDedupeMinBytes` | `4000` | output must be this large before an intra-output pass runs |
-| `compression.intraDedupeMinLines` / `intraDedupeMinChars` | `8` / `400` | a repeated block must be at least this long to be replaced |
-| `compression.restoreWindow` / `restoreWindowMax` | `8000` / `64000` | default and maximum page of `restore_tool_output` |
-| `compression.originalKeep` | `160` | how many originals stay resident for id-based restore |
-| `compression.ordinalPrefix` | `true` | put `⟦n⟧` on the first line of every result |
-## Metering panel (Settings → 文件整形与压缩)
+`run.mjs` 用假 `ctx.fs` 与假会话覆盖文本工具、行漂移、整形与工具面；`compress.mjs` 覆盖两条压缩去重路径、门槛、豁免工具、spill 前置、分页与注册工具面。
 
-The same counters the arms report are served over the plugin's own JSON route
-`GET/POST /api/file-ops/compression` (snapshot; `{enabled, reset}` patch) and rendered as a Settings
-section: KPI cells (adopted, bytes saved, relief %, lossless, restores, spill failures), a per-tool table,
-the recent adoptions, and a one-line bottom bar (`nowrap` + ellipsis). `POST {enabled:false}` stops the
-arms live, without a reload; `lastError` on the snapshot is where a swallowed listener failure shows up.
-## Test
+## English
 
-`node test/run.mjs` — fixtures over a fake `ctx.fs` and a fake session; ends with
-`RESULT dsh-file-ops: pass=113 fail=0`.
+### Overview
 
-`node test/compress.mjs` — both compression arms (post-execute and PTC dispatch log), the gates, exempt
-tools, the spill precondition, paging and the registered tool face; ends with
-`RESULT compress: pass=72 fail=0`.
+Model-facing structured text operations, read/write shaping and tool-result compression for DeepSeek Harness: line edits over one file or a tree, block copy/move, whole-word bulk replace, conversation-to-file copy, plus `.md`/`.gd` read shaping, grep summaries and oversized-result compression on the same `tools/post-execute` layer. Text is moved by the host from selectors or line numbers instead of being retyped by the model.
+
+### Features and behavior
+
+**Nine model-facing tools**: writes go through `ctx.fs` (sandbox, atomic write, version check) and return their own diff card; each file is observed through `ctx.fs` before mutation and emits `fs/observed`, and a file changed since the read is refused instead of overwritten.
+
+| Tool | Behavior |
+|---|---|
+| `replace_in_files` | Case-sensitive literal replace in every file with one suffix under a directory; `match` is one spelling or alternatives for the same target (longest wins); boundary is ASCII letters/digits/underscore only, so a CJK spelling matches every substring; empty replacement deletes; `preview: true` reports hits with context and writes nothing |
+| `copy_block` | Copy a source line range to a target line (same or another file); `position` is `after`/`before`, `mode` is `insert`/`overwrite` |
+| `move_block` | Move a source line range and remove the source lines; same-file targets are rebased; use `delete_lines` when there is no destination |
+| `replace_lines` | Replace `start..end` with a given block without restating it; shorter blocks shrink the range, longer blocks insert the overflow; `end = start - 1` inserts before `start`; replacement from `text` or another file's `src`/`src_start`/`src_end` |
+| `insert_line` | Pure insert before one line number, never deletes; returns inserted line count and the first five characters of the pushed-down line; `line = last + 1` appends |
+| `delete_lines` | Delete lines `start..end` from one file without a destination or temporary file; returns removed count, remaining count and the first five characters of the line now at `start` |
+| `restore_tool_output` | Restore the full original of a compressed result by the content-hash id in its trailer, paged by `offset`/`limit` (default 8000 chars, max 64000); returns `totalChars`/`hasMore` |
+| `find_messages` | Search or read the current conversation: `needle` lists matching lines with seq/line count, `seq` expands a message, `from`+`back` reads in reverse, `regex` treats the needle as a regex, `limit` caps hits |
+| `copy_messages` | Copy conversation messages byte for byte into a file from a `seq` reported by `find_messages`; `mode` is `append`/`insert`/`overwrite`, `provenance: true` adds `<!-- seq N role -->`; `seq` is required |
+
+**Line-drift guard**: inside one `run_code` program, line-changing calls to the same file must run bottom-up (each new start must be above the smallest start already written); a violation throws `line drift:` and stops the program, and later file-ops calls in the same program are refused too. `replace_lines`, `insert_line` and `delete_lines` are guarded; `copy_block` and `move_block` are not yet guarded.
+
+**Read/write shaping** (`tools/post-execute`, the only host): never-worse — a shape is used only when smaller; explicit `offset`/`limit` reads are never reshaped; native calls reshape content, PTC nested calls reshape `value`.
+
+| Shape | Behavior |
+|---|---|
+| Markdown outline | Full read of a large `.md`/`.mdx` becomes a heading outline |
+| GDScript outline | Full read of a large `.gd` becomes a member list with the `##` doc comment above each member (can be disabled) |
+| Edit verification window | A read right after an edit returns that edit's window |
+| grep summary | Many hits become a per-file index with the full listing in spill storage and a pointer |
+
+**Tool-result compression and dedupe** (same post-execute layer):
+
+- The pipeline tries lossless first (uniform JSON array to TOON-style table), then structural elision, then line-window/tabular window; a candidate must pass the byte ratio, absolute saving and token-estimate gates.
+- Reversibility is a precondition: the full original is written to spill storage first and a failed spill passes the result through; the result's first line carries an ordinal `⟦n⟧` (with a metadata disclaimer on the first few of a session), and the trailer carries the content-hash id and restore instruction; `restore_tool_output` pages it back.
+- Repeated results become pointers (`[same as ⟦k⟧ ...]`), and compressed results are never cited; `read` and `restore_tool_output` are never compressed, `restore_tool_output` and `find_messages` never become pointers, and PTC nested values and log copies are untouched.
+- The top-level `run_code` output gets an intra-output dedupe pass: consecutive repeated blocks collapse to one line plus a count and consecutive repeated lines collapse similarly; the raw output is spilled before rewriting.
+
+### Interfaces and configuration
+
+- `GET /api/file-ops/compression`: returns the compression stats snapshot (adopted count, bytes saved, restores, per-tool table, recent adoptions and `lastError`); `POST` accepts `{enabled, reset}` for live switching and reset.
+- Settings section `文件整形与压缩` (`settings.section`, id `dsh-file-ops`, order 640).
+- Bundle configuration (the `file-ops` row in `cordis.patch.yml`), defaults grouped:
+
+```text
+shaping.enabled=true, mdOutline=true, gdOutline=true, verifyRegion=true, grepSummary=true,
+shaping.minLines=80, gdMinLines=20, verifyRegionLines=24, grepSummaryAfter=80, grepPerFile=3,
+shaping.editAnchorTtlMs=1200000, gdDocComments=true
+compression.enabled=true, minBytes=1400, errorMinBytes=6000, minSavingBytes=500, keepRatioMax=0.72,
+compression.maxLines=240, headLines=140, tailLines=80, tabularHeadRows=60, tabularTailRows=40,
+compression.tabularStrideSamples=50, longLineChars=420, jsonMaxParseBytes=524288, jsonlMinLines=8,
+compression.noticeFullTrailerCount=3, dedupeEnabled=true, dedupeRecent=20, dedupeMinLines=8,
+compression.dedupeMinChars=400, dedupeMinBytes=400, intraDedupe=true, intraDedupeMinBytes=4000,
+compression.intraDedupeMinLines=8, intraDedupeMinChars=400, intraDedupeRepeatRuns=4,
+compression.restoreWindow=8000, restoreWindowMax=64000, originalKeep=160, ordinalNoticeCount=3, ordinalPrefix=true
+```
+
+Unknown or ill-typed config values fall back to defaults without throwing.
+
+### Limits
+
+- Line numbers are 1-based and inclusive; relative paths resolve against the session workspace and absolute paths are used as given; directory searches skip `.git`, `.godot`, `.import`, `.trash`, `.tmp`, `node_modules`, `__pycache__`.
+- Mixed line endings in one file are refused; CRLF files keep their endings. A cross-file move whose second commit fails restores the first commit, skipping the restore and reporting it when the file changed since this tool wrote it.
+
+### Install and tests
+
+```bash
+dsh plugin --profile desktop add @dinwlooc/dsh-file-ops
+dsh plugin --profile desktop add link:<absolute path to plugin>   # local source
+```
+
+```bash
+node test/run.mjs       # RESULT dsh-file-ops: pass=129 fail=0
+node test/compress.mjs  # RESULT compress: pass=96 fail=0
+```
+
+`run.mjs` uses a fake `ctx.fs` and fake session for the text tools, line drift, shaping and tool surface; `compress.mjs` covers both compression and dedupe paths, gates, exempt tools, spill precondition, paging and the registered tool face.

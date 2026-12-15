@@ -1,92 +1,177 @@
-# Godot Creator 模式
+# godot-creator
 
-**性质**：DSH 插件包与预设｜**署名**：见文末
+[中文](#中文) · [English](#english)
 
-重建自 `dsh-godot-ai@0.7.0` 的 `godot-creator` Agent 模式（该插件已停止适配新 DSH，仅作参考）。本目录直接建立在 DSH 自带的 Godot AI 插件配置之上，通过 MCP 工具面（`mcp__godot-ai__*`）操作编辑器。
+## 中文
 
-## 组成
+### 定位
+
+DeepSeek Harness 的 Godot Creator 插件包与预设：通过 MCP 工具面（`mcp__godot-ai__*`）操作 Godot 编辑器，提供预设提示词、默认预设选择、状态与诊断界面、项目文件工具、脚本自检工具、技能层与流程模板。
+
+### 组成
 
 | 层 | 承载 | 内容 |
-| --- | --- | --- |
-| Agent 预设 | `plugin/cordis.patch.yml` 的 `preset-godot-creator` 行 | 提示词（义务/方法/模式特征/Godot 环境，不写身份）+ 工具面（22 个插件，对齐官方 `standard` 预设） |
+|---|---|---|
+| Agent 预设 | `plugin/cordis.patch.yml` 的 `preset-godot-creator` 行 | persona 提示词（义务/方法/模式特征/Godot 环境）与工具面 |
 | 默认预设选择 | 同文件的 `agent-preset-registry` 行 | 新会话默认进入本模式 |
-| 视觉层 | 同文件的 `godot-creator-ui` 行 + `plugin/lib/` | 会话头状态芯片 + 设置页集成诊断卡 |
-| 项目文件工具 | `plugin/lib/godot-files.js` | `godot-files`：类型感知 `find` + 回收站 `delete`（护栏见 plugin/README） |
-| 技能 | `skills/`（13 个） | 经 `skill-filesystem` 的 `bundledSkillDir` 挂载 |
-| 工作流模板 | `workflows/catalog.json`（权威）+ `skills/godot-creator-workflows`（索引） | 2 个模板；只维护 catalog，skill 只给 id/输入索引 |
+| 视觉与设置层 | 同文件的 `godot-creator-ui` 行 + `plugin/lib/` | 会话头状态芯片 + 设置页集成诊断卡与设置字段 |
+| 项目文件工具 | `plugin/lib/godot-files.js` | `godot-files`：类型感知 `find`、回收站 `delete`、`class`、`doc`、`exe` 操作 |
+| 脚本自检工具 | `plugin/lib/autotest.js` | `godot_check`：改过的 `.gd` 脚本自动/手动解析自检与运行错误提示 |
+| 技能 | `skills/godot-ai-orchestration/` | 1 条技能入口 + `sections/` 下 12 个领域分节，经 `bundledSkillDir` 挂载 |
+| 工作流模板 | `workflows/catalog.json`（权威）+ 技能分节索引 | 2 个流程模板；只维护 catalog，技能分节只给索引 |
 
-预设、默认选择与视觉层都随 bundle patch 走，由 `plugin_manager` 安装、更新、移除。
+### 目录
 
-## 目录
-
-```
-dsh-plugins/godot-creator/
-├─ plugin/                    # bundle（host + client 两半）
-│  ├─ package.json            # dsh.bundle.patch + dsh.client
-│  ├─ cordis.patch.yml        # host 行 / preset 行 / 注册表行
-│  ├─ lib/{index.js,client.js}
-│  ├─ test/{audit.mjs,tool-cost.mjs}
-│  └─ README.md               # 数据来源、失败语义、验证记录
-├─ skills/                    # 1 条技能入口 + 12 个 sections 分节
-├─ workflows/catalog.json     # 流程模板权威数据源
-├─ SKILLS.md                  # 技能层契约与来源策略
-├─ THIRD_PARTY_NOTICES.md     # 归属与许可
-```
-
-## 安装与更新
-
-已安装。检查当前状态：
-
-```powershell
-$p = Join-Path $env:DSH_HOME "profiles\<profile>"
-(Get-Content "$p\package.json" -Raw | ConvertFrom-Json).dsh.profile.bundles   # 应含 godot-creator-ui
-(Get-Item "$p\node_modules\godot-creator-ui").Target                        # 应指向本目录 plugin/
+```text
+godot-creator/
+├─ plugin/
+│  ├─ package.json              # dsh.bundle.patch + dsh.client
+│  ├─ cordis.patch.yml          # host / preset / 注册表行
+│  ├─ lib/{index,client,godot-files,autotest,godot-exe,preset-safe,settings}.js
+│  ├─ test/{audit,autotest,godot-files.test,settings,tool-cost}.mjs
+│  └─ README.md
+├─ skills/godot-ai-orchestration/
+│  ├─ SKILL.md
+│  └─ sections/*.md             # 12 个领域分节
+├─ workflows/catalog.json       # 流程模板权威数据源
+├─ SKILLS.md                    # 技能层契约与来源策略
+└─ THIRD_PARTY_NOTICES.md       # 归属与许可
 ```
 
-重装 / 更新：
+### 安装与更新
 
+通过 `plugin_manager` 安装或更新 `plugin/` 目录：
+
+```text
+plugin_manager(action="install_bundle", target="<仓库根>/dsh-plugins/godot-creator/plugin")
 ```
-plugin_manager(action="install_bundle", target="<仓库根>\\.dsh\\godot-creator\\plugin")
-```
 
-bundle patch 里的 `bundledSkillDir` 是技能目录的绝对路径；仓库换位置后按实际路径修改该行。
+`cordis.patch.yml` 里的 `bundledSkillDir` 是技能目录的绝对路径，仓库换位置后按实际路径修改该行。已安装后修改内容可用 `set_bundle` 关闭再启用让组合重新读取；预设改动对新会话生效：
 
-已安装的包改内容后 `install_bundle` 会报 `already-installed`；用禁用再启用让组合重新读取：
-
-```
+```text
 plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=false)
 plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=true)
 ```
 
-## 维护
+### 维护
 
-| 想改什么 | 改哪里 | 之后 |
-| --- | --- | --- |
+| 要改什么 | 改哪里 | 生效方式 |
+|---|---|---|
 | Persona / 预设工具集 / 默认预设 | `plugin/cordis.patch.yml` 的 preset 行 | `set_bundle` 关闭再启用；新会话生效 |
-| 预设提示词 | 同上 `persona` 段的 `prefix`/`suffix` | 只写义务、方法、模式特征、Godot 环境；不写身份、不复述 AGENTS.md；改后 `set_bundle` 关闭再启用 |
-| 视觉层（client 半） | `plugin/lib/client.js` | 刷新页面 |
-| 状态探测 / 自开销工具（host 半） | `plugin/lib/index.js` | `set_bundle` 关闭再启用；不行再重启 DSH |
-| 领域技能 | `skills/<name>/SKILL.md` | 无需重装（目录直接被引用） |
-| 流程模板 | 只改 `workflows/catalog.json` | SKILL.md 是索引，仅在模板 id/名称/输入清单变化时同步 |
-| Godot AI 升级 | `skills/godot-ai-orchestration/SKILL.md` 的 `verified-against` 与工具路由段 | 跑一次 `editor_state` 确认工具面 |
+| 视觉层（client） | `plugin/lib/client.js` | 刷新页面 |
+| 状态探测与工具（host） | `plugin/lib/index.js`、`godot-files.js`、`autotest.js` 等 | `set_bundle` 关闭再启用；不行再重启 DSH |
+| 领域技能 | `skills/godot-ai-orchestration/` 下的 `SKILL.md` 或 `sections/*.md` | 无需重装（目录直接被引用） |
+| 流程模板 | 只改 `workflows/catalog.json` | 仅在模板 id/名称/输入清单变化时同步技能索引分节 |
+| Godot AI 升级 | 核对 `SKILL.md` 的工具路由与验证基线 | 跑一次编辑器状态读取确认工具面 |
 
-技能按需加载，不在每轮提示词里；同名技能可被项目 `.dsh/skills` 覆盖。
+技能按需加载，不在每轮提示词里；同名技能可被项目技能目录覆盖。
 
-## 卸载
+### 卸载
 
-```
+```text
 plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=false)   # 停用，保留依赖
 plugin_manager(action="remove_bundle", target="godot-creator-ui")              # 移除依赖与 node_modules
 ```
 
-## 测试
+### 测试
 
-`node plugin/test/audit.mjs`（93 项断言）· `node plugin/test/tool-cost.mjs`（工具成本量级）。
+在 `godot-creator/` 下运行：
 
-## 归属与许可
+```bash
+node plugin/test/audit.mjs            # 77 passed, 0 failed
+node plugin/test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
+node plugin/test/autotest.mjs         # RESULT autotest: PASS
+node plugin/test/settings.mjs         # RESULT settings: PASS
+node plugin/test/tool-cost.mjs        # 输出工具调用成本量级报告
+```
 
-迁入的技能与流程模板来自 `dsh-godot-ai@0.7.0`（MIT），其知识又源自 `hi-godot/godot-ai`、`gamedev-skills/awesome-gamedev-agent-skills`（Apache-2.0）与 `jame581/GodotPrompter`。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+### 归属与许可
 
----
+技能与流程模板来自上游项目及其公开技能/模板来源；许可与出处详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-**署名**：deepseek-flash ｜2026-10-22
+## English
+
+### Overview
+
+Godot Creator plugin package and agent preset for DeepSeek Harness: operates the Godot editor through the MCP tool surface (`mcp__godot-ai__*`) and supplies preset prompts, default preset selection, status and diagnostics UI, project-file tools, a script self-check tool, a skill layer and workflow templates.
+
+### Composition
+
+| Layer | Carrier | Content |
+|---|---|---|
+| Agent preset | `preset-godot-creator` row in `plugin/cordis.patch.yml` | Persona prompt (obligations/method/mode traits/Godot environment) and tool surface |
+| Default preset selection | `agent-preset-registry` row in the same file | New sessions enter this mode by default |
+| Visual and settings layer | `godot-creator-ui` row in the same file plus `plugin/lib/` | Session-header status chip plus Settings diagnostics card and settings fields |
+| Project-file tool | `plugin/lib/godot-files.js` | `godot-files`: type-aware `find`, recycle-bin `delete`, `class`, `doc`, `exe` ops |
+| Script self-check tool | `plugin/lib/autotest.js` | `godot_check`: automatic/manual parse checks and runtime-error notices for changed `.gd` scripts |
+| Skills | `skills/godot-ai-orchestration/` | One skill entry plus 12 domain sections under `sections/`, mounted through `bundledSkillDir` |
+| Workflow templates | `workflows/catalog.json` (authoritative) plus the skill section index | Two workflow templates; only catalog is maintained, the skill section is an index |
+
+### Directory layout
+
+```text
+godot-creator/
+├─ plugin/
+│  ├─ package.json              # dsh.bundle.patch + dsh.client
+│  ├─ cordis.patch.yml          # host / preset / registry rows
+│  ├─ lib/{index,client,godot-files,autotest,godot-exe,preset-safe,settings}.js
+│  ├─ test/{audit,autotest,godot-files.test,settings,tool-cost}.mjs
+│  └─ README.md
+├─ skills/godot-ai-orchestration/
+│  ├─ SKILL.md
+│  └─ sections/*.md             # 12 domain sections
+├─ workflows/catalog.json       # authoritative workflow data
+├─ SKILLS.md                    # skill-layer contract and source policy
+└─ THIRD_PARTY_NOTICES.md       # attribution and licenses
+```
+
+### Install and update
+
+Install or update the `plugin/` directory through `plugin_manager`:
+
+```text
+plugin_manager(action="install_bundle", target="<repo root>/dsh-plugins/godot-creator/plugin")
+```
+
+`bundledSkillDir` in `cordis.patch.yml` is an absolute path to the skill directory; edit that row if the repository moves. After changing content of an installed bundle, disable then re-enable it with `set_bundle` to reload the composition; preset changes affect new sessions:
+
+```text
+plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=false)
+plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=true)
+```
+
+### Maintenance
+
+| Change | Where | Effect |
+|---|---|---|
+| Persona / preset tool set / default preset | preset rows in `plugin/cordis.patch.yml` | `set_bundle` disable + enable; new sessions |
+| Visual layer (client) | `plugin/lib/client.js` | Refresh the page |
+| Status probing and tools (host) | `plugin/lib/index.js`, `godot-files.js`, `autotest.js`, etc. | `set_bundle` disable + enable; restart DSH if needed |
+| Domain skills | `SKILL.md` or `sections/*.md` under `skills/godot-ai-orchestration/` | No reinstall needed (directory is referenced directly) |
+| Workflow templates | Edit only `workflows/catalog.json` | Sync the skill index section only when template id/name/inputs change |
+| Godot AI upgrade | Check tool routing and verification baseline in `SKILL.md` | Read editor state once to confirm the tool surface |
+
+Skills load on demand and are not in every prompt; same-name skills can be overridden by project skill dirs.
+
+### Uninstall
+
+```text
+plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=false)   # disable, keep dependency
+plugin_manager(action="remove_bundle", target="godot-creator-ui")              # remove dependency and node_modules
+```
+
+### Tests
+
+Run from `godot-creator/`:
+
+```bash
+node plugin/test/audit.mjs            # 77 passed, 0 failed
+node plugin/test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
+node plugin/test/autotest.mjs         # RESULT autotest: PASS
+node plugin/test/settings.mjs         # RESULT settings: PASS
+node plugin/test/tool-cost.mjs        # tool-call cost magnitude report
+```
+
+### Attribution and license
+
+Skills and workflow templates derive from the upstream project and its public skill/template sources; licenses and provenance are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

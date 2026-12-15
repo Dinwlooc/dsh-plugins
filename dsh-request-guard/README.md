@@ -1,71 +1,101 @@
-# dsh-request-guard（请求护栏）
+# @dinwlooc/dsh-request-guard
 
-**一句话**：把"一个畸形 tool-call 块搞死整条会话"这件事，在**三个层**同时堵住——写入层补 id、请求层修消息数组、错误层重试一次。
+[中文](#中文) · [English](#english)
 
-> English abstract: keeps a malformed provider response from wedging or poisoning a DeepSeek Harness session. Stage A fills empty tool-call ids on the write side; stage B repairs the outbound message array (nameless calls, orphan/stranded results, missing results, bad arguments); stage C retries a pairing/adjacency 400 once.
+## 中文
 
-## 它防的是什么（有原始日志证据）
+### 定位
 
-GLM 4.6V 两次实测：provider 把 tool call 的 `id` 与 `name` 都发成空串。
+三层请求护栏：写入层补全空 tool-call id，请求层修复出站消息数组，错误层对配对/邻接类 400 重试一次，避免一次畸形 provider 响应卡死或毒化整条 DeepSeek Harness 会话。每层均 fail-open：护栏自身出错时原样透传，不影响正常请求。
 
-```
-assistant/message   [text, tool-call(id:"", name:"")]
-tool/call           callId="", name=""
-                    ← 日志到此结束：没有 tool/result，没有 step/end，没有 turn/end
-```
+### 功能与行为
 
-agent-loop 拿空 id 构造 `tool/result`，写入时被会话格式校验拒绝（空 `toolCallId`）→ 这一轮连收尾都没落盘 → 恢复时又从同一条 assistant 消息发现"待执行调用" → **永久卡死**。
+- **A 写入层（`llm/stream` 瀑布）**：把空 `id` 的 tool-call 块填入本流稳定的合成 id（同名块复用）；真实 id 不覆盖，回合可正常收尾落盘。
+- **B 请求层（包装 `llm` 服务的 `stream` 方法）**：对出站 `options.messages` 执行修复——剔除空 `name` 的调用块、孤儿结果与错位结果，为丢失结果的调用补合成错误结果，将非对象 `arguments` 归一为 `{}`。包装运行中的服务方法而不是解析模块，不锁 `@deepseek-ai/dsh-llm` 版本。
+- **C 错误层（`agent/request-error` 瀑布）**：`INVALID_REQUEST` 且错误文本命中工具调用配对/邻接类失败时重试一次，每回合最多 `maxHealsPerTurn` 次。
+- 三层可用 `enabled` 总开关统一关闭；B、C 各有独立开关。
 
-## 三层
+### 接口与配置
 
-| 层 | 挂载点 | 规则 | 效果 |
-|---|---|---|---|
-| **A 写入层** | `llm/stream` 瀑布 | 空 `id` → 分配本流稳定的合成 id（同名块复用） | 错误调用带着非空 id 落盘，回合能收尾，会话存活 |
-| **B 请求层** | 包装 `llm` 服务的 `stream()` | R1 空 `name` 的调用块剔除；R2 孤儿结果剔除；R3 丢结果的调用补合成错误结果；R4 重复/错位结果剔除；R5 非对象 `arguments` 归一为 `{}` | **已经被毒化的历史**也能再次发出去 |
-| **C 错误层** | `agent/request-error` 瀑布 | 命中配对/邻接类 `INVALID_REQUEST` → 重试一次（每回合上限可配） | 让 B 的修复有机会生效 |
+无模型面工具。
 
-B 为什么不能挂在公开的 `llm/stream` 上：`@deepseek-ai/dsh-agent-loop` 对消息数组与 options 做了 `deepFreeze` / `Object.freeze`，监听器只能看、不能改。本插件包装**运行中的 `llm` 服务实例**的 `stream` 方法，给适配器一个**新的 options 对象**——不解析模块、不锁 `@deepseek-ai/dsh-llm` 版本，因此不会像打补丁的同类件那样被 peer 版本卡死。
+配置（`cordis.patch.yml` 的 `request-guard` 行；`$DSH_HOME/request-guard/config.json` 中的设置值覆盖 patch）：
 
-## 配置
+| 键 | 默认 | 含义 |
+|---|---|---|
+| `enabled` | `true` | 总开关；关闭后三层直通 |
+| `repairRequests` | `true` | B 层出站消息修复开关 |
+| `healOnRetry` | `true` | C 层配对类错误重试开关 |
+| `maxHealsPerTurn` | `1` | 每回合最多重试次数（`0` 为不重试） |
+| `idPrefix` | `call-synth` | 合成 tool-call id 前缀 |
 
-```yaml
-- id: request-guard
-  name: 'dsh-request-guard'
-  config:
-    enabled: true
-    repairRequests: true   # B 层开关（false = 只做写入层）
-    healOnRetry: true      # C 层开关
-    maxHealsPerTurn: 1     # 每回合最多重试次数
-    idPrefix: call-synth   # 合成 id 前缀，便于日志辨识
-```
+- `GET /request-guard/api/stats`：返回 `enabled`、`repairRequests`、`healOnRetry` 与计数 `filledIds`、`repairedRequests`、`droppedNamelessCalls`、`droppedOrphanResults`、`droppedStrandedResults`、`synthesizedResults`、`normalizedArguments`、`droppedAssistants`、`retries`、`streams`、`lastRepairAt`、`lastError`。
+- `GET/POST /api/request-guard/config`：读取或整对象补丁写入设置字段。
+- 设置页「请求守卫」区块（`settings.section`，order 640）。
 
-## 观测
+### 边界
 
-`GET /request-guard/api/stats` → 各计数：
+- B 层拿不到 `llm` 服务时只记录 `lastError`，A 层照常工作。
+- 所有修复只作用于本次请求的副本，不修改系统提示或工具 schema。
 
-```json
-{"ok":true,"enabled":true,"repairRequests":true,"healOnRetry":true,
- "stats":{"filledIds":0,"repairedRequests":0,"droppedNamelessCalls":0,
-          "droppedOrphanResults":0,"droppedStrandedResults":0,"synthesizedResults":0,
-          "normalizedArguments":0,"droppedAssistants":0,"retries":0,"streams":0,
-          "lastRepairAt":null,"lastError":null}}
-```
-
-## 失败姿态
-
-每一层都 **fail-open**：修流器或修消息抛错时原样透传，绝不让守卫本身弄坏一个本来正常的请求。B 层若拿不到 `llm` 服务，只记 `lastError`，A 层照常工作。
-
-## 与其它件的关系
-
-- **`dsh-healer`**（社区件）：请求层规则与 C 层思路的来源之一，但靠给 `LlmRuntime` 原型打补丁并锁 `dsh-llm 0.2.0-rc.2`；本插件以服务实例包装 + 无版本锁取代它，安装后应**卸掉 healer 并撤销版本豁免**。
-- **`dsh-session-repair`**：用户主动的会话日志体检/修复，职责不同，可共存。
-- **历史脚本**：`dsh-plugins/dsh-stream-sanitizer/scripts/` 里那套会话扫描/修复脚本不依赖任何插件，仍在用。
-
-## 测试
+### 安装与测试
 
 ```bash
-node dsh-plugins/dsh-request-guard/test/run.mjs
-# RESULT run.mjs: pass=10 fail=0
+dsh plugin --profile desktop add @dinwlooc/dsh-request-guard
+dsh plugin --profile desktop add link:<插件目录绝对路径>   # 本地源码
 ```
 
-覆盖：干净历史零改动（同一数组身份）、R1–R5 各一条、整条 assistant 因只剩空 name 调用而被移除、混合结果消息只留存活块、A 层补 id 的稳定复用与不覆盖真实 id。
+```bash
+node test/run.mjs   # RESULT run.mjs: pass=10 fail=0
+```
+
+覆盖干净历史保持原数组身份、R1–R5 修复、整条只剩空 name 调用的 assistant 移除、混合结果块保留存活块、A 层合成 id 复用与不覆盖真实 id。
+
+## English
+
+### Overview
+
+Three-layer request guard: fills empty tool-call ids on the write side, repairs the outbound message array on the request side, and retries a tool-call pairing/adjacency 400 once on the error side, so one malformed provider response cannot wedge or poison a DeepSeek Harness session. Every layer fails open: a guard failure passes the original request through untouched.
+
+### Features and behavior
+
+- **Layer A (write side, `llm/stream` waterfall)**: fills an empty tool-call `id` with a stream-stable synthetic id (reused for same-name blocks); real ids are never rewritten, so the turn can settle and persist.
+- **Layer B (request side, wrapping the live `llm` service `stream` method)**: repairs outbound `options.messages` — drops nameless call blocks, orphan results and stranded results; synthesizes error results for calls that lost theirs; normalizes non-object `arguments` to `{}`. It wraps the live service method instead of resolving a module, so it does not pin an `@deepseek-ai/dsh-llm` version.
+- **Layer C (error side, `agent/request-error` waterfall)**: on `INVALID_REQUEST` whose text matches tool-call pairing/adjacency failures, retries once, capped by `maxHealsPerTurn` per turn.
+- `enabled` switches all three layers off together; B and C have separate switches.
+
+### Interfaces and configuration
+
+No model-facing tools.
+
+Configuration (the `request-guard` row in `cordis.patch.yml`; values saved in `$DSH_HOME/request-guard/config.json` override the patch):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Master switch; off passes every layer through |
+| `repairRequests` | `true` | Layer B outbound repair switch |
+| `healOnRetry` | `true` | Layer C pairing-error retry switch |
+| `maxHealsPerTurn` | `1` | Maximum retries per turn (`0` disables) |
+| `idPrefix` | `call-synth` | Prefix for synthesized tool-call ids |
+
+- `GET /request-guard/api/stats`: returns `enabled`, `repairRequests`, `healOnRetry`, and counters `filledIds`, `repairedRequests`, `droppedNamelessCalls`, `droppedOrphanResults`, `droppedStrandedResults`, `synthesizedResults`, `normalizedArguments`, `droppedAssistants`, `retries`, `streams`, `lastRepairAt`, `lastError`.
+- `GET/POST /api/request-guard/config`: reads or patches settings fields as a whole-object write.
+- Settings section `请求守卫` (`settings.section`, order 640).
+
+### Limits
+
+- If the `llm` service is unavailable, B records `lastError` only; A keeps working.
+- Every repair works on request copies; system prompts and tool schemas are untouched.
+
+### Install and tests
+
+```bash
+dsh plugin --profile desktop add @dinwlooc/dsh-request-guard
+dsh plugin --profile desktop add link:<absolute path to plugin>   # local source
+```
+
+```bash
+node test/run.mjs   # RESULT run.mjs: pass=10 fail=0
+```
+
+Covers untouched clean history (same array identity), R1–R5 repairs, removing an assistant message that only has nameless calls, keeping surviving blocks in mixed result messages, and stable synthetic ids without overwriting real ids.
