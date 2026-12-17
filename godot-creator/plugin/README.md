@@ -6,7 +6,7 @@
 
 ### 定位
 
-DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模型注册项目文件工具 `godot-files` 与脚本自检工具 `godot_check`。零运行时依赖、无构建步骤（包以绝对路径 link 进 profile，第三方依赖无法解析；host 只用 Node 内建模块与 `fetch`，client 只用基线 React）。
+DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模型注册项目文件工具 `godot-files`、脚本自检工具 `godot_check`、快速启动工具 `godot_launch` 与排障工具 `godot_troubleshoot`。Agent 预设与默认预设选择由独立私有插件 [godot-creator-preset](../../godot-creator-preset/README.md) 提供；本包不含预设行，可在运行时重载。零运行时依赖、无构建步骤（host 只用 Node 内建模块与 `fetch`，client 只用基线 React）。
 
 ### 功能与行为
 
@@ -18,10 +18,6 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 | 集成诊断卡 | `settings.general.item` | 后端版本/工具面、attach 协议、MCP 服务版本、会话列表、检查时间；同时渲染设置字段 |
 
 状态点：`ready` / `playing`（呼吸）/ `warn`（无编辑器）/ `offline`（不可达）/ `denied`（缺凭证）/ `pending`。
-
-#### 预设提示词
-
-`cordis.patch.yml` 的 `persona` 段只写四行且一律英文：**Governing rules**（指向 AGENTS.md 与工具约束，不复述）、**Working style**（先读后改、小步闭环、回读验证）、**Plugin authoring**（`plugin_manager` + 不改 profile）、**Environment**（编辑器会话/快照、视觉证据）。工具说明或工具返回已通告的内容（工具分工、技能清单、签发规则、MCP 工具族）不重复写入。
 
 #### 连接协议
 
@@ -95,7 +91,7 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 ```text
 plugin/
 ├─ package.json      # dsh.bundle.patch + dsh.client{platform:web}
-├─ cordis.patch.yml  # host / preset / 注册表行
+├─ cordis.patch.yml  # host 行
 └─ lib/
    ├─ index.js       # host：状态探测、设置路由、工具注册
    ├─ client.js      # client：状态芯片、诊断卡与设置字段
@@ -103,7 +99,6 @@ plugin/
    ├─ autotest.js    # godot_check 自动/手动自检
    ├─ godot-exe.js   # Godot 可执行文件解析与文件系统扫描
    ├─ godot-ops.js   # godot_launch 与 godot_troubleshoot 工具
-   ├─ preset-safe.js # 预设行 provider
    └─ settings.js    # 设置持久化与 HTTP 端点
 ├─ skills/godot-ai-orchestration/  # 随包分发的技能，激活时同步到 $DSH_HOME/skills
 ```
@@ -135,7 +130,7 @@ node test/tool-cost.mjs        # 成本量级报告
 
 ### Overview
 
-DSH bundle: turns Godot AI connection status into two persistent UI pieces and registers the project-file tool `godot-files` and script self-check tool `godot_check` for the model. Zero runtime dependencies and no build step (the package is linked into the profile by absolute path, so third-party dependencies cannot resolve; the host uses only Node builtins plus `fetch`, and the client uses only baseline React).
+DSH bundle: turns Godot AI connection status into two persistent UI pieces and registers the project-file tool `godot-files`, script self-check tool `godot_check`, quick-launch tool `godot_launch` and troubleshooting tool `godot_troubleshoot` for the model. The agent preset and default-preset selection come from the separate private plugin [godot-creator-preset](../../godot-creator-preset/README.md); this package carries no preset rows and can reload at runtime. Zero runtime dependencies and no build step (the host uses only Node builtins plus `fetch`, and the client uses only baseline React).
 
 ### Features and behavior
 
@@ -147,10 +142,6 @@ DSH bundle: turns Godot AI connection status into two persistent UI pieces and r
 | Diagnostics card | `settings.general.item` | Backend version/tool face, attach protocol, MCP service version, session list, check time; also renders settings fields |
 
 Status dots: `ready` / `playing` (breathing) / `warn` (no editor) / `offline` (unreachable) / `denied` (missing credential) / `pending`.
-
-#### Preset prompt
-
-The `persona` section in `cordis.patch.yml` has four English lines only: **Governing rules** (points to AGENTS.md and tool constraints, never repeats them), **Working style** (read before write, small closed loops, read-back verification), **Plugin authoring** (`plugin_manager` + never edit the profile), **Environment** (editor session/snapshots, visual evidence). Content already announced by tool descriptions or results (tool division, skill catalog, signing rules, MCP tool families) is not repeated.
 
 #### Connection protocol
 
@@ -224,7 +215,7 @@ The port is discovered from the addon's built-in DSH configuration (`mcp-godot-a
 ```text
 plugin/
 ├─ package.json      # dsh.bundle.patch + dsh.client{platform:web}
-├─ cordis.patch.yml  # host / preset / registry rows
+├─ cordis.patch.yml  # host row
 └─ lib/
    ├─ index.js       # host: status probe, settings routes, tool registration
    ├─ client.js      # client: status chip, diagnostics card and settings fields
@@ -232,7 +223,6 @@ plugin/
    ├─ autotest.js    # automatic/manual godot_check
    ├─ godot-exe.js   # Godot executable resolution and filesystem scan
    ├─ godot-ops.js   # godot_launch and godot_troubleshoot tools
-   ├─ preset-safe.js # preset row provider
    └─ settings.js    # settings persistence and HTTP endpoint
 ├─ skills/godot-ai-orchestration/  # bundled skill, provisioned to $DSH_HOME/skills on activation
 ```

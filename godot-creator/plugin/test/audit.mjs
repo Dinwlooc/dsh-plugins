@@ -639,7 +639,7 @@ console.log("--- C. client half ---");
 // P. Preset compatibility guard: 0.2.2 removed a subpath used by the old preset list
 // and deprecated the presentation selector. Keep the exact regressions from coming back.
 {
-    const preset = await readFile(join(here, "..", "cordis.patch.yml"), "utf8");
+    const preset = await readFile(join(here, "..", "..", "..", "godot-creator-preset", "cordis.patch.yml"), "utf8");
     check(
         "P10 preset does not mount removed list-agents subpath",
         !preset.includes("@deepseek-ai/dsh-tool-subagent-control/list-agents"),

@@ -1,0 +1,25 @@
+{
+  "name": "godot-creator-preset",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Private Godot Creator agent preset and default-preset selection for DeepSeek Harness (unpublished).",
+  "type": "module",
+  "main": "lib/preset-safe.js",
+  "exports": {
+    "./preset-safe": {
+      "default": "./lib/preset-safe.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

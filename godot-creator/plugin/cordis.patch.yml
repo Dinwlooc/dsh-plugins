@@ -1,31 +1,19 @@
-# godot-creator-ui bundle patch — declares the Godot Creator mode:
+# godot-creator-ui bundle patch — host half for the Godot Creator integration.
 #
-#   1. row `godot-creator-ui`     — the Host half (status route for the UI halves)
-#   2. row `preset-godot-creator` — the Agent preset declaration, provided by
-#      ./lib/preset-safe.js instead of the official row: same register surface,
-#      but unusable rows are dropped after the registry's own audit
-#   3. row `agent-preset-registry` — the default-preset selection
+#   row `godot-creator-ui` — status route, settings API, model-facing tools
+#   (godot-files, godot_check, godot_launch, godot_troubleshoot) and the Web UI client.
 #
-# The preset is declared inside this bundle patch so profile rewrites do not drop it;
-# the user's own profile patch still wins over everything declared here.
-#
-# The plugin list mirrors the shipped `standard` preset of this DSH build; after a DSH
-# update, diff this list against that file — a renamed or removed package fails preset activation.
+# The Godot Creator agent preset and default-preset selection live in the companion
+# private plugin godot-creator-preset; keeping them out of this bundle lets this
+# bundle reload without touching the agent preset component.
 #
 # Host-half behaviour (all discovered, nothing version-pinned):
-#   - Tool-surface policy is MODEL-DEPENDENT : strictly appenditive
-#     context models (Deepseek) must not evict tools mid-session — slimming should pin
-#     the surface via preload/core at session start; rolling deferred+search is for
-#     models like glm that tolerate swap-in/out. Choose at session start, not runtime.
 #   - port: read from the Addon's built-in DSH configuration ($DSH_HOME/cordis.patch.yml,
-#     the `mcp-godot-ai` entry's `--port`); 4.3.0 moved it to 8001 and this followed.
-#   - capability: Godot AI 4.3.0+ authenticates its HTTP transport; the token is read
-#     from the addon's published `<capabilityDir>/http-<port>.json`. No file (older
-#     servers) means the request goes out unauthenticated; a 401 forces one re-read.
-#   - MCP session: Godot AI 4.3.0 caps concurrent sessions (32, idle-recycled after 30
-#     minutes), so the host half holds ONE session and reuses it for every probe,
-#     releases it on dispose, and backs off for `sessionLimitBackoffMs` after
-#     MCP_SESSION_LIMIT_REACHED instead of hammering.
+#     the `mcp-godot-ai` entry's `--port`); explicit plugin config still wins.
+#   - capability: Godot AI publishes a per-port transport capability; when present it is
+#     sent as a Bearer token and re-read once on 401.
+#   - MCP session: the host half holds ONE session and reuses it for every probe,
+#     releases it on dispose, and backs off after MCP_SESSION_LIMIT_REACHED.
 - insert:
     - id: godot-creator-ui
       name: godot-creator-ui
@@ -42,165 +30,3 @@
         # dshHome: <path>               # defaults to $DSH_HOME or ~/.dsh
         cacheTtlMs: 1500
         timeoutMs: 5000
-    - id: agent-preset-registry
-      name: '@deepseek-ai/dsh-agent-preset-registry'
-      config:
-        default: standard
-        selectedDefault: godot-creator
-    - id: preset-godot-creator
-      name: 'godot-creator-ui/preset-safe'
-      config:
-        id: godot-creator
-        name: Godot Creator
-        description: Godot 创作模式：MCP 直连编辑器、按需技能与流程模板；先读后写、独立回读验证。
-        order: 5
-        plugins:
-          # ---- 提示词：只写义务、方法、模式特征与环境事实；不写身份，不复述项目规则 ----
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              prefix: "Model for this session: {{model}}."
-              # 工作目录改由 working-directory 服务的运行时上下文提供——模板里写 {{cwd}} 会让整轮渲染失败。
-              # 系统注入一律英文：与工具说明、运行时上下文同一语言，避免中英混排。
-              suffix: |
-                Governing rules: the project AGENTS.md and the tool-constraint docs are the top authority; this block does not restate them — on conflict the project file wins.
-
-                Working style: read before you write, close small loops; re-read independently before delivery, and never claim more than the evidence shows.
-
-                Plugin authoring: write the bundle in the workspace, then install it with `plugin_manager` (approval required per call); never hand-edit the profile's package.json / cordis.patch.yml.
-
-                Environment: the session is bound to a running Godot editor, which owns the scenes and assets; editor, run, and selection states are snapshots — re-check before writing; visual and runtime conclusions need a screenshot or log, otherwise state they are unverified.
-
-          - id: agent-instructions
-            name: '@deepseek-ai/dsh-agent-instructions'
-            config:
-              maxBytes: 65536
-            disabled: true
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config:
-              sampleOverCapGlobResults: false
-          - id: tool-jobs
-            name: '@deepseek-ai/dsh-tool-jobs'
-          - id: tool-schedule
-            name: '@deepseek-ai/dsh-tool-schedule'
-            disabled: true
-          - id: skill-filesystem
-            name: '@deepseek-ai/dsh-skill-filesystem'
-          - id: tool-skill
-            name: '@deepseek-ai/dsh-tool-skill'
-          - id: command-goal
-            name: '@deepseek-ai/dsh-command-goal'
-          - id: tool-goal
-            name: '@deepseek-ai/dsh-tool-goal'
-          - id: planning
-            name: cordis:group
-            group: true
-            isolate:
-              planMode: true
-            config:
-              - id: plan-mode
-                name: '@deepseek-ai/dsh-plan-mode'
-                disabled: true
-                config:
-                  section: |
-                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
-
-                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
-
-                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
-
-                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
-
-                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
-
-                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
-              - id: command-compact
-                name: '@deepseek-ai/dsh-command-compact'
-              - id: tool-result-pruner
-                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
-                config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
-            config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-              # `dsh-tool-subagent-control/list-agents` 子路径已移除，保留会令 preset 激活时找不到模块。
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  modelSelection: true
-                  modelDiscovery: true
-                  # 由 dsh-meta-tools 依 seat.json 注册 seat-<id> 预设；缺失即白名单不成立。
-                  allowedAgentPresets: [seat-worker, seat-reviewer, seat-aesthetic, seat-consultant]
-              - id: tool-subagent-fork
-                name: '@deepseek-ai/dsh-tool-subagent'
-                disabled: true
-                config:
-                  provider: fork
-                  toolName: subagent_fork
-              # spawn 型 subagent 与模型选择设置由 profile 层声明，此处不重复。
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
-          - id: tool-ask-user
-            name: '@deepseek-ai/dsh-tool-ask-user'
-            disabled: true
-          - id: tool-todo
-            name: '@deepseek-ai/dsh-tool-todo'
-            config:
-              allowParallelInProgress: true
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
-            config:
-              search: false
-              fetch: true
-              searchTimeoutMs: 60000
-# PTC 工具面：由预设作用域挂 PTC registry 拥有，与其他会话隔离。
-          # 官方 PTC preset 的写法即在本作用域挂 ptc registry，见 web-app 的 ptc.patch.yml。
-          # `tools.mode` 属「已移除的执行配置」，挂载期被拒绝，不得写入 profile 或预设。
-          - id: tool-registry-ptc
-            name: '@deepseek-ai/dsh-tool-registry-ptc'
-          - id: present
-            name: '@deepseek-ai/dsh-tool-present'
-          # 创造模式通过 plugin_manager 安装/启停插件。
-          - id: tool-plugin-manager
-            name: '@deepseek-ai/dsh-plugin-manager/tools'
-          # 插件市场：宿主服务由 profile 的 @deepseek-ai/dsh-experimental-plugin-market-bundle 提供。
-          # 该 bundle 的宿主行带 !!js 守卫（取不到 profileContext 时自关），且版本门会挡旧 peer：
-          # 此处只挂模型面工具行；宿主服务没挂载时该工具不会出现（工具随服务启停，是 bundle 的设计）。
-          - id: tool-plugin-market
-            name: '@deepseek-ai/dsh-plugin-market/tools'
-

@@ -6,7 +6,8 @@
 
 ### 定位
 
-DeepSeek Harness 的 Godot Creator 插件包与预设：通过 MCP 工具面（`mcp__godot-ai__*`）操作 Godot 编辑器，提供预设提示词、默认预设选择、状态与诊断界面、项目文件工具、脚本自检工具、技能层与流程模板。
+DeepSeek Harness 的 Godot Creator 插件包：通过 MCP 工具面（`mcp__godot-ai__*`）操作 Godot 编辑器，提供状态与诊断界面、项目文件工具、脚本自检工具、快速启动与排障工具、技能层与流程模板。Agent 预设与默认预设选择由独立内部插件 [godot-creator-preset](../godot-creator-preset/README.md) 承载，本包可在运行时重载；
+> 预设行高度定制且重载会导致会话卡死，故拆到不发布的私有插件。
 
 ### 功能与行为
 
@@ -14,8 +15,7 @@ DeepSeek Harness 的 Godot Creator 插件包与预设：通过 MCP 工具面（`
 
 | 层 | 承载 | 内容 |
 |---|---|---|
-| Agent 预设 | `plugin/cordis.patch.yml` 的 `preset-godot-creator` 行 | persona 提示词（义务/方法/模式特征/Godot 环境）与工具面 |
-| 默认预设选择 | 同文件的 `agent-preset-registry` 行 | 新会话默认进入本模式 |
+| Agent 预设与默认预设选择 | `../godot-creator-preset/cordis.patch.yml` 的 `preset-godot-creator` 与 `agent-preset-registry` 行 | 独立私有插件承载 persona 提示词、工具面与默认预设；本包可单独重载 |
 | 视觉与设置层 | 同文件的 `godot-creator-ui` 行 + `plugin/lib/` | 会话头状态芯片 + 设置页集成诊断卡与设置字段 |
 | 项目文件工具 | `plugin/lib/godot-files.js` | `godot-files`：类型感知 `find`、回收站 `delete`、`class`、`doc`、`exe` 操作 |
 | 脚本自检工具 | `plugin/lib/autotest.js` | `godot_check`：改过的 `.gd` 脚本自动/手动解析自检与运行错误提示 |
@@ -29,7 +29,8 @@ DeepSeek Harness 的 Godot Creator 插件包与预设：通过 MCP 工具面（`
 
 ### 接口与配置
 
-- 对外接口：Agent 预设 `preset-godot-creator`、默认预设注册 `agent-preset-registry`、状态芯片与集成诊断卡、项目文件工具 `godot-files`、脚本自检工具 `godot_check`、快速启动工具 `godot_launch`、排障工具 `godot_troubleshoot`、技能 `godot-ai-orchestration` 与 2 个流程模板；工具参数、HTTP 路由、设置字段与 bundle 配置键见 [plugin/README.md](plugin/README.md)。
+- 对外接口：状态芯片与集成诊断卡、项目文件工具 `godot-files`、脚本自检工具 `godot_check`、快速启动工具 `godot_launch`、排障工具 `godot_troubleshoot`、技能 `godot-ai-orchestration` 与 2 个流程模板；工具参数、HTTP 路由、设置字段与 bundle 配置键见 [plugin/README.md](plugin/README.md)。
+- Agent 预设 `preset-godot-creator` 与默认预设注册 `agent-preset-registry` 属于独立内部插件 [godot-creator-preset](../godot-creator-preset/README.md)。
 
 ### 存储与边界
 
@@ -39,8 +40,8 @@ DeepSeek Harness 的 Godot Creator 插件包与预设：通过 MCP 工具面（`
 godot-creator/
 ├─ plugin/
 │  ├─ package.json              # dsh.bundle.patch + dsh.client
-│  ├─ cordis.patch.yml          # host / preset / 注册表行
-│  ├─ lib/{index,client,godot-files,godot-ops,autotest,godot-exe,preset-safe,settings}.js
+│  ├─ cordis.patch.yml          # host 行
+│  ├─ lib/{index,client,godot-files,godot-ops,autotest,godot-exe,settings}.js
 │  ├─ test/{audit,autotest,godot-files.test,godot-ops.test,settings,tool-cost}.mjs
 │  ├─ skills/godot-ai-orchestration/
 │  │  ├─ SKILL.md
@@ -74,7 +75,7 @@ plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=true)
 
 | 要改什么 | 改哪里 | 生效方式 |
 |---|---|---|
-| Persona / 预设工具集 / 默认预设 | `plugin/cordis.patch.yml` 的 preset 行 | `set_bundle` 关闭再启用；新会话生效 |
+| Persona / 预设工具集 / 默认预设 | `../godot-creator-preset/cordis.patch.yml` 的 preset 行 | 需重启 DSH（运行时重载预设会卡死会话） |
 | 视觉层（client） | `plugin/lib/client.js` | 刷新页面 |
 | 状态探测与工具（host） | `plugin/lib/index.js`、`godot-files.js`、`autotest.js` 等 | `set_bundle` 关闭再启用；不行再重启 DSH |
 | 领域技能 | `skills/godot-ai-orchestration/` 下的 `SKILL.md` 或 `sections/*.md` | 无需重装（目录直接被引用） |
@@ -105,7 +106,7 @@ node plugin/test/tool-cost.mjs        # 输出工具调用成本量级报告
 
 ### Overview
 
-Godot Creator plugin package and agent preset for DeepSeek Harness: operates the Godot editor through the MCP tool surface (`mcp__godot-ai__*`) and supplies preset prompts, default preset selection, status and diagnostics UI, project-file tools, a script self-check tool, a skill layer and workflow templates.
+Godot Creator plugin package for DeepSeek Harness: operates the Godot editor through the MCP tool surface (`mcp__godot-ai__*`) and supplies status and diagnostics UI, project-file tools, a script self-check tool, quick-launch and troubleshooting tools, a skill layer and workflow templates. The agent preset and default-preset selection live in the separate internal plugin [godot-creator-preset](../godot-creator-preset/README.md); this package can reload at runtime. The preset rows are heavily customised and reloading them wedges the session, so they are isolated in an unpublished private plugin.
 
 ### Features and behavior
 
@@ -113,8 +114,7 @@ Godot Creator plugin package and agent preset for DeepSeek Harness: operates the
 
 | Layer | Carrier | Content |
 |---|---|---|
-| Agent preset | `preset-godot-creator` row in `plugin/cordis.patch.yml` | Persona prompt (obligations/method/mode traits/Godot environment) and tool surface |
-| Default preset selection | `agent-preset-registry` row in the same file | New sessions enter this mode by default |
+| Agent preset and default selection | `preset-godot-creator` and `agent-preset-registry` rows in `../godot-creator-preset/cordis.patch.yml` | Separate private plugin carrying the persona prompt, tool surface and default preset; this package reloads independently |
 | Visual and settings layer | `godot-creator-ui` row in the same file plus `plugin/lib/` | Session-header status chip plus Settings diagnostics card and settings fields |
 | Project-file tool | `plugin/lib/godot-files.js` | `godot-files`: type-aware `find`, recycle-bin `delete`, `class`, `doc`, `exe` ops |
 | Script self-check tool | `plugin/lib/autotest.js` | `godot_check`: automatic/manual parse checks and runtime-error notices for changed `.gd` scripts |
@@ -128,7 +128,8 @@ Skills load on demand and are not in every prompt; same-name skills can be overr
 
 ### Interfaces and configuration
 
-- External interfaces: Agent preset `preset-godot-creator`, default preset registration `agent-preset-registry`, status chip and diagnostics card, project-file tool `godot-files`, script self-check tool `godot_check`, quick-launch tool `godot_launch`, troubleshooting tool `godot_troubleshoot`, skill `godot-ai-orchestration` and two workflow templates; tool parameters, HTTP routes, settings fields and bundle config keys are in [plugin/README.md](plugin/README.md).
+- External interfaces: status chip and diagnostics card, project-file tool `godot-files`, script self-check tool `godot_check`, quick-launch tool `godot_launch`, troubleshooting tool `godot_troubleshoot`, skill `godot-ai-orchestration` and two workflow templates; tool parameters, HTTP routes, settings fields and bundle config keys are in [plugin/README.md](plugin/README.md).
+- Agent preset `preset-godot-creator` and default preset registration `agent-preset-registry` belong to the separate internal plugin [godot-creator-preset](../godot-creator-preset/README.md).
 
 ### Storage and limits
 
@@ -138,8 +139,8 @@ Skills load on demand and are not in every prompt; same-name skills can be overr
 godot-creator/
 ├─ plugin/
 │  ├─ package.json              # dsh.bundle.patch + dsh.client
-│  ├─ cordis.patch.yml          # host / preset / registry rows
-│  ├─ lib/{index,client,godot-files,godot-ops,autotest,godot-exe,preset-safe,settings}.js
+│  ├─ cordis.patch.yml          # host row
+│  ├─ lib/{index,client,godot-files,godot-ops,autotest,godot-exe,settings}.js
 │  ├─ test/{audit,autotest,godot-files.test,godot-ops.test,settings,tool-cost}.mjs
 │  ├─ skills/godot-ai-orchestration/
 │  │  ├─ SKILL.md
@@ -173,7 +174,7 @@ plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=true)
 
 | Change | Where | Effect |
 |---|---|---|
-| Persona / preset tool set / default preset | preset rows in `plugin/cordis.patch.yml` | `set_bundle` disable + enable; new sessions |
+| Persona / preset tool set / default preset | preset rows in `../godot-creator-preset/cordis.patch.yml` | Requires a DSH restart (reloading the preset at runtime wedges the session) |
 | Visual layer (client) | `plugin/lib/client.js` | Refresh the page |
 | Status probing and tools (host) | `plugin/lib/index.js`, `godot-files.js`, `autotest.js`, etc. | `set_bundle` disable + enable; restart DSH if needed |
 | Domain skills | `SKILL.md` or `sections/*.md` under `skills/godot-ai-orchestration/` | No reinstall needed (directory is referenced directly) |

@@ -4,7 +4,7 @@
 
 ## 重建来源（2026-10-16）
 
-`plugin/cordis.patch.yml` 的 `preset-godot-creator` 行是为本项目新写的声明：插件清单对齐当前 DSH 的 `standard` 预设；Persona 改编自 `dsh-godot-ai@0.7.0` 的 `renderGodotCreatorPersona()`（MIT），改为直连 MCP；preset 标识（`godot-creator`，order 5）沿用原声明。不是任何上游文件的拷贝，也未修改上游 DSH 模式。
+`../godot-creator-preset/cordis.patch.yml` 的 `preset-godot-creator` 行是为本项目新写的声明：插件清单对齐当前 DSH 的 `standard` 预设；Persona 改编自 `dsh-godot-ai@0.7.0` 的 `renderGodotCreatorPersona()`（MIT），改为直连 MCP；preset 标识（`godot-creator`，order 5）沿用原声明。不是任何上游文件的拷贝，也未修改上游 DSH 模式。
 
 ## 原 dsh-godot-ai 声明
 
