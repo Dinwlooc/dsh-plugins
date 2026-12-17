@@ -8,7 +8,9 @@
 
 DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模型注册项目文件工具 `godot-files` 与脚本自检工具 `godot_check`。零运行时依赖、无构建步骤（包以绝对路径 link 进 profile，第三方依赖无法解析；host 只用 Node 内建模块与 `fetch`，client 只用基线 React）。
 
-### 界面件
+### 功能与行为
+
+#### 界面件
 
 | 界面件 | 挂载点 | 内容 |
 |---|---|---|
@@ -17,11 +19,71 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 
 状态点：`ready` / `playing`（呼吸）/ `warn`（无编辑器）/ `offline`（不可达）/ `denied`（缺凭证）/ `pending`。
 
-### 预设提示词
+#### 预设提示词
 
 `cordis.patch.yml` 的 `persona` 段只写四行且一律英文：**Governing rules**（指向 AGENTS.md 与工具约束，不复述）、**Working style**（先读后改、小步闭环、回读验证）、**Plugin authoring**（`plugin_manager` + 不改 profile）、**Environment**（编辑器会话/快照、视觉证据）。工具说明或工具返回已通告的内容（工具分工、技能清单、签发规则、MCP 工具族）不重复写入。
 
-### 结构
+#### 连接协议
+
+| 用途 | 调用 | 必需性 |
+|---|---|---|
+| 编辑器会话 | `POST /mcp`：`initialize` → `notifications/initialized` → `tools/call session_manage(op=list)` | 主来源 |
+| 后端身份 | `GET /godot-ai/status` | 可选增强 |
+| 传输凭证 | `<capabilityDir>/http-<port>.json` 的 `http` 字段 → `Authorization: Bearer` | Godot AI 4.3.0+ 必需 |
+
+端口从 Addon 内置 DSH 配置发现（`$DSH_HOME` 或 profile patch 的 `mcp-godot-ai` 条目 `--port`），优先级 `config.port` > 发现值 > `fallbackPort`；发现与凭证缓存 60 秒。凭证按平台默认目录加发现端口取名；文件不存在时不带认证头，401 时强制重读重试一次。两者都不影响 DSH 自己的 stdio MCP 连接。
+
+#### 失败降级
+
+| 情况 | 表现 |
+|---|---|
+| `/godot-ai/status` 改名或非 JSON | 身份未知，编辑器状态照常，`reachable=true` |
+| 会话工具改名 | 报「会话查询失败」并给出当前工具名，提示改 `sessionTool` |
+| 凭证缺失或失效 | 芯片 `denied` 并给出期望文件路径，不误报 `offline` |
+| 凭证轮换 | 本次探测重读重试一次（`auth.retried`） |
+| 会话额度用尽 | 报「会话额度用尽」，按 `sessionLimitBackoffMs` 退避 |
+| 会话被回收 | 本次探测重建一次 |
+| 两个来源都不可达 | `offline`，诊断卡列出两个原因 |
+| 端口被其他程序占用 | 芯片显示端口被占用，悬停说明两个端点都不应答 |
+
+#### 连接与占用
+
+- 载荷包含 `service` 块：`connected`（后端可达且会话探测成功）、`mcpConnected`、`portOpen`、`foreign`（端口有监听但两个端点都不应答）、`leaseCount`/`leaseCapacity`（默认 32，配置键 `leaseCapacity`）、`heldByProbe`、`othersOccupying`。
+- 芯片在 `Godot` 后显示 `MCP N/32`；悬停与诊断卡首行给「MCP 连接」，次行给「MCP 占用」。
+- `othersOccupying = leaseCount - heldByProbe`：本插件全程只持有 1 个会话，其余为他方占用。
+- MCP 服务端会话额度 `MAX_MCP_SESSIONS=32`，空闲 30 分钟回收，超额返回 `503 MCP_SESSION_LIMIT_REACHED`。本插件按 `(端口, instance_nonce)` 归属只持有 1 个会话：每次探测只发一次 `tools/call`，404 时 `DELETE` 后重建一次，卸载时 `DELETE`，收到额度错误按 `sessionLimitBackoffMs`（默认 60000）退避。
+
+#### 项目文件工具 `godot-files`
+
+- **`op=find`**：类型感知检索；噪声扩展/目录默认在遍历层滤掉（`.uid`、`.import`、`.godot/`、`.trash/`、`*.tmp`）；`type` 多值过滤（`scene`/`script`/`csharp`/`resource`/`texture`/`audio`/`md`/`meta-md`/`other`）；`type=meta-md` 检索工作区 `.dsh/public` 的论文并解析 `NNNN-` 前缀与 frontmatter，`state` 白名单为 `active`/`superseded`/`refuted`，非法值报 USAGE；`type=meta-md` 可省略 `pattern`（默认 `**/*.md`），`state` 仅对声明了状态字段的文档生效，否则返回空并说明原因。结果不回传绝对路径。
+- **`op=delete`**：删除到系统回收站（PowerShell VisualBasic FileIO）；护栏包括 lexical + realpath 双重根禁闭、保护清单（项目根/`project.godot`/`.godot/`）、symlink 不跟随、静态 `res://` 引用拦截（`force` 可绕过）；批量首个 blocked 即停（`continue_on_block` 继续）。删除后 lstat 回读，失败报 `recycle_unverified`，不假报 removed；`root` 参数不在 schema（仅测试直调）。
+- **`op=class`**：按 `class_name` 查项目全局类层；数据源为 `.godot/global_script_class_cache.cfg`，给出 base、祖先链（遇非脚本基类标 `engine` 并止步）、直接派生（`recursive=true` 取整棵子树）、源码路径，`head=N` 可附源码前 `N` 行；未导入过编辑器的工程报 USAGE 说明原因。
+- **`op=doc`**：按类名取文档；优先读 `--doctool` 生成的类参考 XML（约定落点 `.godot/godot-files/docs/<Class>.xml`），否则退回脚本 `##` 注释（类级注释块优先，`members=true` 附成员注释）；可传 `generate=true` 用 `op=exe` 解析的可执行文件跑一次 `--headless --doctool` 生成到 `.godot/godot-files/docs/doc/classes/`；XML 只有结构无正文时报告 `structure only` 并指向 MCP `api_manage` 或在线文档；两者都无时报 USAGE。
+- **`op=exe`**：解析 Godot 可执行文件，顺序为环境变量 `GODOT_EXE` / `GODOT_EXE_CONSOLE` → 工作区配置 `.dsh/godot/config.json`（`{exe, console}`）→ 已知默认对（仅在文件仍存在时采用）→ 报 `unresolved`；返回 `editor`/`console`/`source`/`configPath` 及可直接粘贴的环境变量两行。
+
+#### 脚本解析自检 `godot_check`
+
+- **判据取磁盘真值**：读盘 → 以同内容经 `filesystem_manage.write_text` 写回编辑器，一次调用同时完成文件系统同步（含 `class_name` 注册）与解析诊断返回；不启动游戏、不需要窗口焦点。
+- **自动档**：`tools.guard` 记录任何写类工具参数里的 `.gd` 路径与发起调用的会话 id；`agent/request` 在模型下一次请求前只检查本会话名下的路径。失败注入一条 `developer/message` 或 `user/message`（`noticeChannel` 选择，最多 6 行「path:line: 原文」）；通过则静默，只按内容哈希写通过标记。
+- **归属与并行**：他会话的改动不进入本会话的可执行通知，而投递只读摘要（`workspace state outside your assignment`）：只给会话 id 与路径，不给错误原文与修法；摘要取自带 10 分钟 TTL 的最近变更账本。
+- **手动档**：模型可直接调用 `godot_check(paths?)`（`paths` 省略即检查自上次以来被写过的脚本）；注册工具自动桥进 PTC 的 `run_code`，两种模式共用实现。
+- **缓存语义**：通过按内容哈希缓存，未变即跳过；失败不缓存，每次请求前重查，修复后立即转绿并静默。
+- **边界**：只覆盖 `.gd`；工程须在编辑器中打开；写回是逐字节同内容，不会覆盖编辑器里尚未保存的编辑（该情形应先 `scene_open(force_reload)`）。
+
+#### 工具成本量级
+
+`node test/tool-cost.mjs` 按 `tool/call`、`tool/result`、`assistant/message` 归因每个工具的参数、未命中结果与缓存命中量级并打印报告；`godot-files` 的 `find` 单次往返替代 shell 的 glob 加过滤，`meta-md` 检索替代逐个读文件头，`delete` 含引用扫描量级近似一次全项目 grep。
+
+### 接口与配置
+
+- `GET /api/godot-creator/status`：返回 Godot AI 集成状态快照（供芯片与诊断卡渲染）。
+- `GET/POST /api/godot-creator/config`：读取或写入 Web 设置字段，持久化到 `$DSH_HOME/godot-creator-ui/config.json`。
+- 设置字段：`autotest`（自动检测开关；关闭后仍可手动调 `godot_check`）、`godotFilesFindLimit`（`find`/`class` 单次默认列出上限）、`godotFilesMembersLimit`（`doc` 成员上限）、`godotExe`（可执行文件路径覆盖）、`noticeChannel`（`context`=`developer/message`，`user`=`user/message`）。
+- host 配置默认值：`host=127.0.0.1`、`port` 由配置/发现/`fallbackPort=8000` 决定、`statusPath=/godot-ai/status`、`mcpPath=/mcp`、`sessionTool=session_manage`、`serverName=godot-ai`、`discoverTtlMs=60000`、`capabilityTtlMs=60000`、`sessionLimitBackoffMs=60000`、`leaseCapacity=32`、`cacheTtlMs=1500`；`dshHome`、`capabilityDir` 可覆盖默认探测位置（`capabilityDir=""` 关闭凭证查找）。
+
+### 存储与边界
+
+#### 结构
 
 ```text
 plugin/
@@ -37,63 +99,11 @@ plugin/
    └─ settings.js    # 设置持久化与 HTTP 端点
 ```
 
-### 连接协议
+#### 已知取舍
 
-| 用途 | 调用 | 必需性 |
-|---|---|---|
-| 编辑器会话 | `POST /mcp`：`initialize` → `notifications/initialized` → `tools/call session_manage(op=list)` | 主来源 |
-| 后端身份 | `GET /godot-ai/status` | 可选增强 |
-| 传输凭证 | `<capabilityDir>/http-<port>.json` 的 `http` 字段 → `Authorization: Bearer` | Godot AI 4.3.0+ 必需 |
-
-端口从 Addon 内置 DSH 配置发现（`$DSH_HOME` 或 profile patch 的 `mcp-godot-ai` 条目 `--port`），优先级 `config.port` > 发现值 > `fallbackPort`；发现与凭证缓存 60 秒。凭证按平台默认目录加发现端口取名；文件不存在时不带认证头，401 时强制重读重试一次。两者都不影响 DSH 自己的 stdio MCP 连接。
-
-### 失败降级
-
-| 情况 | 表现 |
-|---|---|
-| `/godot-ai/status` 改名或非 JSON | 身份未知，编辑器状态照常，`reachable=true` |
-| 会话工具改名 | 报「会话查询失败」并给出当前工具名，提示改 `sessionTool` |
-| 凭证缺失或失效 | 芯片 `denied` 并给出期望文件路径，不误报 `offline` |
-| 凭证轮换 | 本次探测重读重试一次（`auth.retried`） |
-| 会话额度用尽 | 报「会话额度用尽」，按 `sessionLimitBackoffMs` 退避 |
-| 会话被回收 | 本次探测重建一次 |
-| 两个来源都不可达 | `offline`，诊断卡列出两个原因 |
-| 端口被其他程序占用 | 芯片显示端口被占用，悬停说明两个端点都不应答 |
-
-### 连接与占用
-
-- 载荷包含 `service` 块：`connected`（后端可达且会话探测成功）、`mcpConnected`、`portOpen`、`foreign`（端口有监听但两个端点都不应答）、`leaseCount`/`leaseCapacity`（默认 32，配置键 `leaseCapacity`）、`heldByProbe`、`othersOccupying`。
-- 芯片在 `Godot` 后显示 `MCP N/32`；悬停与诊断卡首行给「MCP 连接」，次行给「MCP 占用」。
-- `othersOccupying = leaseCount - heldByProbe`：本插件全程只持有 1 个会话，其余为他方占用。
-- MCP 服务端会话额度 `MAX_MCP_SESSIONS=32`，空闲 30 分钟回收，超额返回 `503 MCP_SESSION_LIMIT_REACHED`。本插件按 `(端口, instance_nonce)` 归属只持有 1 个会话：每次探测只发一次 `tools/call`，404 时 `DELETE` 后重建一次，卸载时 `DELETE`，收到额度错误按 `sessionLimitBackoffMs`（默认 60000）退避。
-
-### 项目文件工具 `godot-files`
-
-- **`op=find`**：类型感知检索；噪声扩展/目录默认在遍历层滤掉（`.uid`、`.import`、`.godot/`、`.trash/`、`*.tmp`）；`type` 多值过滤（`scene`/`script`/`csharp`/`resource`/`texture`/`audio`/`md`/`meta-md`/`other`）；`type=meta-md` 检索工作区 `.dsh/public` 的论文并解析 `NNNN-` 前缀与 frontmatter，`state` 白名单为 `active`/`superseded`/`refuted`，非法值报 USAGE；`type=meta-md` 可省略 `pattern`（默认 `**/*.md`），`state` 仅对声明了状态字段的文档生效，否则返回空并说明原因。结果不回传绝对路径。
-- **`op=delete`**：删除到系统回收站（PowerShell VisualBasic FileIO）；护栏包括 lexical + realpath 双重根禁闭、保护清单（项目根/`project.godot`/`.godot/`）、symlink 不跟随、静态 `res://` 引用拦截（`force` 可绕过）；批量首个 blocked 即停（`continue_on_block` 继续）。删除后 lstat 回读，失败报 `recycle_unverified`，不假报 removed；`root` 参数不在 schema（仅测试直调）。
-- **`op=class`**：按 `class_name` 查项目全局类层；数据源为 `.godot/global_script_class_cache.cfg`，给出 base、祖先链（遇非脚本基类标 `engine` 并止步）、直接派生（`recursive=true` 取整棵子树）、源码路径，`head=N` 可附源码前 `N` 行；未导入过编辑器的工程报 USAGE 说明原因。
-- **`op=doc`**：按类名取文档；优先读 `--doctool` 生成的类参考 XML（约定落点 `.godot/godot-files/docs/<Class>.xml`），否则退回脚本 `##` 注释（类级注释块优先，`members=true` 附成员注释）；可传 `generate=true` 用 `op=exe` 解析的可执行文件跑一次 `--headless --doctool` 生成到 `.godot/godot-files/docs/doc/classes/`；XML 只有结构无正文时报告 `structure only` 并指向 MCP `api_manage` 或在线文档；两者都无时报 USAGE。
-- **`op=exe`**：解析 Godot 可执行文件，顺序为环境变量 `GODOT_EXE` / `GODOT_EXE_CONSOLE` → 工作区配置 `.dsh/godot/config.json`（`{exe, console}`）→ 已知默认对（仅在文件仍存在时采用）→ 报 `unresolved`；返回 `editor`/`console`/`source`/`configPath` 及可直接粘贴的环境变量两行。
-
-### 脚本解析自检 `godot_check`
-
-- **判据取磁盘真值**：读盘 → 以同内容经 `filesystem_manage.write_text` 写回编辑器，一次调用同时完成文件系统同步（含 `class_name` 注册）与解析诊断返回；不启动游戏、不需要窗口焦点。
-- **自动档**：`tools.guard` 记录任何写类工具参数里的 `.gd` 路径与发起调用的会话 id；`agent/request` 在模型下一次请求前只检查本会话名下的路径。失败注入一条 `developer/message` 或 `user/message`（`noticeChannel` 选择，最多 6 行「path:line: 原文」）；通过则静默，只按内容哈希写通过标记。
-- **归属与并行**：他会话的改动不进入本会话的可执行通知，而投递只读摘要（`workspace state outside your assignment`）：只给会话 id 与路径，不给错误原文与修法；摘要取自带 10 分钟 TTL 的最近变更账本。
-- **手动档**：模型可直接调用 `godot_check(paths?)`（`paths` 省略即检查自上次以来被写过的脚本）；注册工具自动桥进 PTC 的 `run_code`，两种模式共用实现。
-- **缓存语义**：通过按内容哈希缓存，未变即跳过；失败不缓存，每次请求前重查，修复后立即转绿并静默。
-- **边界**：只覆盖 `.gd`；工程须在编辑器中打开；写回是逐字节同内容，不会覆盖编辑器里尚未保存的编辑（该情形应先 `scene_open(force_reload)`）。
-
-### 接口与配置
-
-- `GET /api/godot-creator/status`：返回 Godot AI 集成状态快照（供芯片与诊断卡渲染）。
-- `GET/POST /api/godot-creator/config`：读取或写入 Web 设置字段，持久化到 `$DSH_HOME/godot-creator-ui/config.json`。
-- 设置字段：`autotest`（自动检测开关；关闭后仍可手动调 `godot_check`）、`godotFilesFindLimit`（`find`/`class` 单次默认列出上限）、`godotFilesMembersLimit`（`doc` 成员上限）、`godotExe`（可执行文件路径覆盖）、`noticeChannel`（`context`=`developer/message`，`user`=`user/message`）。
-- host 配置默认值：`host=127.0.0.1`、`port` 由配置/发现/`fallbackPort=8000` 决定、`statusPath=/godot-ai/status`、`mcpPath=/mcp`、`sessionTool=session_manage`、`serverName=godot-ai`、`discoverTtlMs=60000`、`capabilityTtlMs=60000`、`sessionLimitBackoffMs=60000`、`leaseCapacity=32`、`cacheTtlMs=1500`；`dshHome`、`capabilityDir` 可覆盖默认探测位置（`capabilityDir=""` 关闭凭证查找）。
-
-### 工具成本量级
-
-`node test/tool-cost.mjs` 按 `tool/call`、`tool/result`、`assistant/message` 归因每个工具的参数、未命中结果与缓存命中量级并打印报告；`godot-files` 的 `find` 单次往返替代 shell 的 glob 加过滤，`meta-md` 检索替代逐个读文件头，`delete` 含引用扫描量级近似一次全项目 grep。
+- 不重建技能市场、创作台抽屉与预设引导。
+- 芯片不使用 Godot 官方图标（避免内联 SVG）。
+- host 半自行完成 MCP 握手，不引 SDK；保留一处版本相关端点 `/godot-ai/status`（可配 `statusPath`）。
 
 ### 安装与测试
 
@@ -111,19 +121,15 @@ node test/settings.mjs         # RESULT settings: PASS
 node test/tool-cost.mjs        # 成本量级报告
 ```
 
-### 已知取舍
-
-- 不重建技能市场、创作台抽屉与预设引导。
-- 芯片不使用 Godot 官方图标（避免内联 SVG）；归属见 [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
-- host 半自行完成 MCP 握手，不引 SDK；保留一处版本相关端点 `/godot-ai/status`（可配 `statusPath`）。
-
 ## English
 
 ### Overview
 
 DSH bundle: turns Godot AI connection status into two persistent UI pieces and registers the project-file tool `godot-files` and script self-check tool `godot_check` for the model. Zero runtime dependencies and no build step (the package is linked into the profile by absolute path, so third-party dependencies cannot resolve; the host uses only Node builtins plus `fetch`, and the client uses only baseline React).
 
-### UI pieces
+### Features and behavior
+
+#### UI pieces
 
 | Piece | Slot | Content |
 |---|---|---|
@@ -132,11 +138,71 @@ DSH bundle: turns Godot AI connection status into two persistent UI pieces and r
 
 Status dots: `ready` / `playing` (breathing) / `warn` (no editor) / `offline` (unreachable) / `denied` (missing credential) / `pending`.
 
-### Preset prompt
+#### Preset prompt
 
 The `persona` section in `cordis.patch.yml` has four English lines only: **Governing rules** (points to AGENTS.md and tool constraints, never repeats them), **Working style** (read before write, small closed loops, read-back verification), **Plugin authoring** (`plugin_manager` + never edit the profile), **Environment** (editor session/snapshots, visual evidence). Content already announced by tool descriptions or results (tool division, skill catalog, signing rules, MCP tool families) is not repeated.
 
-### Structure
+#### Connection protocol
+
+| Purpose | Call | Necessity |
+|---|---|---|
+| Editor session | `POST /mcp`: `initialize` → `notifications/initialized` → `tools/call session_manage(op=list)` | Primary source |
+| Backend identity | `GET /godot-ai/status` | Optional enhancement |
+| Transport credential | `http` field of `<capabilityDir>/http-<port>.json` → `Authorization: Bearer` | Required on Godot AI 4.3.0+ |
+
+The port is discovered from the addon's built-in DSH configuration (`mcp-godot-ai` entry `--port` in `$DSH_HOME` or a profile patch), with priority `config.port` > discovered > `fallbackPort`; discovery and credential are cached for 60 s. The credential file is named from the platform default directory plus the discovered port; when absent no auth header is sent, and on 401 it is re-read once. Neither affects DSH's own stdio MCP connection.
+
+#### Failure degradation
+
+| Case | Behavior |
+|---|---|
+| `/godot-ai/status` renamed or non-JSON | Identity unknown; editor state still works, `reachable=true` |
+| Session tool renamed | Reports session query failure with the current tool name, pointing to `sessionTool` |
+| Missing/invalid credential | Chip `denied` with expected file path, never falsely `offline` |
+| Rotated credential | One re-read and retry during this probe (`auth.retried`) |
+| Session quota exhausted | Reports session quota exhausted and backs off for `sessionLimitBackoffMs` |
+| Session recycled | Rebuilds once during this probe |
+| Both sources unreachable | `offline`; the diagnostics card lists both reasons |
+| Port occupied by another program | Chip reports port occupied; hover says neither endpoint answers |
+
+#### Connection and occupancy
+
+- The payload includes a `service` block: `connected` (backend reachable and session probe succeeded), `mcpConnected`, `portOpen`, `foreign` (port listening but neither endpoint answers), `leaseCount`/`leaseCapacity` (default 32, config key `leaseCapacity`), `heldByProbe`, `othersOccupying`.
+- The chip shows `MCP N/32` after `Godot`; hover and the diagnostics card give `MCP connection` on line one and `MCP occupancy` on line two.
+- `othersOccupying = leaseCount - heldByProbe`: this plugin holds exactly one session throughout; the rest are other holders.
+- The MCP server session quota is `MAX_MCP_SESSIONS=32`, idle sessions recycle after 30 minutes, and excess returns `503 MCP_SESSION_LIMIT_REACHED`. This plugin holds exactly one session keyed by `(port, instance_nonce)`: one `tools/call` per probe, `DELETE` then one rebuild on 404, `DELETE` on unload, and backoff `sessionLimitBackoffMs` (default 60000) on quota errors.
+
+#### Project-file tool `godot-files`
+
+- **`op=find`**: type-aware search; noise extensions/dirs are filtered during traversal (`.uid`, `.import`, `.godot/`, `.trash/`, `*.tmp`); `type` accepts multiple values (`scene`/`script`/`csharp`/`resource`/`texture`/`audio`/`md`/`meta-md`/`other`); `type=meta-md` searches workspace `.dsh/public` papers and parses the `NNNN-` prefix and frontmatter, with `state` whitelist `active`/`superseded`/`refuted` and USAGE on invalid values; `type=meta-md` may omit `pattern` (defaults to `**/*.md`), and `state` only applies to documents declaring a state field, otherwise it returns empty with the reason. Results never include absolute paths.
+- **`op=delete`**: deletes to the OS recycle bin (PowerShell VisualBasic FileIO); guardrails include lexical + realpath root confinement, a protected list (project root/`project.godot`/`.godot/`), symlink non-following, static `res://` reference interception (`force` bypasses); batch stops at the first blocked item (`continue_on_block` continues). After deletion an lstat read-back runs and failure reports `recycle_unverified` instead of claiming removed; the `root` parameter is not in the schema (tests call it directly).
+- **`op=class`**: looks up the project global class hierarchy by `class_name`; data source is `.godot/global_script_class_cache.cfg`, returning base, ancestor chain (stops at a non-script base marked `engine`), direct descendants (`recursive=true` for the full subtree), source path, and optionally the first `N` source lines with `head=N`; a project never imported in the editor reports USAGE with the reason.
+- **`op=doc`**: reads class docs by class name; prefers class-reference XML generated by `--doctool` (agreed location `.godot/godot-files/docs/<Class>.xml`), otherwise falls back to script `##` comments (class-level comment block first, `members=true` includes member comments); `generate=true` runs `--headless --doctool` once using the executable resolved by `op=exe` into `.godot/godot-files/docs/doc/classes/`; if the XML has structure only without prose it reports `structure only` and points to MCP `api_manage` or online docs; with neither available it reports USAGE.
+- **`op=exe`**: resolves the Godot executable in order: env `GODOT_EXE` / `GODOT_EXE_CONSOLE` → workspace config `.dsh/godot/config.json` (`{exe, console}`) → known default pair if still present → `unresolved`; returns `editor`/`console`/`source`/`configPath` plus two paste-ready environment-variable lines.
+
+#### Script self-check `godot_check`
+
+- **Disk truth**: reads the file from disk, then writes the same content back through `filesystem_manage.write_text`, so one call performs filesystem sync (including `class_name` registration) and returns parse diagnostics without starting the game or needing window focus.
+- **Automatic mode**: `tools.guard` records `.gd` paths in write-tool arguments and the calling session id; `agent/request` checks only paths owned by this session before the model's next request. Failure injects one `developer/message` or `user/message` (`noticeChannel`, at most 6 lines of `path:line: text`); success stays silent and records a content-hash pass marker.
+- **Ownership and concurrency**: other sessions' edits never enter this session's actionable notice; they arrive as a read-only summary (`workspace state outside your assignment`) with session id and path only, no error text or fix; the summary uses a recent-change ledger with a 10-minute TTL.
+- **Manual mode**: the model can call `godot_check(paths?)` directly (omitting `paths` checks scripts written since the last check); registered tools bridge into PTC `run_code`, sharing one implementation across modes.
+- **Cache semantics**: passes are cached by content hash and skipped while unchanged; failures are not cached and are rechecked before every request, turning green and silent immediately after a fix.
+- **Limits**: `.gd` only; the project must be open in the editor; the write-back is byte-for-byte identical and never overwrites unsaved editor edits (call `scene_open(force_reload)` first in that case).
+
+#### Tool cost magnitude
+
+`node test/tool-cost.mjs` attributes each tool's argument cost, miss result and cache-hit magnitude from `tool/call`, `tool/result` and `assistant/message` and prints a report; `godot-files` `find` replaces a shell glob-plus-filter in one round trip, `meta-md` search replaces reading file heads one by one, and `delete` includes reference scanning roughly comparable to one project-wide grep.
+
+### Interfaces and configuration
+
+- `GET /api/godot-creator/status`: returns the Godot AI integration snapshot rendered by the chip and diagnostics card.
+- `GET/POST /api/godot-creator/config`: reads or writes Web settings fields, persisted at `$DSH_HOME/godot-creator-ui/config.json`.
+- Settings fields: `autotest` (auto-check switch; manual `godot_check` still works when off), `godotFilesFindLimit` (default listing cap for `find`/`class`), `godotFilesMembersLimit` (member cap for `doc`), `godotExe` (executable path override), `noticeChannel` (`context`=`developer/message`, `user`=`user/message`).
+- Host config defaults: `host=127.0.0.1`, `port` from config/discovery/`fallbackPort=8000`, `statusPath=/godot-ai/status`, `mcpPath=/mcp`, `sessionTool=session_manage`, `serverName=godot-ai`, `discoverTtlMs=60000`, `capabilityTtlMs=60000`, `sessionLimitBackoffMs=60000`, `leaseCapacity=32`, `cacheTtlMs=1500`; `dshHome` and `capabilityDir` override discovery locations (`capabilityDir=""` disables credential lookup).
+
+### Storage and limits
+
+#### Structure
 
 ```text
 plugin/
@@ -152,63 +218,11 @@ plugin/
    └─ settings.js    # settings persistence and HTTP endpoint
 ```
 
-### Connection protocol
+#### Known tradeoffs
 
-| Purpose | Call | Necessity |
-|---|---|---|
-| Editor session | `POST /mcp`: `initialize` → `notifications/initialized` → `tools/call session_manage(op=list)` | Primary source |
-| Backend identity | `GET /godot-ai/status` | Optional enhancement |
-| Transport credential | `http` field of `<capabilityDir>/http-<port>.json` → `Authorization: Bearer` | Required on Godot AI 4.3.0+ |
-
-The port is discovered from the addon's built-in DSH configuration (`mcp-godot-ai` entry `--port` in `$DSH_HOME` or a profile patch), with priority `config.port` > discovered > `fallbackPort`; discovery and credential are cached for 60 s. The credential file is named from the platform default directory plus the discovered port; when absent no auth header is sent, and on 401 it is re-read once. Neither affects DSH's own stdio MCP connection.
-
-### Failure degradation
-
-| Case | Behavior |
-|---|---|
-| `/godot-ai/status` renamed or non-JSON | Identity unknown; editor state still works, `reachable=true` |
-| Session tool renamed | Reports session query failure with the current tool name, pointing to `sessionTool` |
-| Missing/invalid credential | Chip `denied` with expected file path, never falsely `offline` |
-| Rotated credential | One re-read and retry during this probe (`auth.retried`) |
-| Session quota exhausted | Reports session quota exhausted and backs off for `sessionLimitBackoffMs` |
-| Session recycled | Rebuilds once during this probe |
-| Both sources unreachable | `offline`; the diagnostics card lists both reasons |
-| Port occupied by another program | Chip reports port occupied; hover says neither endpoint answers |
-
-### Connection and occupancy
-
-- The payload includes a `service` block: `connected` (backend reachable and session probe succeeded), `mcpConnected`, `portOpen`, `foreign` (port listening but neither endpoint answers), `leaseCount`/`leaseCapacity` (default 32, config key `leaseCapacity`), `heldByProbe`, `othersOccupying`.
-- The chip shows `MCP N/32` after `Godot`; hover and the diagnostics card give `MCP connection` on line one and `MCP occupancy` on line two.
-- `othersOccupying = leaseCount - heldByProbe`: this plugin holds exactly one session throughout; the rest are other holders.
-- The MCP server session quota is `MAX_MCP_SESSIONS=32`, idle sessions recycle after 30 minutes, and excess returns `503 MCP_SESSION_LIMIT_REACHED`. This plugin holds exactly one session keyed by `(port, instance_nonce)`: one `tools/call` per probe, `DELETE` then one rebuild on 404, `DELETE` on unload, and backoff `sessionLimitBackoffMs` (default 60000) on quota errors.
-
-### Project-file tool `godot-files`
-
-- **`op=find`**: type-aware search; noise extensions/dirs are filtered during traversal (`.uid`, `.import`, `.godot/`, `.trash/`, `*.tmp`); `type` accepts multiple values (`scene`/`script`/`csharp`/`resource`/`texture`/`audio`/`md`/`meta-md`/`other`); `type=meta-md` searches workspace `.dsh/public` papers and parses the `NNNN-` prefix and frontmatter, with `state` whitelist `active`/`superseded`/`refuted` and USAGE on invalid values; `type=meta-md` may omit `pattern` (defaults to `**/*.md`), and `state` only applies to documents declaring a state field, otherwise it returns empty with the reason. Results never include absolute paths.
-- **`op=delete`**: deletes to the OS recycle bin (PowerShell VisualBasic FileIO); guardrails include lexical + realpath root confinement, a protected list (project root/`project.godot`/`.godot/`), symlink non-following, static `res://` reference interception (`force` bypasses); batch stops at the first blocked item (`continue_on_block` continues). After deletion an lstat read-back runs and failure reports `recycle_unverified` instead of claiming removed; the `root` parameter is not in the schema (tests call it directly).
-- **`op=class`**: looks up the project global class hierarchy by `class_name`; data source is `.godot/global_script_class_cache.cfg`, returning base, ancestor chain (stops at a non-script base marked `engine`), direct descendants (`recursive=true` for the full subtree), source path, and optionally the first `N` source lines with `head=N`; a project never imported in the editor reports USAGE with the reason.
-- **`op=doc`**: reads class docs by class name; prefers class-reference XML generated by `--doctool` (agreed location `.godot/godot-files/docs/<Class>.xml`), otherwise falls back to script `##` comments (class-level comment block first, `members=true` includes member comments); `generate=true` runs `--headless --doctool` once using the executable resolved by `op=exe` into `.godot/godot-files/docs/doc/classes/`; if the XML has structure only without prose it reports `structure only` and points to MCP `api_manage` or online docs; with neither available it reports USAGE.
-- **`op=exe`**: resolves the Godot executable in order: env `GODOT_EXE` / `GODOT_EXE_CONSOLE` → workspace config `.dsh/godot/config.json` (`{exe, console}`) → known default pair if still present → `unresolved`; returns `editor`/`console`/`source`/`configPath` plus two paste-ready environment-variable lines.
-
-### Script self-check `godot_check`
-
-- **Disk truth**: reads the file from disk, then writes the same content back through `filesystem_manage.write_text`, so one call performs filesystem sync (including `class_name` registration) and returns parse diagnostics without starting the game or needing window focus.
-- **Automatic mode**: `tools.guard` records `.gd` paths in write-tool arguments and the calling session id; `agent/request` checks only paths owned by this session before the model's next request. Failure injects one `developer/message` or `user/message` (`noticeChannel`, at most 6 lines of `path:line: text`); success stays silent and records a content-hash pass marker.
-- **Ownership and concurrency**: other sessions' edits never enter this session's actionable notice; they arrive as a read-only summary (`workspace state outside your assignment`) with session id and path only, no error text or fix; the summary uses a recent-change ledger with a 10-minute TTL.
-- **Manual mode**: the model can call `godot_check(paths?)` directly (omitting `paths` checks scripts written since the last check); registered tools bridge into PTC `run_code`, sharing one implementation across modes.
-- **Cache semantics**: passes are cached by content hash and skipped while unchanged; failures are not cached and are rechecked before every request, turning green and silent immediately after a fix.
-- **Limits**: `.gd` only; the project must be open in the editor; the write-back is byte-for-byte identical and never overwrites unsaved editor edits (call `scene_open(force_reload)` first in that case).
-
-### Interfaces and configuration
-
-- `GET /api/godot-creator/status`: returns the Godot AI integration snapshot rendered by the chip and diagnostics card.
-- `GET/POST /api/godot-creator/config`: reads or writes Web settings fields, persisted at `$DSH_HOME/godot-creator-ui/config.json`.
-- Settings fields: `autotest` (auto-check switch; manual `godot_check` still works when off), `godotFilesFindLimit` (default listing cap for `find`/`class`), `godotFilesMembersLimit` (member cap for `doc`), `godotExe` (executable path override), `noticeChannel` (`context`=`developer/message`, `user`=`user/message`).
-- Host config defaults: `host=127.0.0.1`, `port` from config/discovery/`fallbackPort=8000`, `statusPath=/godot-ai/status`, `mcpPath=/mcp`, `sessionTool=session_manage`, `serverName=godot-ai`, `discoverTtlMs=60000`, `capabilityTtlMs=60000`, `sessionLimitBackoffMs=60000`, `leaseCapacity=32`, `cacheTtlMs=1500`; `dshHome` and `capabilityDir` override discovery locations (`capabilityDir=""` disables credential lookup).
-
-### Tool cost magnitude
-
-`node test/tool-cost.mjs` attributes each tool's argument cost, miss result and cache-hit magnitude from `tool/call`, `tool/result` and `assistant/message` and prints a report; `godot-files` `find` replaces a shell glob-plus-filter in one round trip, `meta-md` search replaces reading file heads one by one, and `delete` includes reference scanning roughly comparable to one project-wide grep.
+- Does not rebuild the skill market, creator drawer or preset walkthrough.
+- The chip does not use the official Godot icon (avoids inline SVG).
+- The host performs the MCP handshake itself without an SDK; one version-sensitive endpoint remains `/godot-ai/status` (configurable via `statusPath`).
 
 ### Install and tests
 
@@ -225,9 +239,3 @@ node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
 node test/tool-cost.mjs        # cost magnitude report
 ```
-
-### Known tradeoffs
-
-- Does not rebuild the skill market, creator drawer or preset walkthrough.
-- The chip does not use the official Godot icon (avoids inline SVG); attribution is in [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
-- The host performs the MCP handshake itself without an SDK; one version-sensitive endpoint remains `/godot-ai/status` (configurable via `statusPath`).

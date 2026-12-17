@@ -63,7 +63,7 @@ compression.restoreWindow=8000, restoreWindowMax=64000, originalKeep=160, ordina
 
 未知或类型不符的配置值回退默认而不抛错。
 
-### 边界
+### 存储与边界
 
 - 行号以 1 开始、区间首尾闭合；相对路径按会话工作区解析，绝对路径原样使用；目录检索跳过 `.git`、`.godot`、`.import`、`.trash`、`.tmp`、`node_modules`、`__pycache__`。
 - 同一文件混用换行符时拒绝；CRLF 文件保持原换行风格。跨文件移动第二次提交失败时回滚第一次，若目标在本次写入后被改动则跳过回滚并报告。
@@ -143,7 +143,7 @@ compression.restoreWindow=8000, restoreWindowMax=64000, originalKeep=160, ordina
 
 Unknown or ill-typed config values fall back to defaults without throwing.
 
-### Limits
+### Storage and limits
 
 - Line numbers are 1-based and inclusive; relative paths resolve against the session workspace and absolute paths are used as given; directory searches skip `.git`, `.godot`, `.import`, `.trash`, `.tmp`, `node_modules`, `__pycache__`.
 - Mixed line endings in one file are refused; CRLF files keep their endings. A cross-file move whose second commit fails restores the first commit, skipping the restore and reporting it when the file changed since this tool wrote it.

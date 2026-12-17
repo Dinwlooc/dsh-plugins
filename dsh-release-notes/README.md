@@ -24,7 +24,7 @@
 - 设置字段与默认值：`ttlMs=1800000`（30 分钟，范围 0–86400000）、`maxEntries=8`（1–50）、`maxBullets=4`（1–20）；持久化在 `$DSH_HOME/release-notes/config.json`。
 - 设置值覆盖 `LIMITS` 默认对象；每条要点取发布正文中的列表项，截断至 160 字符。
 
-### 边界
+### 存储与边界
 
 - 只读界面，不修改 DSH 版本或配置；不依赖主项目代码。
 - 仅显示带有 `x.y.z` 前缀的发布标签；离线或 GitHub 不可达时显示读取失败或使用未过期缓存。
@@ -65,7 +65,7 @@ No model-facing tools.
 - Settings fields and defaults: `ttlMs=1800000` (30 min, range 0–86400000), `maxEntries=8` (1–50), `maxBullets=4` (1–20); persisted at `$DSH_HOME/release-notes/config.json`.
 - Saved values overlay the `LIMITS` defaults; each bullet is taken from release-body list items and truncated to 160 characters.
 
-### Limits
+### Storage and limits
 
 - Read-only UI: it changes neither the DSH version nor its configuration, and does not depend on main-project code.
 - Only release tags with an `x.y.z` prefix are shown; offline or unreachable GitHub shows a load error or uses an unexpired cache.

@@ -8,7 +8,9 @@
 
 DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维护按模型划分的提示词和知识元层库所需的模型面工具与宿主集成，包含路由与冷启动计划、席位注册表、任务类型注册表、模型身份别名、主题预设、提示词注入、可检索工具面与元层工具。工具假设模型能遵守两阶段路由与原生文件工具纪律，不提供弱模型模式。
 
-### 模型面工具
+### 功能与行为
+
+#### 模型面工具
 
 | 工具 | 行为 |
 |---|---|
@@ -23,7 +25,7 @@ DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维
 
 工具面还支持技能分组门控：`godot-ai-orchestration` 与插件开发/市场相关工具组在对应技能加载前不出现在发现面，但仍在 `run_code` 内可调用；分组可在 patch 配置 `skillVisibility` 覆盖。
 
-### 提示词注入与元层库
+#### 提示词注入与元层库
 
 - `.dsh/public/meta/*.md` 经 `agent/created` 与 `system-prompt/assemble` 双路径注册为系统提示段 `dsh-meta-tools:bootstrap`（order 3140），同一会话不会重复注入；超过 `bootstrapMaxChars` 的块整块跳过、不截断。
 - 子代理默认注入 `.dsh/meta/SUBAGENTS.md`（名称由 `subagentPromptFile` 配置）**替代**父会话提示词集，不受字数上限截断；文件缺失时按 `bootstrapSubagents` 决定是否注入父集；配置与文件存在性在设置栏报告。
@@ -53,7 +55,7 @@ bundle / patch 配置键与默认值：`enabled=true`、`scaffold="fill"`、`rou
   - `GET/POST /api/meta-tools/knobs`：读写设置字段并持久化到 `$DSH_HOME/meta-tools/config.json`；字段含 `enabled`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`routeMaxFiles`、`scaffold`、`root`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolPython`、`custToolSharedDirs`。
   - `GET/POST /api/meta-tools/config`：主题、活动主题、`subagentPrompt`、`subagentPromptFile`、`bootstrapSubagents` 与最近席位预设报告；写请求校验同源。
 
-### 边界
+### 存储与边界
 
 - 库根目录：显式配置 `root` 优先，否则取调用会话工作目录，激活时回落 `process.cwd()`。
 - 工具 `output.render` 必须返回 content-parts 数组；`routeMaxFiles` 为路由必读路径上限，刻意不暴露为模型可写设置。
@@ -74,7 +76,9 @@ dsh plugin --profile desktop add link:<插件目录绝对路径>   # 本地源�
 
 A DeepSeek Harness host plugin providing the model-facing tools and host integrations needed to build and maintain a per-model prompt and knowledge meta library under `.dsh/` in any workspace: routing and cold-start plans, the seat registry, the task-type registry, model-identity aliases, theme presets, prompt injection, a searchable tool face with progressive disclosure, and meta-layer tools. The tools assume a model that follows two-phase routing and native file-tool discipline; there is no weak-model mode.
 
-### Model-facing tools
+### Features and behavior
+
+#### Model-facing tools
 
 | Tool | Behavior |
 |---|---|
@@ -89,7 +93,7 @@ A DeepSeek Harness host plugin providing the model-facing tools and host integra
 
 The tool face also supports skill-gated groups: the `godot-ai-orchestration` group and plugin-development/market tool group stay out of discovery surfaces until the matching skill loads, while remaining callable from `run_code`; groups are overridable through patch config `skillVisibility`.
 
-### Prompt injection and meta library
+#### Prompt injection and meta library
 
 - `.dsh/public/meta/*.md` is registered as system-prompt section `dsh-meta-tools:bootstrap` (order 3140) through both `agent/created` and `system-prompt/assemble`, never injected twice per session; a block that would exceed `bootstrapMaxChars` is skipped whole, never truncated.
 - Delegated children receive `.dsh/meta/SUBAGENTS.md` (name configured by `subagentPromptFile`) **instead of** the parent prompt set, with no size cap; when the file is absent, `bootstrapSubagents` decides whether the parent set is injected; the settings column reports the switch and whether the file exists.
@@ -119,7 +123,7 @@ Bundle/patch config keys and defaults: `enabled=true`, `scaffold="fill"`, `route
   - `GET/POST /api/meta-tools/knobs`: reads/writes settings fields persisted at `$DSH_HOME/meta-tools/config.json`; fields include `enabled`, `inventoryPlan`, `bootstrap`, `bootstrapMaxChars`, `bootstrapSubagents`, `routeMaxFiles`, `scaffold`, `root`, `custToolOutlineChars`, `custToolTimeoutMs`, `custToolPython`, `custToolSharedDirs`.
   - `GET/POST /api/meta-tools/config`: themes, active theme, `subagentPrompt`, `subagentPromptFile`, `bootstrapSubagents` and the latest seat-preset report; write requests are same-origin checked.
 
-### Limits
+### Storage and limits
 
 - Library root: explicit config `root` wins; otherwise the calling session's working directory, falling back to `process.cwd()` at activation.
 - Tool `output.render` must return a content-parts array; `routeMaxFiles` is the must-read path cap and is deliberately not model-editable.

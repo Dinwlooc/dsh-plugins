@@ -49,7 +49,7 @@ DeepSeek Harness 的前缀缓存保活与过期预警插件：在长空档里按
 | `readings` | `true` | 缓存读数落盘 |
 | `blockTokens` | `1024` | 前缀缓存分块粒度（128–65536） |
 
-### 边界
+### 存储与边界
 
 - 只读取宿主请求与 usage 读数，不修改会话内容；保活/收尾轮次由宿主 followup 通道发出。
 - 共享过期窗口只在进程内维护，重启后首个读数前回落到会话创建时间。
@@ -115,7 +115,7 @@ Settings fields and defaults (`cordis.patch.yml` supplies initial values; saved 
 | `readings` | `true` | Persist cache readings |
 | `blockTokens` | `1024` | Cache block granularity (128–65536) |
 
-### Limits
+### Storage and limits
 
 - Read-only toward host requests and usage readings; it does not modify session content, and keep-alive/wrap-up rounds go through the host followup channel.
 - Shared expiry windows live only in memory and fall back to session creation time until the first reading after a restart.

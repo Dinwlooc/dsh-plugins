@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/dsh-exploration-guard",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Progress-gated exploration brake for DeepSeek Harness: counts agent-loop steps since the last task-node advance and denies tool calls when the model keeps exploring without moving the task list or goal; ",
   "author": "Dinwlooc",
   "keywords": [

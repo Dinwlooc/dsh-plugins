@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/dsh-request-guard",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Keeps a malformed provider response from wedging or poisoning a DeepSeek Harness session: fills empty tool-call ids on the write side, repairs the outbound message array (nameless calls, orphan/stranded results, missing results, bad arguments), and retries a pairing 400 once.",
   "author": "Dinwlooc",
   "license": "MIT",

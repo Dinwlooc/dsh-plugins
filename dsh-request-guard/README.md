@@ -33,7 +33,7 @@
 - `GET/POST /api/request-guard/config`：读取或整对象补丁写入设置字段。
 - 设置页「请求守卫」区块（`settings.section`，order 640）。
 
-### 边界
+### 存储与边界
 
 - B 层拿不到 `llm` 服务时只记录 `lastError`，A 层照常工作。
 - 所有修复只作用于本次请求的副本，不修改系统提示或工具 schema。
@@ -82,7 +82,7 @@ Configuration (the `request-guard` row in `cordis.patch.yml`; values saved in `$
 - `GET/POST /api/request-guard/config`: reads or patches settings fields as a whole-object write.
 - Settings section `请求守卫` (`settings.section`, order 640).
 
-### Limits
+### Storage and limits
 
 - If the `llm` service is unavailable, B records `lastError` only; A keeps working.
 - Every repair works on request copies; system prompts and tool schemas are untouched.

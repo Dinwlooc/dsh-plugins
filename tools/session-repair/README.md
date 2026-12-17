@@ -8,7 +8,9 @@
 
 独立于 DSH 插件的会话日志诊断与修复脚本，直接读写 `$DSH_HOME/sessions/**/session.v4.jsonl.zstd`（多帧 zstd，按帧手动解码）。
 
-### 脚本
+### 功能与行为
+
+#### 脚本
 
 | 脚本 | 作用 | 是否写盘 |
 |---|---|---|
@@ -20,13 +22,17 @@
 
 `find-recent-breakage.mjs` 当前把 sessions 根目录、项目过滤串与 3 小时时间窗写死在源码常量中，运行前按本机环境修改。
 
-### 修复脚本的安全约束
+#### 修复脚本的安全约束
 
 - 默认 dry-run，只打印将要删除的内容；
 - `--apply` 时先写 `.bak-<epoch>` 备份，再单帧重压并原子替换；
 - 写后自检：重新解码并报告剩余空 id 数量（应为 0）。
 
-### 用法
+### 接口与配置
+
+无模型面工具、HTTP 路由、Web 设置字段与 bundle 配置键；脚本通过命令行调用。
+
+#### 用法
 
 ```bash
 node scan-all-sessions.mjs "$DSH_HOME/sessions"
@@ -34,7 +40,7 @@ node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd"          # 预演
 node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd" --apply  # 执行
 ```
 
-### 边界
+### 存储与边界
 
 - 需要 Node 22+（使用 `zlib.zstdDecompressSync`）。
 - 不依赖任何插件；脚本只处理本机可见的会话日志文件。
@@ -49,7 +55,9 @@ node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd" --apply  # 执行
 
 Standalone session-log diagnostics and repair scripts, independent of any DSH plugin, reading and writing `$DSH_HOME/sessions/**/session.v4.jsonl.zstd` directly (multi-frame zstd decoded frame by frame).
 
-### Scripts
+### Features and behavior
+
+#### Scripts
 
 | Script | Purpose | Writes disk |
 |---|---|---|
@@ -61,13 +69,17 @@ Standalone session-log diagnostics and repair scripts, independent of any DSH pl
 
 `find-recent-breakage.mjs` currently hardcodes the sessions root, project filter and 3-hour window as source constants; edit them for the local environment before running.
 
-### Safety constraints of the repair script
+#### Safety constraints of the repair script
 
 - Default is dry-run: it only prints what would be deleted;
 - `--apply` first writes a `.bak-<epoch>` backup, then recompresses the frame and replaces the file atomically;
 - Post-write self-check re-decodes and reports the remaining empty-id count (expected 0).
 
-### Usage
+### Interfaces and configuration
+
+No model-facing tools, HTTP routes, Web settings fields or bundle config keys; scripts are invoked from the command line.
+
+#### Usage
 
 ```bash
 node scan-all-sessions.mjs "$DSH_HOME/sessions"
@@ -75,7 +87,7 @@ node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd"          # dry run
 node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd" --apply  # apply
 ```
 
-### Limits
+### Storage and limits
 
 - Requires Node 22+ (uses `zlib.zstdDecompressSync`).
 - Depends on no plugin; scripts only handle session log files visible on this machine.
