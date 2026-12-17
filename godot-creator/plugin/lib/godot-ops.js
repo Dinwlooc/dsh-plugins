@@ -147,7 +147,7 @@ function renderTroubleshoot(value) {
     for (const step of value.recovery ?? []) lines.push(`recovery ${step.step}: ${step.ok ? "ok" : "failed"}${step.detail ? " — " + step.detail : ""}`);
     if (value.launch?.launched === true) lines.push(`launched editor pid=${value.launch.pid ?? "?"}; wait for the editor to open, then call godot_troubleshoot again`);
     if (value.launch?.launched === false && value.launch.error !== undefined) lines.push(`launch failed: ${value.launch.error}`);
-    lines.push(`RESULT ${GODOT_TROUBLESHOOT_TOOL_NAME}: status=${value.status} mcp=${value.mcpConnected === true} exe=${value.exeResolved === true} missing=${value.missing?.length ?? 0}`);
+    lines.push(`RESULT ${GODOT_TROUBLESHOOT_TOOL_NAME}: status=${value.status} editor=${value.editorRunning === true} mcp=${value.mcpConnected === true} exe=${value.exeResolved === true} missing=${value.missing?.length ?? 0}`);
     return [{ type: "text", text: lines.join("\n") }];
 }
 
@@ -189,13 +189,15 @@ export function createGodotTroubleshootTool(probe, options = {}) {
             }
             const recovery = [];
             let mcpConnected = snapshot?.service?.mcpConnected === true;
-            const initiallyDown = mcpConnected !== true;
+            let editorRunning = snapshot?.editor?.connected === true;
+            const initiallyDown = editorRunning !== true;
             if (argv.repair !== false && initiallyDown && typeof probe.recover === "function") {
                 try {
                     const rec = await probe.recover();
                     for (const step of rec?.steps ?? []) recovery.push(step);
                     if (rec?.snapshot !== undefined) snapshot = rec.snapshot;
                     mcpConnected = snapshot?.service?.mcpConnected === true;
+                    editorRunning = snapshot?.editor?.connected === true;
                 } catch (error) {
                     recovery.push({ step: "recover", ok: false, detail: errorMessage(error) });
                 }
@@ -218,12 +220,14 @@ export function createGodotTroubleshootTool(probe, options = {}) {
                 detail: portConfigured ? `mcp-godot-ai port source: ${portSource}` : "no mcp-godot-ai port discovered in DSH configuration; using fallback port — configure Godot AI DSH integration",
             });
             checks.push({ id: "godot_ai_addon", ok: mcpConnected || backendReachable || addon.present, detail: mcpConnected || backendReachable ? "Godot AI service answered" : addon.detail });
-            checks.push({ id: "mcp_channel", ok: mcpConnected, detail: mcpConnected ? "MCP session probe answered" : snapshot?.editor?.error ?? "MCP probe did not answer" });
+            checks.push({ id: "mcp_channel", ok: mcpConnected, detail: mcpConnected ? (editorRunning ? "MCP session probe answered" : "MCP service answered but no editor session is active") : snapshot?.editor?.error ?? "MCP probe did not answer" });
+            const sessionCount = Array.isArray(snapshot?.editor?.sessions) ? snapshot.editor.sessions.length : 0;
+            checks.push({ id: "editor_running", ok: editorRunning, detail: editorRunning ? `editor session active (count=${sessionCount})` : "Godot editor is not running (no active editor session)" });
             if (snapshot?.service?.foreign === true) {
                 checks.push({ id: "port_available", ok: false, detail: `port ${snapshot?.config?.port ?? "?"} is occupied by a foreign process` });
             }
             let launched;
-            if (initiallyDown && mcpConnected !== true && argv.launch !== false && resolved.editor !== undefined && snapshot?.service?.foreign !== true) {
+            if (initiallyDown && editorRunning !== true && argv.launch !== false && resolved.editor !== undefined && snapshot?.service?.foreign !== true) {
                 launched = await launchGodotCore({ force: false }, { root, resolved, scanned, spawnImpl });
                 recovery.push({
                     step: "launch_editor",
@@ -233,8 +237,9 @@ export function createGodotTroubleshootTool(probe, options = {}) {
             }
             const missing = checks.filter((check) => !check.ok && ["godot_executable", "dsh_mcp_config", "godot_ai_addon"].includes(check.id)).map((check) => check.id);
             let status;
-            if (mcpConnected) status = initiallyDown ? "recovered" : "healthy";
+            if (editorRunning) status = initiallyDown ? "recovered" : "healthy";
             else if (launched?.launched === true) status = "launched";
+            else if (mcpConnected) status = "editor_not_running";
             else status = "unrecovered";
             if (root === undefined) {
                 checks.push({ id: "project_root", ok: false, detail: "project root unresolved (no editor session and no project.godot above cwd)" });
@@ -242,8 +247,9 @@ export function createGodotTroubleshootTool(probe, options = {}) {
             }
             return {
                 status,
-                ok: mcpConnected,
+                ok: editorRunning,
                 mcpConnected,
+                editorRunning,
                 exeResolved: resolved.editor !== undefined,
                 checks,
                 missing,

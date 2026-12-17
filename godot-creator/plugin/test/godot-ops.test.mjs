@@ -92,7 +92,7 @@ try {
             reachable: overrides.reachable ?? true,
             service: { connected: overrides.mcp ?? false, mcpConnected: overrides.mcp ?? false, portOpen: overrides.portOpen ?? true, foreign: overrides.foreign ?? false, ...(overrides.service ?? {}) },
             backend: { reachable: overrides.backend ?? false, error: overrides.backendError },
-            editor: { error: overrides.mcp ? undefined : overrides.editorError ?? "connect ECONNREFUSED" },
+            editor: { error: overrides.mcp ? undefined : overrides.editorError ?? "connect ECONNREFUSED", connected: overrides.editorConnected ?? (overrides.mcp ?? false), sessions: (overrides.editorConnected ?? (overrides.mcp ?? false)) ? [{ sessionId: "s1" }] : [] },
             config: { port: 8001, portSource: overrides.portSource ?? "cordis.patch.yml" },
         };
     }
@@ -101,6 +101,14 @@ try {
     const healthy = await healthyTool.execute({});
     check("healthy channel reports healthy without recovery", healthy.status === "healthy" && healthy.ok === true && healthy.missing.length === 0 && healthy.recovery.length === 0);
     check("healthy channel detects addon and exe", healthy.checks.find((c) => c.id === "godot_ai_addon")?.ok === true && healthy.checks.find((c) => c.id === "godot_executable")?.ok === true);
+
+    const closedProbe = {
+        snapshot: async () => snapshot({ mcp: true, backend: true, editorConnected: false }),
+        recover: async () => ({ snapshot: snapshot({ mcp: true, backend: true, editorConnected: false }), steps: [{ step: "reprobe", ok: false }] }),
+    };
+    const closedTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot] }, spawn: fakeSpawn(), resolveRoot: async () => projectRoot });
+    const closed = await closedTool.execute({ launch: false });
+    check("MCP service up but editor closed reports editor_not_running", closed.status === "editor_not_running" && closed.editorRunning === false && closed.ok === false && closed.checks.find((c) => c.id === "editor_running")?.ok === false);
 
     let snapCall = 0;
     const recoveringProbe = {

@@ -75,7 +75,7 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 - **可执行文件解析**（两个工具与 `godot-files(op="exe")` 共用）：环境变量 `GODOT_EXE` / `GODOT_EXE_CONSOLE` → 插件配置 `godotExe`/`godotExeConsole` → 工作区 `.dsh/godot/config.json` → 文件系统扫描最新版本 → `unresolved`；源码不内置任何本机路径。
 - **文件系统扫描**：扫描根取 `godotScanRoots`（数组或分号分隔字符串）或环境变量 `GODOT_SCAN_ROOTS`；都未配置时取工程根及其上两级目录、用户 Desktop 与 Downloads。只下钻名称以 `Godot` 开头的目录，按 `Godot_vX.Y[.Z]-channel` 版本号排序取最新（stable > rc > beta > alpha），忽略 `.lnk` 等非 `.exe` 文件，并配对同目录的 `_console.exe`。
 - **`godot_launch({force?})`**：用解析到的可执行文件启动 Godot 编辑器；未配置时自动扫描。若选中的可执行文件版本低于扫描到的最新版本，则不带工程参数启动（停在编辑器开始界面，不打开工程文件）；`force=true` 仍打开工程（`--editor --path <项目根>`）。返回 pid、来源、版本、`stale` 与 `openedProject`。
-- **`godot_troubleshoot({repair?, launch?, scan_roots?})`**：检测 Godot 可执行文件、DSH 的 `mcp-godot-ai` 端口配置、Godot AI Addon（`project.godot` 的 `[editor_plugins]`）、MCP 通道与端口占用；默认尝试恢复：清缓存、释放并重置 MCP 会话与退避、重读 capability、重新发现端口、重探；仍不可达且端口未被外部占用、可执行文件存在时（`launch` 未设为 false）启动编辑器。返回 `status`（`healthy`/`recovered`/`launched`/`unrecovered`）、`checks`、`missing`、`recovery` 与扫描结果；`repair=false` 只诊断不恢复。
+- **`godot_troubleshoot({repair?, launch?, scan_roots?})`**：检测 Godot 可执行文件、DSH 的 `mcp-godot-ai` 端口配置、Godot AI Addon（`project.godot` 的 `[editor_plugins]`）、MCP 通道与端口占用；默认尝试恢复：清缓存、释放并重置 MCP 会话与退避、重读 capability、重新发现端口、重探；仍不可达且端口未被外部占用、可执行文件存在时（`launch` 未设为 false）启动编辑器。返回 `status`（`healthy`/`recovered`/`launched`/`editor_not_running`/`unrecovered`）、`editorRunning`、`checks`（含 `editor_running`）、`missing`、`recovery` 与扫描结果；MCP 服务应答但无活动编辑器会话时判为 `editor_not_running`；`repair=false` 只诊断不恢复。
 
 #### 工具成本量级
 
@@ -127,7 +127,7 @@ node test/audit.mjs            # 77 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
-node test/godot-ops.test.mjs   # RESULT godot-ops: pass=24 fail=0
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=25 fail=0
 node test/tool-cost.mjs        # 成本量级报告
 ```
 
@@ -204,7 +204,7 @@ The port is discovered from the addon's built-in DSH configuration (`mcp-godot-a
 - **Executable resolution** (shared by both tools and `godot-files(op="exe")`): env `GODOT_EXE` / `GODOT_EXE_CONSOLE` → plugin config `godotExe`/`godotExeConsole` → workspace `.dsh/godot/config.json` → filesystem scan for the newest install → `unresolved`; no machine-specific path is embedded in source.
 - **Filesystem scan**: roots come from `godotScanRoots` (array or semicolon-separated string) or env `GODOT_SCAN_ROOTS`; when unset it scans the project root, its two parent directories, and the user's Desktop and Downloads. Only directories starting with `Godot` are descended; candidates are ordered by `Godot_vX.Y[.Z]-channel` version (stable > rc > beta > alpha), non-`.exe` files such as `.lnk` are ignored, and the matching `_console.exe` in the same directory is paired.
 - **`godot_launch({force?})`**: starts the Godot editor with the resolved executable, scanning automatically when nothing is configured. When the chosen executable is older than the newest scanned version it starts without project arguments (stays on the editor start screen and does not open the project); `force=true` opens the project anyway (`--editor --path <project root>`). Returns pid, source, version, `stale` and `openedProject`.
-- **`godot_troubleshoot({repair?, launch?, scan_roots?})`**: checks the Godot executable, the DSH `mcp-godot-ai` port configuration, the Godot AI Addon (`project.godot` `[editor_plugins]`), the MCP channel and port occupation. By default it attempts recovery: clear caches, release and reset the MCP session and backoff, re-read the capability, rediscover the port, re-probe; if still down and the port is not foreign and an executable exists (and `launch` is not false), it starts the editor. Returns `status` (`healthy`/`recovered`/`launched`/`unrecovered`), `checks`, `missing`, `recovery` and scan result; `repair=false` diagnoses only.
+- **`godot_troubleshoot({repair?, launch?, scan_roots?})`**: checks the Godot executable, the DSH `mcp-godot-ai` port configuration, the Godot AI Addon (`project.godot` `[editor_plugins]`), the MCP channel and port occupation. By default it attempts recovery: clear caches, release and reset the MCP session and backoff, re-read the capability, rediscover the port, re-probe; if still down and the port is not foreign and an executable exists (and `launch` is not false), it starts the editor. Returns `status` (`healthy`/`recovered`/`launched`/`editor_not_running`/`unrecovered`), `editorRunning`, `checks` (including `editor_running`), `missing`, `recovery` and scan result; an MCP service that answers with no active editor session is reported as `editor_not_running`; `repair=false` diagnoses only.
 
 #### Tool cost magnitude
 
@@ -256,6 +256,6 @@ node test/audit.mjs            # 77 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
-node test/godot-ops.test.mjs   # RESULT godot-ops: pass=24 fail=0
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=25 fail=0
 node test/tool-cost.mjs        # cost magnitude report
 ```

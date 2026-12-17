@@ -95,7 +95,7 @@ plugin_manager(action="remove_bundle", target="godot-creator-ui")              #
 ```bash
 node plugin/test/audit.mjs            # 77 passed, 0 failed
 node plugin/test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
-node plugin/test/godot-ops.test.mjs   # RESULT godot-ops: pass=24 fail=0
+node plugin/test/godot-ops.test.mjs   # RESULT godot-ops: pass=25 fail=0
 node plugin/test/autotest.mjs         # RESULT autotest: PASS
 node plugin/test/settings.mjs         # RESULT settings: PASS
 node plugin/test/tool-cost.mjs        # 输出工具调用成本量级报告
@@ -194,7 +194,7 @@ Run from `godot-creator/`:
 ```bash
 node plugin/test/audit.mjs            # 77 passed, 0 failed
 node plugin/test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
-node plugin/test/godot-ops.test.mjs   # RESULT godot-ops: pass=24 fail=0
+node plugin/test/godot-ops.test.mjs   # RESULT godot-ops: pass=25 fail=0
 node plugin/test/autotest.mjs         # RESULT autotest: PASS
 node plugin/test/settings.mjs         # RESULT settings: PASS
 node plugin/test/tool-cost.mjs        # tool-call cost magnitude report
