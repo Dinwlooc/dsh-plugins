@@ -93,7 +93,7 @@ plugin_manager(action="remove_bundle", target="godot-creator-ui")              #
 在 `godot-creator/` 下运行：
 
 ```bash
-node plugin/test/audit.mjs            # 77 passed, 0 failed
+node plugin/test/audit.mjs            # 79 passed, 0 failed
 node plugin/test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node plugin/test/godot-ops.test.mjs   # RESULT godot-ops: pass=27 fail=0
 node plugin/test/autotest.mjs         # RESULT autotest: PASS
@@ -192,7 +192,7 @@ plugin_manager(action="remove_bundle", target="godot-creator-ui")              #
 Run from `godot-creator/`:
 
 ```bash
-node plugin/test/audit.mjs            # 77 passed, 0 failed
+node plugin/test/audit.mjs            # 79 passed, 0 failed
 node plugin/test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node plugin/test/godot-ops.test.mjs   # RESULT godot-ops: pass=27 fail=0
 node plugin/test/autotest.mjs         # RESULT autotest: PASS

@@ -123,7 +123,7 @@ plugin_manager(action="install_bundle", target="<仓库根>/dsh-plugins/godot-cr
 已安装后改内容用 `set_bundle` 关闭再启用；不行再重启 DSH。
 
 ```bash
-node test/audit.mjs            # 77 passed, 0 failed
+node test/audit.mjs            # 79 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
@@ -252,7 +252,7 @@ plugin_manager(action="install_bundle", target="<repo root>/dsh-plugins/godot-cr
 After changing an installed bundle, disable then re-enable it with `set_bundle`; restart DSH if that fails.
 
 ```bash
-node test/audit.mjs            # 77 passed, 0 failed
+node test/audit.mjs            # 79 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
