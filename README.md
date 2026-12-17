@@ -20,7 +20,6 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | 内部（`private`） | Web GUI 只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | 内部（`private`） | 前缀缓存保活与过期预警 |
-| `dsh-session-warmth-probe/` | `@dinwlooc/dsh-session-warmth-probe` | 0.0.1 | 内部（`private`） | `agent.followup()` 契约探针 |
 | `godot-creator/` | `godot-creator-ui`（bundle 内包） | 1.0.0 | 内部（`private`） | Godot Creator 预设、技能、状态面板与 `godot-files` / `godot_check` 工具 |
 | `harness-skills/` | — | — | 内部 | DSH / Cordis 技能包副本（含 `PROVENANCE.md`） |
 | `tools/session-repair/` | — | — | 工具 | 独立会话日志诊断与修复脚本 |
@@ -66,7 +65,7 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 
 `godot-creator`：在 `godot-creator/` 下运行 `node plugin/test/audit.mjs`（77 passed, 0 failed）、`node plugin/test/godot-files.test.mjs`（pass=41）、`node plugin/test/autotest.mjs`（PASS）、`node plugin/test/settings.mjs`（PASS）与 `node plugin/test/tool-cost.mjs`（成本报告）。
 
-`dsh-session-warmth-probe` 与 `tools/session-repair` 无测试套件。
+`tools/session-repair` 无测试套件。
 
 ### 发布
 
@@ -94,7 +93,6 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | internal (`private`) | Read-only release-notes panel in the Web GUI |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | internal (`private`) | Prefix-cache keep-alive and expiry warnings |
-| `dsh-session-warmth-probe/` | `@dinwlooc/dsh-session-warmth-probe` | 0.0.1 | internal (`private`) | `agent.followup()` contract probe |
 | `godot-creator/` | `godot-creator-ui` (bundle package) | 1.0.0 | internal (`private`) | Godot Creator preset, skills, status panel and `godot-files` / `godot_check` tools |
 | `harness-skills/` | — | — | internal | Copies of DSH / Cordis skills (with `PROVENANCE.md`) |
 | `tools/session-repair/` | — | — | tools | Standalone session-log diagnostics and repair scripts |
@@ -140,7 +138,7 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 
 `godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (77 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
 
-`dsh-session-warmth-probe` and `tools/session-repair` have no test suite.
+`tools/session-repair` has no test suite.
 
 ### Publishing
 
