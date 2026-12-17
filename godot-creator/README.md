@@ -67,8 +67,8 @@ plugin_manager(action="install_bundle", target="<仓库根>/dsh-plugins/godot-cr
 已安装后修改内容可用 `set_bundle` 关闭再启用让组合重新读取；预设改动对新会话生效：
 
 ```text
-plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=false)
-plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=true)
+plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=false)
+plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=true)
 ```
 
 #### 维护
@@ -85,8 +85,8 @@ plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=true)
 #### 卸载
 
 ```text
-plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=false)   # 停用，保留依赖
-plugin_manager(action="remove_bundle", target="godot-creator-ui")              # 移除依赖与 node_modules
+plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=false)   # 停用，保留依赖
+plugin_manager(action="remove_bundle", target="@dinwlooc/godot-creator-ui")              # 移除依赖与 node_modules
 ```
 
 #### 测试
@@ -166,8 +166,8 @@ plugin_manager(action="install_bundle", target="<repo root>/dsh-plugins/godot-cr
 After changing content of an installed bundle, disable then re-enable it with `set_bundle` to reload the composition; preset changes affect new sessions:
 
 ```text
-plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=false)
-plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=true)
+plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=false)
+plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=true)
 ```
 
 #### Maintenance
@@ -184,8 +184,8 @@ plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=true)
 #### Uninstall
 
 ```text
-plugin_manager(action="set_bundle", target="godot-creator-ui", enabled=false)   # disable, keep dependency
-plugin_manager(action="remove_bundle", target="godot-creator-ui")              # remove dependency and node_modules
+plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=false)   # disable, keep dependency
+plugin_manager(action="remove_bundle", target="@dinwlooc/godot-creator-ui")              # remove dependency and node_modules
 ```
 
 #### Tests

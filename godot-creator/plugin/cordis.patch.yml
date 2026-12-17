@@ -16,7 +16,7 @@
 #     releases it on dispose, and backs off after MCP_SESSION_LIMIT_REACHED.
 - insert:
     - id: godot-creator-ui
-      name: godot-creator-ui
+      name: '@dinwlooc/godot-creator-ui'
       config:
         # serverName: godot-ai          # which MCP entry to read the endpoint from
         # port: 8000                    # set only to pin a port; discovery is preferred

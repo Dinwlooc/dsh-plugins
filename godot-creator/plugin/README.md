@@ -1,4 +1,4 @@
-# godot-creator-ui
+# @dinwlooc/godot-creator-ui
 
 [中文](#中文) · [English](#english)
 

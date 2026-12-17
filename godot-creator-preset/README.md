@@ -10,7 +10,7 @@
 
 ### 功能与行为
 
-- 声明 Agent 预设 `godot-creator`（order 5）：与本部署的 standard 预设对齐的插件清单、persona 提示词与工具面；工具由 `godot-creator-ui` 宿主插件全局注册。
+- 声明 Agent 预设 `godot-creator`（order 5）：与本部署的 standard 预设对齐的插件清单、persona 提示词与工具面；工具由 `@dinwlooc/godot-creator-ui` 宿主插件全局注册。
 - 通过 `lib/preset-safe.js` 注册预设：先按官方注册面注册，再读取注册表自检结果 `broken`，只丢弃报告无法启动的行后重新注册，避免单个失效插件行拖垮整个预设。
 - 通过 `agent-preset-registry` 把新会话默认预设选择为 `godot-creator`（`default: standard`）。
 - 预设的 persona 与插件清单高度定制，只适用于本项目环境。
@@ -40,7 +40,7 @@ Internal private plugin (`private: true`, not published to npm): carries the hea
 
 ### Features and behavior
 
-- Declares the agent preset `godot-creator` (order 5): plugin list aligned with this deployment's standard preset, persona prompt and tool surface; tools are registered globally by the `godot-creator-ui` host plugin.
+- Declares the agent preset `godot-creator` (order 5): plugin list aligned with this deployment's standard preset, persona prompt and tool surface; tools are registered globally by the `@dinwlooc/godot-creator-ui` host plugin.
 - Registers the preset through `lib/preset-safe.js`: registers on the official surface, reads the registry self-check `broken`, drops only rows reported as unable to start and registers again, so one broken plugin row does not take down the whole preset.
 - Selects `godot-creator` as the default preset for new sessions through `agent-preset-registry` (`default: standard`).
 - The persona and plugin list are heavily customised for this project environment only.
