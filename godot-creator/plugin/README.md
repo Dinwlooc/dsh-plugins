@@ -127,7 +127,7 @@ node test/audit.mjs            # 77 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
-node test/godot-ops.test.mjs   # RESULT godot-ops: pass=25 fail=0
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=27 fail=0
 node test/tool-cost.mjs        # 成本量级报告
 ```
 
@@ -256,6 +256,6 @@ node test/audit.mjs            # 77 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
-node test/godot-ops.test.mjs   # RESULT godot-ops: pass=25 fail=0
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=27 fail=0
 node test/tool-cost.mjs        # cost magnitude report
 ```

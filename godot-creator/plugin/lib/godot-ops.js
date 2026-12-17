@@ -9,7 +9,7 @@
  * the editor start screen instead of touching a newer project.
  */
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveGodotExe, scanGodotExecutables, defaultScanRoots, parseGodotVersion, compareGodotVersions } from "./godot-exe.js";
 import { resolveRoot } from "./godot-files.js";
@@ -19,6 +19,55 @@ export const GODOT_TROUBLESHOOT_TOOL_NAME = "godot_troubleshoot";
 
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Resolve the Godot project root for the launch/troubleshoot tools.
+ * Tries the shared resolver first (active editor session, then project.godot above cwd);
+ * when the editor is closed and the DSH process runs in a workspace root whose Godot
+ * project lives in a direct child directory (e.g. <workspace>/project/project.godot),
+ * falls back to the first ancestor or direct child that contains project.godot.
+ */
+export async function resolveGodotProjectRoot(probe, resolveRootImpl) {
+    try {
+        return await resolveRootImpl(probe);
+    } catch {
+        /* fall through to directory probes */
+    }
+    const hasProject = async (dir) => {
+        try {
+            await stat(join(dir, "project.godot"));
+            return true;
+        } catch {
+            return false;
+        }
+    };
+    const cwd = process.cwd();
+    const bases = [];
+    let dir = cwd;
+    for (;;) {
+        bases.push(dir);
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+    }
+    for (const base of bases) {
+        if (await hasProject(base)) return await realpath(base);
+    }
+    for (const base of bases.slice(0, 2)) {
+        let entries = [];
+        try {
+            entries = await readdir(base, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            const candidate = join(base, entry.name);
+            if (await hasProject(candidate)) return await realpath(candidate);
+        }
+    }
+    throw new Error("cannot resolve the Godot project root (no editor session, no project.godot above cwd or in a direct child directory)");
 }
 
 function resolveForRoot(root, cfg, scanRootsArg, scanImpl) {
@@ -117,7 +166,7 @@ export function createGodotLaunchTool(probe, options = {}) {
         },
         output: { schema: { type: "object" }, render: (_args, value) => renderLaunch(value) },
         async execute(args) {
-            const root = await resolveRootImpl(probe);
+            const root = await resolveGodotProjectRoot(probe, resolveRootImpl);
             const { scanned, resolved } = resolveForRoot(root, cfg, undefined, scanImpl);
             return launchGodotCore(args ?? {}, { root, resolved, scanned, spawnImpl });
         },
@@ -175,7 +224,7 @@ export function createGodotTroubleshootTool(probe, options = {}) {
             const argv = args ?? {};
             let root;
             try {
-                root = await resolveRootImpl(probe);
+                root = await resolveGodotProjectRoot(probe, resolveRootImpl);
             } catch {
                 root = undefined;
             }
@@ -261,7 +310,7 @@ export function createGodotTroubleshootTool(probe, options = {}) {
                     candidates: scanned.slice(0, 10).map((c) => ({ editor: c.editor, console: c.console, version: c.version })),
                     roots: scanRoots,
                 },
-                launch: launched,
+                ...(launched === undefined ? {} : { launch: launched }),
             };
         },
     };

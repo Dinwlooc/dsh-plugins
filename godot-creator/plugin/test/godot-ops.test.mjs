@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { scanGodotExecutables, resolveGodotExe, parseGodotVersion, defaultScanRoots } from "../lib/godot-exe.js";
-import { createGodotLaunchTool, createGodotTroubleshootTool } from "../lib/godot-ops.js";
+import { createGodotLaunchTool, createGodotTroubleshootTool, resolveGodotProjectRoot } from "../lib/godot-ops.js";
 
 let pass = 0;
 let fail = 0;
@@ -54,6 +54,20 @@ try {
     check("resolver unresolved when scan disabled", noScan.source === "unresolved" && noScan.editor === undefined);
     const roots = defaultScanRoots([projectRoot], [scanRoot]);
     check("explicit scan root is used", roots.length === 1 && roots[0] === scanRoot);
+
+    {
+        const workspace = join(tmp, "workspace");
+        mkdirSync(join(workspace, "project"), { recursive: true });
+        writeFileSync(join(workspace, "project", "project.godot"), "[application]\n", "utf8");
+        const prev = process.cwd();
+        process.chdir(workspace);
+        try {
+            const found = await resolveGodotProjectRoot({}, async () => { throw new Error("no session"); });
+            check("project root falls back to a direct child project.godot", found === join(workspace, "project"), found);
+        } finally {
+            process.chdir(prev);
+        }
+    }
 
     // --- launch tool ---
     function fakeSpawn() {
@@ -137,6 +151,8 @@ try {
     check("missing dependencies are reported", missing.status === "unrecovered" && missing.missing.includes("godot_executable") && missing.missing.includes("dsh_mcp_config") && missing.missing.includes("godot_ai_addon"), JSON.stringify(missing.missing));
     check("diagnose-only skips recovery and launch", missing.recovery.length === 0 && missing.launch === undefined);
     check("troubleshoot render carries RESULT", /RESULT godot_troubleshoot/u.test(missingTool.output.render({}, missing)[0].text));
+    const roundTrip = JSON.parse(JSON.stringify(missing));
+    check("troubleshoot output has no undefined properties (strict JSON)", JSON.stringify(roundTrip) === JSON.stringify(missing) && !("launch" in missing));
 } finally {
     rmSync(tmp, { recursive: true, force: true });
 }
