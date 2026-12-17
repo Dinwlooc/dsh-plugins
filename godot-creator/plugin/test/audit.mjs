@@ -420,7 +420,7 @@ console.log("--- C. client half ---");
         effect: (fn) => fn(),
         slots: { inject: (_slot, fn) => fn(), register: (definition, component) => { registered.push({ definition, component }); return () => {}; } },
     });
-    check("C1 bundle registers under the package name", captured.id === "godot-creator-ui" && client.name === "godot-creator-ui/client");
+    check("C1 bundle registers under the package name", captured.id === "@dinwlooc/godot-creator-ui" && client.name === "godot-creator-ui/client");
     check(
         "C1 both style blocks injected once",
         appended.length === 2 &&

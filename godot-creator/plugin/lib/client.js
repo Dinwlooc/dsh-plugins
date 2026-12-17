@@ -11,7 +11,7 @@
  *   settings.general.item                -> integration diagnostics card
  */
 window.__ModuleLoader__.load({
-    id: "godot-creator-ui",
+    id: "@dinwlooc/godot-creator-ui",
     factory: (require) => {
         var module = { exports: {} };
         var exports = module.exports;
