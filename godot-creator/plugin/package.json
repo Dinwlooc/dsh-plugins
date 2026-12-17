@@ -2,7 +2,7 @@
   "name": "godot-creator-ui",
   "version": "1.0.0",
   "private": true,
-  "description": "Godot Creator status display for DeepSeek Harness: session-header Godot AI status chip and Settings integration diagnostics card.",
+  "description": "Godot Creator integration for DeepSeek Harness: editor MCP status UI, project-file tools, script self-check, quick launch and MCP troubleshooting.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -19,6 +19,7 @@
   },
   "files": [
     "lib",
+    "skills",
     "cordis.patch.yml",
     "README.md"
   ],

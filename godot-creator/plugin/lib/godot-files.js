@@ -1,10 +1,6 @@
 /**
  * godot-files — find & delete files in the Godot project tree.
  *
- * Design paper: .dsh/public/plugin/0017-智能查询与删除工具设计.md (v1 scope).
- * Renamed from project_fs (ops query/remove → find/delete) per Owner 2026-10-25;
- * the rename is mechanical — guardrail semantics are unchanged.
- *
  * Division of labor (stated in the tool description as the contract):
  *   - filesystem_manage (godot-ai MCP): resource CONTENT operations (move/rename/
  *     reimport/read/write) for files the editor already knows.
@@ -23,7 +19,7 @@ import { realpath, lstat, unlink, stat, mkdir } from "node:fs/promises";
 import { readFile, readdir } from "node:fs/promises";
 import { join, dirname, relative, isAbsolute, resolve, sep } from "node:path";
 
-import { resolveGodotExe, exportLines } from "./godot-exe.js";
+import { resolveGodotExe, exportLines, defaultScanRoots } from "./godot-exe.js";
 
 export const GODOT_FILES_NAME = "godot-files";
 
@@ -556,6 +552,7 @@ function renderExe(value) {
     lines.push(`editor\t${slash(value.editor) ?? "(unresolved)"}`);
     lines.push(`console\t${slash(value.console) ?? "(unresolved)"}`);
     if (Array.isArray(value.export) && value.export.length > 0) lines.push(...value.export);
+    if (value.version !== undefined && value.version !== null) lines.push(`version\t${value.version}`);
     lines.push(`RESULT ${GODOT_FILES_NAME}: op=exe source=${value.source} resolved=${value.editor === null ? "false" : "true"}${value.configPath !== null ? " config=" + slash(value.configPath) : ""}`);
     return [{ type: "text", text: lines.join("\n") }];
 }
@@ -772,12 +769,14 @@ async function xmlDoc(root, name, docDir = DOC_DIR) {
 }
 
 async function runExe(root, opts = {}) {
-    const resolved = resolveGodotExe({ roots: [root, dirname(root)], configured: { exe: opts.exe, console: opts.exeConsole } });
+    const scanRoots = defaultScanRoots([root, dirname(root)], opts.configuredScanRoots);
+    const resolved = resolveGodotExe({ roots: [root, dirname(root)], configured: { exe: opts.exe, console: opts.exeConsole }, scanRoots });
     return {
         op: "exe",
         editor: resolved.editor ?? null,
         console: resolved.console ?? null,
         source: resolved.source,
+        version: resolved.version ?? null,
         configPath: resolved.configPath ?? null,
         export: exportLines(resolved),
     };
@@ -835,7 +834,8 @@ async function readHead(root, resPath, head, opts = {}) {
 
 /** Run Godot's own class-reference dump once (~1000 files) into the project cache. */
 async function generateDocs(root, opts = {}) {
-    const resolved = resolveGodotExe({ roots: [root, dirname(root)], configured: { exe: opts.exe, console: opts.exeConsole } });
+    const scanRoots = defaultScanRoots([root, dirname(root)], opts.configuredScanRoots);
+    const resolved = resolveGodotExe({ roots: [root, dirname(root)], configured: { exe: opts.exe, console: opts.exeConsole }, scanRoots });
     const exe = resolved.console ?? resolved.editor;
     if (typeof exe !== "string") {
         return { ok: false, reason: `no Godot executable resolved (source=${resolved.source}); set GODOT_EXE or write .dsh/godot/config.json` };
@@ -931,11 +931,12 @@ export function createGodotFilesTool(probe, options = {}) {
         },
         exe: options.godotExe,
         exeConsole: options.godotExeConsole,
+        configuredScanRoots: options.configuredScanRoots,
     };
     return {
         name: GODOT_FILES_NAME,
         description:
-            "Godot project facts by name, without the editor: find (type-aware glob that hides Godot noise and can search .dsh/public meta papers by frontmatter state; pattern is required except when type=meta-md, which defaults to **/*.md), delete (OS recycle bin; outside-root, project.godot/.godot and res://-referenced paths are blocked with a reason), class (project global-class registry: base, ancestors, derived classes, source path, optional source head), doc (class documentation: generated class-reference XML when present, else the script's ## block). Boundary: the editor MCP owns LIVE ClassDB introspection (api_manage: properties/methods/signals/enums/inheritors of engine classes) and resource content ops (filesystem_manage); this tool owns file facts, the project class registry and documentation text. exe: the resolved Godot executable pair (env GODOT_EXE/GODOT_EXE_CONSOLE, else .dsh/godot/config.json, else the known mono build) plus the PowerShell lines that export it.",
+            "Godot project facts by name, without the editor: find (type-aware glob that hides Godot noise and can search .dsh/public meta papers by frontmatter state; pattern is required except when type=meta-md, which defaults to **/*.md), delete (OS recycle bin; outside-root, project.godot/.godot and res://-referenced paths are blocked with a reason), class (project global-class registry: base, ancestors, derived classes, source path, optional source head), doc (class documentation: generated class-reference XML when present, else the script's ## block). Boundary: the editor MCP owns LIVE ClassDB introspection (api_manage: properties/methods/signals/enums/inheritors of engine classes) and resource content ops (filesystem_manage); this tool owns file facts, the project class registry and documentation text. exe: the resolved Godot executable pair (env GODOT_EXE/GODOT_EXE_CONSOLE, else plugin config, else .dsh/godot/config.json, else a filesystem scan for the newest installed Godot) plus the PowerShell lines that export it.",
         parameters: {
             type: "object",
             additionalProperties: false,

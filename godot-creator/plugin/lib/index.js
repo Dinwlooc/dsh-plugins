@@ -34,10 +34,13 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
+import { cpSync, existsSync, readFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createConnection } from "node:net";
 import { createGodotFilesTool } from "./godot-files.js";
+import { createGodotLaunchTool, createGodotTroubleshootTool } from "./godot-ops.js";
 import { createAutotest } from "./autotest.js";
 import { overlayStored, handleSettings } from "./settings.js";
 
@@ -74,7 +77,13 @@ const SETTINGS_FIELDS = Object.freeze([
         key: "godotExe",
         type: "string",
         label: "Godot 可执行文件",
-        hint: "留空则按 环境变量 → 工作区 .dsh/godot/config.json → 已知默认 解析。",
+        hint: "留空则按 环境变量 → 工作区 .dsh/godot/config.json → 文件系统扫描最新版本 解析。",
+    },
+    {
+        key: "godotScanRoots",
+        type: "string",
+        label: "Godot 扫描根目录",
+        hint: "用分号分隔的目录列表；留空则扫描工程上级目录与常用下载目录。",
     },
     {
         key: "noticeChannel",
@@ -114,6 +123,7 @@ const DEFAULTS = Object.freeze({
     // is a ceiling a caller cannot move.
     godotExe: undefined,
     godotExeConsole: undefined,
+    godotScanRoots: undefined,
     godotFilesDocDir: ".godot/godot-files/docs",
     godotFilesClassCache: ".godot/global_script_class_cache.cfg",
     godotFilesFindLimit: 40,
@@ -169,6 +179,7 @@ function normalizeConfig(raw) {
         capabilityDir: config.capabilityDir === "" ? undefined : str("capabilityDir", defaultCapabilityDir()),
         godotExe: str("godotExe", undefined),
         godotExeConsole: str("godotExeConsole", undefined),
+        godotScanRoots: Array.isArray(config.godotScanRoots) ? config.godotScanRoots.filter((x) => typeof x === "string" && x !== "") : str("godotScanRoots", undefined),
         godotFilesDocDir: str("godotFilesDocDir", DEFAULTS.godotFilesDocDir),
         godotFilesClassCache: str("godotFilesClassCache", DEFAULTS.godotFilesClassCache),
         godotFilesFindLimit: num("godotFilesFindLimit", DEFAULTS.godotFilesFindLimit),
@@ -322,7 +333,7 @@ function serverErrorCode(text) {
 function createMcpSession(cfg) {
     // The live session, keyed by the server instance that issued it: a capability
     // `instance_nonce` change means the server restarted and the id is meaningless.
-    let current = { port: undefined, nonce: undefined, id: undefined, protocolVersion: undefined };
+    let current = { port: undefined, nonce: undefined, id: undefined, protocolVersion: undefined, endpoint: undefined, capability: undefined };
     let backoffUntil = 0;
 
     const authHeaders = (capability) => (capability === undefined ? {} : { authorization: `Bearer ${capability.token}` });
@@ -343,7 +354,7 @@ function createMcpSession(cfg) {
     /** Best-effort release so a replaced session frees its slot immediately. */
     async function release(endpoint, capability) {
         const id = current.id;
-        current = { port: undefined, nonce: undefined, id: undefined, protocolVersion: undefined };
+        current = { port: undefined, nonce: undefined, id: undefined, protocolVersion: undefined, endpoint: undefined, capability: undefined };
         if (id === undefined) return;
         try {
             await fetch(endpoint, {
@@ -390,7 +401,7 @@ function createMcpSession(cfg) {
         }
         if (init.sessionId === undefined) throw new Error("MCP initialize returned no session id");
         const negotiated = typeof message?.result?.protocolVersion === "string" ? message.result.protocolVersion : undefined;
-        current = { port, nonce: capability?.instanceNonce, id: init.sessionId, protocolVersion: negotiated ?? PROPOSED_MCP_PROTOCOL };
+        current = { port, nonce: capability?.instanceNonce, id: init.sessionId, protocolVersion: negotiated ?? PROPOSED_MCP_PROTOCOL, endpoint, capability };
         await rpc(
             endpoint,
             capability,
@@ -463,6 +474,13 @@ function createMcpSession(cfg) {
         },
         /** Release the held session: plugin dispose, or a new server instance. */
         async dispose(endpoint, capability) {
+            await release(endpoint, capability);
+        },
+        /** Release the held session and clear any session-limit backoff (recovery path). */
+        async reset() {
+            backoffUntil = 0;
+            const endpoint = current.endpoint;
+            const capability = current.capability;
             await release(endpoint, capability);
         },
         sessionState() {
@@ -705,6 +723,40 @@ function probePort(host, port, timeoutMs) {
             const { port, portSource } = await resolvePort();
             return { host: cfg.host, port, portSource, statusPath: cfg.statusPath, mcpPath: cfg.mcpPath, sessionTool: cfg.sessionTool };
         },
+        /**
+         * Recovery path for a broken MCP channel: clear discovery/capability caches,
+         * reset the held session and backoff, then re-probe from scratch.
+         */
+        async recover() {
+            const steps = [];
+            discovery = { at: 0, port: undefined, value: undefined };
+            capabilityCache = { at: 0, port: undefined, value: undefined };
+            cached = { at: 0, value: undefined };
+            steps.push({ step: "clear_caches", ok: true, detail: "port discovery, capability and snapshot caches cleared" });
+            try {
+                await session.reset();
+                steps.push({ step: "reset_mcp_session", ok: true, detail: "released held MCP session and cleared backoff" });
+            } catch (error) {
+                steps.push({ step: "reset_mcp_session", ok: false, detail: error instanceof Error ? error.message : String(error) });
+            }
+            try {
+                const { port } = await resolvePort();
+                const capability = await resolveCapability(port, true);
+                steps.push({ step: "refresh_capability", ok: true, detail: capability === undefined ? "no capability file (pre-4.3.0 or missing)" : "capability re-read" });
+            } catch (error) {
+                steps.push({ step: "refresh_capability", ok: false, detail: error instanceof Error ? error.message : String(error) });
+            }
+            try {
+                const snapshot = await collect();
+                cached = { at: Date.now(), value: snapshot };
+                const ok = snapshot?.service?.mcpConnected === true;
+                steps.push({ step: "reprobe", ok, detail: ok ? "MCP channel answered" : snapshot?.editor?.error ?? "MCP channel still unreachable" });
+                return { snapshot, steps };
+            } catch (error) {
+                steps.push({ step: "reprobe", ok: false, detail: error instanceof Error ? error.message : String(error) });
+                return { snapshot: undefined, steps };
+            }
+        },
         /** Release the held MCP session so its slot is not leaked across reloads. */
         async dispose() {
             try {
@@ -759,16 +811,34 @@ function emitAutotestNotice(agent, turn, step, text, channel) {
     }
 }
 
+function provisionBundledSkills(dshHome) {
+    try {
+        const source = fileURLToPath(new URL("../skills/godot-ai-orchestration", import.meta.url));
+        const sourceSkill = join(source, "SKILL.md");
+        if (!existsSync(sourceSkill)) return;
+        const target = join(dshHome, "skills", "godot-ai-orchestration");
+        const targetSkill = join(target, "SKILL.md");
+        if (!existsSync(targetSkill) || readFileSync(sourceSkill, "utf8") !== readFileSync(targetSkill, "utf8")) {
+            mkdirSync(join(dshHome, "skills"), { recursive: true });
+            cpSync(source, target, { recursive: true });
+        }
+    } catch {
+        /* skill provisioning is best-effort; project/user roots still work */
+    }
+}
+
 export function apply(ctx, config) {
     const cfg = normalizeConfig(config);
     // A value saved from Web Settings wins over the patch default for this boot.
     overlayStored(PLUGIN_ID, SETTINGS_FIELDS, cfg);
+    provisionBundledSkills(cfg.dshHome);
     const probe = createProbe(cfg);
 
     // Smart project find + guarded recycle-bin delete (design paper public/plugin/0017).
     ctx.effect(() => ctx.tools.register(createGodotFilesTool(probe, {
         godotExe: cfg.godotExe,
         godotExeConsole: cfg.godotExeConsole,
+        configuredScanRoots: cfg.godotScanRoots,
         docDir: cfg.godotFilesDocDir,
         classCache: cfg.godotFilesClassCache,
         findLimit: cfg.godotFilesFindLimit,
@@ -783,6 +853,10 @@ export function apply(ctx, config) {
     // change alters behaviour without a reload or a tool-face swap.
     const autotest = createAutotest({ probe });
     ctx.effect(() => ctx.tools.register(autotest.tool()), "godot-creator-ui: godot_check tool");
+
+    // Explicit quick launch and MCP channel troubleshooting/repair.
+    ctx.effect(() => ctx.tools.register(createGodotLaunchTool(probe, { config: cfg })), "godot-creator-ui: godot_launch tool");
+    ctx.effect(() => ctx.tools.register(createGodotTroubleshootTool(probe, { config: cfg })), "godot-creator-ui: godot_troubleshoot tool");
 
     // Every tool call (direct, or nested inside a PTC program) reports the .gd paths in
     // its arguments; the check itself stays off the hot path. Feature-detected: an older

@@ -648,7 +648,7 @@ console.log("--- C. client half ---");
         "P11 preset does not mount deprecated tool-presentation",
         !preset.includes("@deepseek-ai/dsh-agent-tool-presentation"),
     );
-    check("P12 preset mounts the PTC executor directly", preset.includes("@deepseek-ai/dsh-tool-executor-ptc"));
+    check("P12 preset mounts the PTC tool-registry directly", preset.includes("@deepseek-ai/dsh-tool-registry-ptc"));
     check(
         "P13 subagent uses 0.2.2 modelSelection keys",
         preset.includes("modelSelection: true") && preset.includes("modelDiscovery: true") && !preset.includes("modelSelectionSettings"),

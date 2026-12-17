@@ -79,7 +79,7 @@ try {
     check("bad sample: missing registry explains the import step", /import the project/u.test(noRegistry), noRegistry.slice(0, 90));
     await rm(bare, { recursive: true, force: true });
 
-    // ---- exe resolution order (env > workspace config > known default) ----
+    // ---- exe resolution order (env > workspace config > filesystem scan) ----
     const { resolveGodotExe, exportLines } = await import("../lib/godot-exe.js");
     const fake = join(root, "a.gd");
     const fake2 = join(root, "b.gd");
@@ -89,9 +89,9 @@ try {
     await writeFile(join(root, ".dsh", "godot", "config.json"), JSON.stringify({ exe: fake2 }));
     const cfgWin = resolveGodotExe({ env: {}, roots: [root] });
     check("exe: workspace config used when env is empty", cfgWin.source === "config" && cfgWin.editor === fake2, cfgWin.source);
-    const knownWin = resolveGodotExe({ env: {}, roots: ["/nonexistent-root"], known: { exe: fake } });
-    check("exe: known default is the last resort", knownWin.source === "known-default" && knownWin.editor === fake, knownWin.source);
-    const none = resolveGodotExe({ env: {}, roots: ["/nonexistent-root"], known: {} });
+    const scanWin = resolveGodotExe({ env: {}, roots: ["/nonexistent-root"], scanned: [{ editor: fake, console: fake, version: "4.8.0" }] });
+    check("exe: filesystem scan is the last resort", scanWin.source === "scan" && scanWin.editor === fake, scanWin.source);
+    const none = resolveGodotExe({ env: {}, roots: ["/nonexistent-root"], scan: false });
     check("bad sample: nothing to resolve is reported, not guessed", none.source === "unresolved" && none.editor === undefined, none.source);
     check("exe: export lines quote the resolved pair", exportLines({ editor: fake, console: undefined }).join(" ").includes("$env:GODOT_EXE"), JSON.stringify(exportLines({ editor: fake })));
 

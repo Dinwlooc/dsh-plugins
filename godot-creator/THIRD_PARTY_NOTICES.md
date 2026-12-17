@@ -58,5 +58,3 @@ SOFTWARE.
 - Reviewed snapshot: https://github.com/jame581/GodotPrompter/tree/eae755a1f3719076d52f50ab76f21993ebb9682b
 - License: MIT
 
----
-**署名**：deepseek-flash ｜2026-10-16 ~ 2026-10-22

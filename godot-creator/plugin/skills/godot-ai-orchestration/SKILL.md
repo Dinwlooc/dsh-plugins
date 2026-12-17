@@ -1,7 +1,7 @@
 ---
 name: godot-ai-orchestration
 description: "Load before any Godot editor write, run, or acceptance task: MCP session discovery, tool routing, batch writes, run + log + screenshot verification. Also indexes the domain sections (gdscript, nodes/scenes, ui, shaders, animation, audio, resources, signals, multiplayer, csharp, export, workflows) so they cost no catalog space."
-verified-against: godot-ai 4.3.0 / Godot 4.7.2 / MCP 2025-06-18
+verified-against: godot-ai 4.3.0 / Godot 4.8 / MCP 2025-06-18
 ---
 # Godot AI orchestration
 
@@ -43,7 +43,9 @@ Read the intent, then take the first matching row. The last column states the ev
 | Delete a project file | `godot-files(op="delete")` | recycle bin + res:// reference guard; never `filesystem_manage` remove |
 | Class inheritance / derived classes | `godot-files(op="class")` | project `class_name` registry; ancestors stop at engine bases |
 | Class documentation text | `godot-files(op="doc")` | local `--doctool` XML, else the script `##` block; engine ClassDB stays with MCP `api_manage` |
-| Godot executable path | `godot-files(op="exe")` | env `GODOT_EXE` > `.dsh/godot/config.json` > known mono default; returns the `$env:` export lines |
+| Godot executable path | `godot-files(op="exe")` | env `GODOT_EXE` > plugin config > `.dsh/godot/config.json` > filesystem scan for newest; returns the `$env:` export lines |
+| Launch Godot editor | `godot_launch` | configured path first, else scan newest; older executable stays at start screen unless `force=true` |
+| Broken MCP channel / missing dependencies | `godot_troubleshoot` | resets MCP session, refreshes capability, rediscover port, re-probes, launches editor when down; reports missing exe/addon/DSH config |
 | Write a script | `script_patch` with a stable anchor | `script_create` + `script_attach` for a new file, then read `diagnostics` |
 | Build or change nodes | `node_*` / `scene_*` | `batch_execute` for a whole subtree; `rolled_back: true` means the batch was revoked |
 | UI layout | `ui_manage(build_layout)` | `node_set_property` for a single override |
@@ -64,8 +66,8 @@ Read the intent, then take the first matching row. The last column states the ev
 - `op="find"`: `pattern` is a glob relative to the **Godot project root** and is required — except `type="meta-md"`, which defaults to `**/*.md` over the **workspace** `.dsh/public` (one level above the project). `state=` only matches papers that declare one; the current library declares none, so a bare `state=` returns nothing and says why. `include_noise` / `include_non_paper` widen the scan.
 - `op="class"`: the project `class_name` registry. Gives base, ancestor chain (an `engine` marker ends the walk), direct children (`recursive=true` for the whole subtree), the source path, and `head=N` for the first N source lines. Engine classes are never listed; an unknown name is a usage error, not an empty result.
 - `op="doc"`: the script's `##` blocks (each member prefixed by its kind — `func`/`var`/`signal`/`enum`/`class` — and carrying its params and return type), or class-reference XML when present. `generate=true` dumps the XML with the resolved executable. This build's dump is STRUCTURE ONLY (no prose): the op says so and routes you to `api_manage` (API surface) or `web_fetch` (docs.godotengine.org) instead of pretending to have text.
-- `op="exe"`: the resolved Godot executable pair, plus the `$env:GODOT_EXE` / `$env:GODOT_EXE_CONSOLE` lines to paste. Resolution is env > `.dsh/godot/config.json` > known mono default. Never hard-code an engine path; ask this op.
-- Boundary: MCP `api_manage` owns live ClassDB introspection, `filesystem_manage` owns resource content ops. `godot-files` owns file facts, the project class registry, documentation text and executable discovery — it never writes.
+- `op="exe"`: the resolved Godot executable pair, plus the `$env:GODOT_EXE` / `$env:GODOT_EXE_CONSOLE` lines to paste. Resolution is env > plugin config > `.dsh/godot/config.json` > filesystem scan for the newest install. Never hard-code an engine path; ask this op or `godot_launch`.
+- Boundary: MCP `api_manage` owns live ClassDB introspection, `filesystem_manage` owns resource content ops. `godot-files` owns file facts, the project class registry, documentation text and executable discovery — it never writes. `godot_launch` starts the editor; `godot_troubleshoot` repairs the MCP channel and reports missing dependencies.
 
 ## 4 Writing discipline
 

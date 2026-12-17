@@ -1,8 +1,8 @@
 # Godot Creator skills layer
 
-`skills/` 是 preset 的按需知识层：每目录一个 `SKILL.md`，经 `@deepseek-ai/dsh-skill-filesystem` 的 `bundledSkillDir`（rank 600 兜底根）挂载。项目 `<root>/.dsh/skills`(100)、`.agents/skills`(200)、`customSkillDirs`(300)、`<dshHome>/skills`(400) 的同名技能覆盖这里。
+`plugin/skills/` 是 preset 的按需知识层：每目录一个 `SKILL.md`。插件激活时把 `godot-ai-orchestration` 同步到 `$DSH_HOME/skills/`（rank 400），随包分发、无本机绝对路径；项目 `<root>/.dsh/skills`(100)、`.agents/skills`(200) 的同名技能优先覆盖。
 
-本文件必须在 `skills/` **之外**：扫描根里的顶层 `<name>.md` 会被当成扁平技能。
+本文件必须在 `plugin/skills/` **之外**：扫描根里的顶层 `<name>.md` 会被当成扁平技能。
 
 ## 契约
 
@@ -36,9 +36,6 @@
 
 - 工具语义：`hi-godot/godot-ai` 4.3.0，直连 MCP；工具名/`op`/引擎事实一律现场读（`api_manage(op="get_class")`）。
 - 连接参数不硬编码：`$DSH_HOME` 的 `mcp-godot-ai` 条目 `--port` 是唯一来源；4.3.0 起 HTTP 需 capability（读 `http-<port>.json`）。
-- 领域知识：`gamedev-skills/awesome-gamedev-agent-skills` 快照 `9ca5296b…`；引擎事实基线 Godot 4.7.2 + godot-ai 4.3.0。
+- 领域知识：`gamedev-skills/awesome-gamedev-agent-skills` 快照 `9ca5296b…`；引擎事实基线 Godot 4.8 + godot-ai 4.3.0。
 - 归属与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- 更新：比对上游 → 回写技能与 `godot-ai-orchestration` 的 `verified-against` → `workflows/catalog.json` 是流程模板唯一权威源（流程技能只做索引）→ 改目录后更新 bundle patch 的 `bundledSkillDir`。
-
----
-**署名**：deepseek-flash ｜2026-10-16 ~ 2026-10-22
+- 更新：比对上游 → 回写技能与 `godot-ai-orchestration` 的 `verified-against` → `workflows/catalog.json` 是流程模板唯一权威源（流程技能只做索引）。

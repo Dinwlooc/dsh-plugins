@@ -59,7 +59,7 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 - **`op=delete`**：删除到系统回收站（PowerShell VisualBasic FileIO）；护栏包括 lexical + realpath 双重根禁闭、保护清单（项目根/`project.godot`/`.godot/`）、symlink 不跟随、静态 `res://` 引用拦截（`force` 可绕过）；批量首个 blocked 即停（`continue_on_block` 继续）。删除后 lstat 回读，失败报 `recycle_unverified`，不假报 removed；`root` 参数不在 schema（仅测试直调）。
 - **`op=class`**：按 `class_name` 查项目全局类层；数据源为 `.godot/global_script_class_cache.cfg`，给出 base、祖先链（遇非脚本基类标 `engine` 并止步）、直接派生（`recursive=true` 取整棵子树）、源码路径，`head=N` 可附源码前 `N` 行；未导入过编辑器的工程报 USAGE 说明原因。
 - **`op=doc`**：按类名取文档；优先读 `--doctool` 生成的类参考 XML（约定落点 `.godot/godot-files/docs/<Class>.xml`），否则退回脚本 `##` 注释（类级注释块优先，`members=true` 附成员注释）；可传 `generate=true` 用 `op=exe` 解析的可执行文件跑一次 `--headless --doctool` 生成到 `.godot/godot-files/docs/doc/classes/`；XML 只有结构无正文时报告 `structure only` 并指向 MCP `api_manage` 或在线文档；两者都无时报 USAGE。
-- **`op=exe`**：解析 Godot 可执行文件，顺序为环境变量 `GODOT_EXE` / `GODOT_EXE_CONSOLE` → 工作区配置 `.dsh/godot/config.json`（`{exe, console}`）→ 已知默认对（仅在文件仍存在时采用）→ 报 `unresolved`；返回 `editor`/`console`/`source`/`configPath` 及可直接粘贴的环境变量两行。
+- **`op=exe`**：解析 Godot 可执行文件，顺序为环境变量 `GODOT_EXE` / `GODOT_EXE_CONSOLE` → 插件配置 `godotExe`/`godotExeConsole` → 工作区配置 `.dsh/godot/config.json`（`{exe, console}`）→ 文件系统扫描最新版本 → 报 `unresolved`；返回 `editor`/`console`/`source`/`version`/`configPath` 及可直接粘贴的环境变量两行。
 
 #### 脚本解析自检 `godot_check`
 
@@ -70,6 +70,13 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 - **缓存语义**：通过按内容哈希缓存，未变即跳过；失败不缓存，每次请求前重查，修复后立即转绿并静默。
 - **边界**：只覆盖 `.gd`；工程须在编辑器中打开；写回是逐字节同内容，不会覆盖编辑器里尚未保存的编辑（该情形应先 `scene_open(force_reload)`）。
 
+#### 快速启动 `godot_launch` 与排障 `godot_troubleshoot`
+
+- **可执行文件解析**（两个工具与 `godot-files(op="exe")` 共用）：环境变量 `GODOT_EXE` / `GODOT_EXE_CONSOLE` → 插件配置 `godotExe`/`godotExeConsole` → 工作区 `.dsh/godot/config.json` → 文件系统扫描最新版本 → `unresolved`；源码不内置任何本机路径。
+- **文件系统扫描**：扫描根取 `godotScanRoots`（数组或分号分隔字符串）或环境变量 `GODOT_SCAN_ROOTS`；都未配置时取工程根及其上两级目录、用户 Desktop 与 Downloads。只下钻名称以 `Godot` 开头的目录，按 `Godot_vX.Y[.Z]-channel` 版本号排序取最新（stable > rc > beta > alpha），忽略 `.lnk` 等非 `.exe` 文件，并配对同目录的 `_console.exe`。
+- **`godot_launch({force?})`**：用解析到的可执行文件启动 Godot 编辑器；未配置时自动扫描。若选中的可执行文件版本低于扫描到的最新版本，则不带工程参数启动（停在编辑器开始界面，不打开工程文件）；`force=true` 仍打开工程（`--editor --path <项目根>`）。返回 pid、来源、版本、`stale` 与 `openedProject`。
+- **`godot_troubleshoot({repair?, launch?, scan_roots?})`**：检测 Godot 可执行文件、DSH 的 `mcp-godot-ai` 端口配置、Godot AI Addon（`project.godot` 的 `[editor_plugins]`）、MCP 通道与端口占用；默认尝试恢复：清缓存、释放并重置 MCP 会话与退避、重读 capability、重新发现端口、重探；仍不可达且端口未被外部占用、可执行文件存在时（`launch` 未设为 false）启动编辑器。返回 `status`（`healthy`/`recovered`/`launched`/`unrecovered`）、`checks`、`missing`、`recovery` 与扫描结果；`repair=false` 只诊断不恢复。
+
 #### 工具成本量级
 
 `node test/tool-cost.mjs` 按 `tool/call`、`tool/result`、`assistant/message` 归因每个工具的参数、未命中结果与缓存命中量级并打印报告；`godot-files` 的 `find` 单次往返替代 shell 的 glob 加过滤，`meta-md` 检索替代逐个读文件头，`delete` 含引用扫描量级近似一次全项目 grep。
@@ -78,7 +85,7 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 
 - `GET /api/godot-creator/status`：返回 Godot AI 集成状态快照（供芯片与诊断卡渲染）。
 - `GET/POST /api/godot-creator/config`：读取或写入 Web 设置字段，持久化到 `$DSH_HOME/godot-creator-ui/config.json`。
-- 设置字段：`autotest`（自动检测开关；关闭后仍可手动调 `godot_check`）、`godotFilesFindLimit`（`find`/`class` 单次默认列出上限）、`godotFilesMembersLimit`（`doc` 成员上限）、`godotExe`（可执行文件路径覆盖）、`noticeChannel`（`context`=`developer/message`，`user`=`user/message`）。
+- 设置字段：`autotest`（自动检测开关；关闭后仍可手动调 `godot_check`）、`godotFilesFindLimit`（`find`/`class` 单次默认列出上限）、`godotFilesMembersLimit`（`doc` 成员上限）、`godotExe`（可执行文件路径覆盖；留空走配置/扫描）、`godotScanRoots`（扫描根目录，分号分隔）、`noticeChannel`（`context`=`developer/message`，`user`=`user/message`）。
 - host 配置默认值：`host=127.0.0.1`、`port` 由配置/发现/`fallbackPort=8000` 决定、`statusPath=/godot-ai/status`、`mcpPath=/mcp`、`sessionTool=session_manage`、`serverName=godot-ai`、`discoverTtlMs=60000`、`capabilityTtlMs=60000`、`sessionLimitBackoffMs=60000`、`leaseCapacity=32`、`cacheTtlMs=1500`；`dshHome`、`capabilityDir` 可覆盖默认探测位置（`capabilityDir=""` 关闭凭证查找）。
 
 ### 存储与边界
@@ -94,9 +101,11 @@ plugin/
    ├─ client.js      # client：状态芯片、诊断卡与设置字段
    ├─ godot-files.js # godot-files 工具
    ├─ autotest.js    # godot_check 自动/手动自检
-   ├─ godot-exe.js   # Godot 可执行文件解析
+   ├─ godot-exe.js   # Godot 可执行文件解析与文件系统扫描
+   ├─ godot-ops.js   # godot_launch 与 godot_troubleshoot 工具
    ├─ preset-safe.js # 预设行 provider
    └─ settings.js    # 设置持久化与 HTTP 端点
+├─ skills/godot-ai-orchestration/  # 随包分发的技能，激活时同步到 $DSH_HOME/skills
 ```
 
 #### 已知取舍
@@ -118,6 +127,7 @@ node test/audit.mjs            # 77 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=24 fail=0
 node test/tool-cost.mjs        # 成本量级报告
 ```
 
@@ -178,7 +188,7 @@ The port is discovered from the addon's built-in DSH configuration (`mcp-godot-a
 - **`op=delete`**: deletes to the OS recycle bin (PowerShell VisualBasic FileIO); guardrails include lexical + realpath root confinement, a protected list (project root/`project.godot`/`.godot/`), symlink non-following, static `res://` reference interception (`force` bypasses); batch stops at the first blocked item (`continue_on_block` continues). After deletion an lstat read-back runs and failure reports `recycle_unverified` instead of claiming removed; the `root` parameter is not in the schema (tests call it directly).
 - **`op=class`**: looks up the project global class hierarchy by `class_name`; data source is `.godot/global_script_class_cache.cfg`, returning base, ancestor chain (stops at a non-script base marked `engine`), direct descendants (`recursive=true` for the full subtree), source path, and optionally the first `N` source lines with `head=N`; a project never imported in the editor reports USAGE with the reason.
 - **`op=doc`**: reads class docs by class name; prefers class-reference XML generated by `--doctool` (agreed location `.godot/godot-files/docs/<Class>.xml`), otherwise falls back to script `##` comments (class-level comment block first, `members=true` includes member comments); `generate=true` runs `--headless --doctool` once using the executable resolved by `op=exe` into `.godot/godot-files/docs/doc/classes/`; if the XML has structure only without prose it reports `structure only` and points to MCP `api_manage` or online docs; with neither available it reports USAGE.
-- **`op=exe`**: resolves the Godot executable in order: env `GODOT_EXE` / `GODOT_EXE_CONSOLE` → workspace config `.dsh/godot/config.json` (`{exe, console}`) → known default pair if still present → `unresolved`; returns `editor`/`console`/`source`/`configPath` plus two paste-ready environment-variable lines.
+- **`op=exe`**: resolves the Godot executable in order: env `GODOT_EXE` / `GODOT_EXE_CONSOLE` → plugin config `godotExe`/`godotExeConsole` → workspace config `.dsh/godot/config.json` (`{exe, console}`) → filesystem scan for the newest install → `unresolved`; returns `editor`/`console`/`source`/`version`/`configPath` plus two paste-ready environment-variable lines.
 
 #### Script self-check `godot_check`
 
@@ -189,6 +199,13 @@ The port is discovered from the addon's built-in DSH configuration (`mcp-godot-a
 - **Cache semantics**: passes are cached by content hash and skipped while unchanged; failures are not cached and are rechecked before every request, turning green and silent immediately after a fix.
 - **Limits**: `.gd` only; the project must be open in the editor; the write-back is byte-for-byte identical and never overwrites unsaved editor edits (call `scene_open(force_reload)` first in that case).
 
+#### Quick launch `godot_launch` and troubleshooting `godot_troubleshoot`
+
+- **Executable resolution** (shared by both tools and `godot-files(op="exe")`): env `GODOT_EXE` / `GODOT_EXE_CONSOLE` → plugin config `godotExe`/`godotExeConsole` → workspace `.dsh/godot/config.json` → filesystem scan for the newest install → `unresolved`; no machine-specific path is embedded in source.
+- **Filesystem scan**: roots come from `godotScanRoots` (array or semicolon-separated string) or env `GODOT_SCAN_ROOTS`; when unset it scans the project root, its two parent directories, and the user's Desktop and Downloads. Only directories starting with `Godot` are descended; candidates are ordered by `Godot_vX.Y[.Z]-channel` version (stable > rc > beta > alpha), non-`.exe` files such as `.lnk` are ignored, and the matching `_console.exe` in the same directory is paired.
+- **`godot_launch({force?})`**: starts the Godot editor with the resolved executable, scanning automatically when nothing is configured. When the chosen executable is older than the newest scanned version it starts without project arguments (stays on the editor start screen and does not open the project); `force=true` opens the project anyway (`--editor --path <project root>`). Returns pid, source, version, `stale` and `openedProject`.
+- **`godot_troubleshoot({repair?, launch?, scan_roots?})`**: checks the Godot executable, the DSH `mcp-godot-ai` port configuration, the Godot AI Addon (`project.godot` `[editor_plugins]`), the MCP channel and port occupation. By default it attempts recovery: clear caches, release and reset the MCP session and backoff, re-read the capability, rediscover the port, re-probe; if still down and the port is not foreign and an executable exists (and `launch` is not false), it starts the editor. Returns `status` (`healthy`/`recovered`/`launched`/`unrecovered`), `checks`, `missing`, `recovery` and scan result; `repair=false` diagnoses only.
+
 #### Tool cost magnitude
 
 `node test/tool-cost.mjs` attributes each tool's argument cost, miss result and cache-hit magnitude from `tool/call`, `tool/result` and `assistant/message` and prints a report; `godot-files` `find` replaces a shell glob-plus-filter in one round trip, `meta-md` search replaces reading file heads one by one, and `delete` includes reference scanning roughly comparable to one project-wide grep.
@@ -197,7 +214,7 @@ The port is discovered from the addon's built-in DSH configuration (`mcp-godot-a
 
 - `GET /api/godot-creator/status`: returns the Godot AI integration snapshot rendered by the chip and diagnostics card.
 - `GET/POST /api/godot-creator/config`: reads or writes Web settings fields, persisted at `$DSH_HOME/godot-creator-ui/config.json`.
-- Settings fields: `autotest` (auto-check switch; manual `godot_check` still works when off), `godotFilesFindLimit` (default listing cap for `find`/`class`), `godotFilesMembersLimit` (member cap for `doc`), `godotExe` (executable path override), `noticeChannel` (`context`=`developer/message`, `user`=`user/message`).
+- Settings fields: `autotest` (auto-check switch; manual `godot_check` still works when off), `godotFilesFindLimit` (default listing cap for `find`/`class`), `godotFilesMembersLimit` (member cap for `doc`), `godotExe` (executable path override; empty falls through to config/scan), `godotScanRoots` (scan roots, semicolon-separated), `noticeChannel` (`context`=`developer/message`, `user`=`user/message`).
 - Host config defaults: `host=127.0.0.1`, `port` from config/discovery/`fallbackPort=8000`, `statusPath=/godot-ai/status`, `mcpPath=/mcp`, `sessionTool=session_manage`, `serverName=godot-ai`, `discoverTtlMs=60000`, `capabilityTtlMs=60000`, `sessionLimitBackoffMs=60000`, `leaseCapacity=32`, `cacheTtlMs=1500`; `dshHome` and `capabilityDir` override discovery locations (`capabilityDir=""` disables credential lookup).
 
 ### Storage and limits
@@ -213,9 +230,11 @@ plugin/
    ├─ client.js      # client: status chip, diagnostics card and settings fields
    ├─ godot-files.js # godot-files tool
    ├─ autotest.js    # automatic/manual godot_check
-   ├─ godot-exe.js   # Godot executable resolution
+   ├─ godot-exe.js   # Godot executable resolution and filesystem scan
+   ├─ godot-ops.js   # godot_launch and godot_troubleshoot tools
    ├─ preset-safe.js # preset row provider
    └─ settings.js    # settings persistence and HTTP endpoint
+├─ skills/godot-ai-orchestration/  # bundled skill, provisioned to $DSH_HOME/skills on activation
 ```
 
 #### Known tradeoffs
@@ -237,5 +256,6 @@ node test/audit.mjs            # 77 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=24 fail=0
 node test/tool-cost.mjs        # cost magnitude report
 ```

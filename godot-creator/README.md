@@ -19,17 +19,17 @@ DeepSeek Harness 的 Godot Creator 插件包与预设：通过 MCP 工具面（`
 | 视觉与设置层 | 同文件的 `godot-creator-ui` 行 + `plugin/lib/` | 会话头状态芯片 + 设置页集成诊断卡与设置字段 |
 | 项目文件工具 | `plugin/lib/godot-files.js` | `godot-files`：类型感知 `find`、回收站 `delete`、`class`、`doc`、`exe` 操作 |
 | 脚本自检工具 | `plugin/lib/autotest.js` | `godot_check`：改过的 `.gd` 脚本自动/手动解析自检与运行错误提示 |
-| 技能 | `skills/godot-ai-orchestration/` | 1 条技能入口 + `sections/` 下 12 个领域分节，经 `bundledSkillDir` 挂载 |
+| 启动与排障工具 | `plugin/lib/godot-exe.js`、`plugin/lib/godot-ops.js` | `godot_launch`：按配置或自动扫描启动 Godot，旧版本默认停在开始界面；`godot_troubleshoot`：恢复断裂 MCP 通道并检出缺失依赖 |
+| 技能 | `plugin/skills/godot-ai-orchestration/` | 1 条技能入口 + `sections/` 下 12 个领域分节，随包分发并在激活时同步到 `$DSH_HOME/skills/` |
 | 工作流模板 | `workflows/catalog.json`（权威）+ 技能分节索引 | 2 个流程模板；只维护 catalog，技能分节只给索引 |
 
 #### 技能加载
 
-技能按需加载，不在每轮提示词里；同名技能可被项目技能目录覆盖。
+技能按需加载，不在每轮提示词里；同名技能可被项目技能目录覆盖。Godot 可执行文件解析顺序为环境变量 → 插件配置 → 工作区 `.dsh/godot/config.json` → 文件系统扫描最新版本，源码不内置本机路径。
 
 ### 接口与配置
 
-- 对外接口：Agent 预设 `preset-godot-creator`、默认预设注册 `agent-preset-registry`、状态芯片与集成诊断卡、项目文件工具 `godot-files`、脚本自检工具 `godot_check`、技能 `godot-ai-orchestration` 与 2 个流程模板；工具参数、HTTP 路由、设置字段与 bundle 配置键见 [plugin/README.md](plugin/README.md)。
-- `plugin/cordis.patch.yml` 的 `bundledSkillDir` 是技能目录的绝对路径；仓库换位置后按实际路径修改该行。
+- 对外接口：Agent 预设 `preset-godot-creator`、默认预设注册 `agent-preset-registry`、状态芯片与集成诊断卡、项目文件工具 `godot-files`、脚本自检工具 `godot_check`、快速启动工具 `godot_launch`、排障工具 `godot_troubleshoot`、技能 `godot-ai-orchestration` 与 2 个流程模板；工具参数、HTTP 路由、设置字段与 bundle 配置键见 [plugin/README.md](plugin/README.md)。
 
 ### 存储与边界
 
@@ -40,12 +40,12 @@ godot-creator/
 ├─ plugin/
 │  ├─ package.json              # dsh.bundle.patch + dsh.client
 │  ├─ cordis.patch.yml          # host / preset / 注册表行
-│  ├─ lib/{index,client,godot-files,autotest,godot-exe,preset-safe,settings}.js
-│  ├─ test/{audit,autotest,godot-files.test,settings,tool-cost}.mjs
+│  ├─ lib/{index,client,godot-files,godot-ops,autotest,godot-exe,preset-safe,settings}.js
+│  ├─ test/{audit,autotest,godot-files.test,godot-ops.test,settings,tool-cost}.mjs
+│  ├─ skills/godot-ai-orchestration/
+│  │  ├─ SKILL.md
+│  │  └─ sections/*.md         # 12 个领域分节
 │  └─ README.md
-├─ skills/godot-ai-orchestration/
-│  ├─ SKILL.md
-│  └─ sections/*.md             # 12 个领域分节
 ├─ workflows/catalog.json       # 流程模板权威数据源
 ├─ SKILLS.md                    # 技能层契约与来源策略
 └─ THIRD_PARTY_NOTICES.md       # 归属与许可
@@ -95,6 +95,7 @@ plugin_manager(action="remove_bundle", target="godot-creator-ui")              #
 ```bash
 node plugin/test/audit.mjs            # 77 passed, 0 failed
 node plugin/test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
+node plugin/test/godot-ops.test.mjs   # RESULT godot-ops: pass=24 fail=0
 node plugin/test/autotest.mjs         # RESULT autotest: PASS
 node plugin/test/settings.mjs         # RESULT settings: PASS
 node plugin/test/tool-cost.mjs        # 输出工具调用成本量级报告
@@ -117,17 +118,17 @@ Godot Creator plugin package and agent preset for DeepSeek Harness: operates the
 | Visual and settings layer | `godot-creator-ui` row in the same file plus `plugin/lib/` | Session-header status chip plus Settings diagnostics card and settings fields |
 | Project-file tool | `plugin/lib/godot-files.js` | `godot-files`: type-aware `find`, recycle-bin `delete`, `class`, `doc`, `exe` ops |
 | Script self-check tool | `plugin/lib/autotest.js` | `godot_check`: automatic/manual parse checks and runtime-error notices for changed `.gd` scripts |
-| Skills | `skills/godot-ai-orchestration/` | One skill entry plus 12 domain sections under `sections/`, mounted through `bundledSkillDir` |
+| Launch and troubleshooting tools | `plugin/lib/godot-exe.js`, `plugin/lib/godot-ops.js` | `godot_launch`: starts Godot from config or an automatic scan, keeping an older executable at the start screen; `godot_troubleshoot`: recovers a broken MCP channel and reports missing dependencies |
+| Skills | `plugin/skills/godot-ai-orchestration/` | One skill entry plus 12 domain sections under `sections/`, bundled and provisioned to `$DSH_HOME/skills/` on activation |
 | Workflow templates | `workflows/catalog.json` (authoritative) plus the skill section index | Two workflow templates; only catalog is maintained, the skill section is an index |
 
 #### Skill loading
 
-Skills load on demand and are not in every prompt; same-name skills can be overridden by project skill dirs.
+Skills load on demand and are not in every prompt; same-name skills can be overridden by project skill dirs. Godot executable resolution is env → plugin config → workspace `.dsh/godot/config.json` → filesystem scan for the newest install; no machine-specific path is embedded in source.
 
 ### Interfaces and configuration
 
-- External interfaces: Agent preset `preset-godot-creator`, default preset registration `agent-preset-registry`, status chip and diagnostics card, project-file tool `godot-files`, script self-check tool `godot_check`, skill `godot-ai-orchestration` and two workflow templates; tool parameters, HTTP routes, settings fields and bundle config keys are in [plugin/README.md](plugin/README.md).
-- `bundledSkillDir` in `plugin/cordis.patch.yml` is an absolute path to the skill directory; edit that row if the repository moves.
+- External interfaces: Agent preset `preset-godot-creator`, default preset registration `agent-preset-registry`, status chip and diagnostics card, project-file tool `godot-files`, script self-check tool `godot_check`, quick-launch tool `godot_launch`, troubleshooting tool `godot_troubleshoot`, skill `godot-ai-orchestration` and two workflow templates; tool parameters, HTTP routes, settings fields and bundle config keys are in [plugin/README.md](plugin/README.md).
 
 ### Storage and limits
 
@@ -138,12 +139,12 @@ godot-creator/
 ├─ plugin/
 │  ├─ package.json              # dsh.bundle.patch + dsh.client
 │  ├─ cordis.patch.yml          # host / preset / registry rows
-│  ├─ lib/{index,client,godot-files,autotest,godot-exe,preset-safe,settings}.js
-│  ├─ test/{audit,autotest,godot-files.test,settings,tool-cost}.mjs
+│  ├─ lib/{index,client,godot-files,godot-ops,autotest,godot-exe,preset-safe,settings}.js
+│  ├─ test/{audit,autotest,godot-files.test,godot-ops.test,settings,tool-cost}.mjs
+│  ├─ skills/godot-ai-orchestration/
+│  │  ├─ SKILL.md
+│  │  └─ sections/*.md         # 12 domain sections
 │  └─ README.md
-├─ skills/godot-ai-orchestration/
-│  ├─ SKILL.md
-│  └─ sections/*.md             # 12 domain sections
 ├─ workflows/catalog.json       # authoritative workflow data
 ├─ SKILLS.md                    # skill-layer contract and source policy
 └─ THIRD_PARTY_NOTICES.md       # attribution and licenses
@@ -193,6 +194,7 @@ Run from `godot-creator/`:
 ```bash
 node plugin/test/audit.mjs            # 77 passed, 0 failed
 node plugin/test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
+node plugin/test/godot-ops.test.mjs   # RESULT godot-ops: pass=24 fail=0
 node plugin/test/autotest.mjs         # RESULT autotest: PASS
 node plugin/test/settings.mjs         # RESULT settings: PASS
 node plugin/test/tool-cost.mjs        # tool-call cost magnitude report
