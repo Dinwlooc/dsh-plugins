@@ -6,7 +6,7 @@
 
 ### 定位
 
-DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维护按模型划分的提示词和知识元层库所需的模型面工具与宿主集成，包含路由与冷启动计划、席位注册表、任务类型注册表、模型身份别名、主题预设、提示词注入、可检索工具面与元层工具。工具假设模型能遵守两阶段路由与原生文件工具纪律，不提供弱模型模式。
+DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维护按模型划分的提示词和知识元层库所需的模型面工具与宿主集成，包含路由与冷启动计划、席位注册表、任务类型注册表、模型身份别名、主题预设、提示词注入、可检索工具面与元层工具。工具假设模型能遵守两阶段路由与原生文件工具纪律，不提供弱模型模式。`meta_route` 同时是本插件的排障器，在新工作区开箱即用时指导模型建立工作区 `.dsh` 环境；插件开发要求见 [REQUIREMENTS.md](REQUIREMENTS.md)。
 
 ### 功能与行为
 
@@ -74,7 +74,7 @@ dsh plugin --profile desktop add link:<插件目录绝对路径>   # 本地源�
 
 ### Overview
 
-A DeepSeek Harness host plugin providing the model-facing tools and host integrations needed to build and maintain a per-model prompt and knowledge meta library under `.dsh/` in any workspace: routing and cold-start plans, the seat registry, the task-type registry, model-identity aliases, theme presets, prompt injection, a searchable tool face with progressive disclosure, and meta-layer tools. The tools assume a model that follows two-phase routing and native file-tool discipline; there is no weak-model mode.
+A DeepSeek Harness host plugin providing the model-facing tools and host integrations needed to build and maintain a per-model prompt and knowledge meta library under `.dsh/` in any workspace: routing and cold-start plans, the seat registry, the task-type registry, model-identity aliases, theme presets, prompt injection, a searchable tool face with progressive disclosure, and meta-layer tools. The tools assume a model that follows two-phase routing and native file-tool discipline; there is no weak-model mode. `meta_route` also serves as this plugin's troubleshooter, guiding the model to establish the workspace `.dsh` environment on a fresh workspace; see [REQUIREMENTS.md](REQUIREMENTS.md) for the plugin development requirement.
 
 ### Features and behavior
 

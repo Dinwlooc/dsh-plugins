@@ -1,8 +1,22 @@
 {
   "name": "@dinwlooc/godot-creator-ui",
   "version": "1.0.0",
-  "private": true,
   "description": "Godot Creator integration for DeepSeek Harness: editor MCP status UI, project-file tools, script self-check, quick launch and MCP troubleshooting.",
+  "author": "Dinwlooc",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "godot-creator/plugin" },
+  "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/godot-creator/plugin#readme",
+  "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
+  "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
+  "keywords": [
+    "dsh-plugin",
+    "godot",
+    "godot-ai",
+    "mcp",
+    "editor",
+    "gamedev",
+    "deepseek-harness"
+  ],
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -14,11 +28,16 @@
     },
     "./package.json": "./package.json"
   },
+  "scripts": {
+    "test": "node test/godot-ops.test.mjs && node test/audit.mjs && node test/godot-files.test.mjs && node test/autotest.mjs && node test/settings.mjs"
+  },
   "files": [
     "lib",
     "skills",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "dsh": {
     "manifestVersion": 1,

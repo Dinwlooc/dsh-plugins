@@ -6,7 +6,7 @@
 
 ### 定位
 
-DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，可单独安装、单独发版；发布到 npm 的包统一使用 `@dinwlooc/` 作用域。各包 README 遵守统一的 [插件 README 书写标准](docs/readme-standard.md)。
+DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，可单独安装、单独发版；发布到 npm 的包统一使用 `@dinwlooc/` 作用域。各包 README 遵守统一的 [插件 README 书写标准](docs/readme-standard.md)，插件开发遵守 [插件开发规则书](docs/plugin-rulebook.md)。
 
 ### 包清单
 
@@ -20,7 +20,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | 内部（`private`） | Web GUI 只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | 内部（`private`） | 前缀缓存保活与过期预警 |
-| `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.0.0 | 内部（`private`） | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
+| `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.0.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
 | `godot-creator-preset/` | `godot-creator-preset` | 0.1.0 | 内部（`private`，不发布） | Godot Creator 预设与默认预设选择（高度定制，从宿主包独立，避免重载卡死会话） |
 | `harness-skills/` | — | — | 内部 | DSH / Cordis 技能包副本（含 `PROVENANCE.md`） |
 | `tools/session-repair/` | — | — | 工具 | 独立会话日志诊断与修复脚本 |
@@ -33,6 +33,7 @@ dsh plugin --profile desktop add @dinwlooc/dsh-exploration-guard
 dsh plugin --profile desktop add @dinwlooc/dsh-meta-tools
 dsh plugin --profile desktop add @dinwlooc/dsh-budget-watch
 dsh plugin --profile desktop add @dinwlooc/dsh-file-ops
+dsh plugin --profile desktop add @dinwlooc/godot-creator-ui
 ```
 
 ### 本地开发
@@ -74,13 +75,13 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 
 ### 许可证
 
-各包均为 MIT。仓库根 `LICENSE` 为 MIT 协议原文，适用于本仓库内所有未在自身目录另附 `LICENSE` 的文件夹；已在包内单独附 `LICENSE` 的目录以各自目录下的同名文件为准，内容与根协议一致：`budget-watch`、`dsh-exploration-guard`、`dsh-file-ops`、`dsh-release-notes`、`dsh-request-guard`、`meta-tools`。`godot-creator` 内的技能与流程模板来自上游公开来源，归属与许可见 [godot-creator/THIRD_PARTY_NOTICES.md](godot-creator/THIRD_PARTY_NOTICES.md)。
+各包均为 MIT。仓库根 `LICENSE` 为 MIT 协议原文，适用于本仓库内所有未在自身目录另附 `LICENSE` 的文件夹；已在包内单独附 `LICENSE` 的目录以各自目录下的同名文件为准，内容与根协议一致：`budget-watch`、`dsh-exploration-guard`、`dsh-file-ops`、`dsh-release-notes`、`dsh-request-guard`、`meta-tools`、`godot-creator/plugin`。`godot-creator` 内的技能与流程模板来自上游公开来源，归属与许可见 [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md)。
 
 ## English
 
 ### Overview
 
-A collection of DeepSeek Harness plugins. Each subdirectory is an independent DSH bundle that can be installed and released on its own; packages published to npm use the `@dinwlooc/` scope. Every package README follows the shared [plugin README writing standard](docs/readme-standard.md).
+A collection of DeepSeek Harness plugins. Each subdirectory is an independent DSH bundle that can be installed and released on its own; packages published to npm use the `@dinwlooc/` scope. Every package README follows the shared [plugin README writing standard](docs/readme-standard.md); plugin development follows the [plugin development rulebook](docs/plugin-rulebook.md).
 
 ### Packages
 
@@ -94,7 +95,7 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | internal (`private`) | Read-only release-notes panel in the Web GUI |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | internal (`private`) | Prefix-cache keep-alive and expiry warnings |
-| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.0.0 | internal (`private`) | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
+| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.0.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
 | `godot-creator-preset/` | `godot-creator-preset` | 0.1.0 | internal (`private`, unpublished) | Godot Creator preset and default-preset selection (heavily customised; split from the host package so reloading the host does not wedge the session) |
 | `harness-skills/` | — | — | internal | Copies of DSH / Cordis skills (with `PROVENANCE.md`) |
 | `tools/session-repair/` | — | — | tools | Standalone session-log diagnostics and repair scripts |
@@ -107,6 +108,7 @@ dsh plugin --profile desktop add @dinwlooc/dsh-exploration-guard
 dsh plugin --profile desktop add @dinwlooc/dsh-meta-tools
 dsh plugin --profile desktop add @dinwlooc/dsh-budget-watch
 dsh plugin --profile desktop add @dinwlooc/dsh-file-ops
+dsh plugin --profile desktop add @dinwlooc/godot-creator-ui
 ```
 
 ### Local development
@@ -138,7 +140,7 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 
 `meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 19/19, run 30, tool-search 46/46, tool-lib 29, kb 8, seat registry, seat-presets 35, describe-augment 13); extra suites attention-tool 11, memory 40, names-only 5 and skill-visibility 6 also pass.
 
-`godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (79 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=27), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
+`godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (79 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=54), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
 
 `tools/session-repair` has no test suite.
 
@@ -148,4 +150,4 @@ See [docs/publishing.md](docs/publishing.md).
 
 ### License
 
-All packages are MIT. The repository-root `LICENSE` is the MIT text and covers every folder without its own `LICENSE`; packages with their own `LICENSE` file use that copy, which matches the root text: `budget-watch`, `dsh-exploration-guard`, `dsh-file-ops`, `dsh-release-notes`, `dsh-request-guard`, `meta-tools`. Skills and workflow templates in `godot-creator` derive from upstream public sources; attribution and licenses are in [godot-creator/THIRD_PARTY_NOTICES.md](godot-creator/THIRD_PARTY_NOTICES.md).
+All packages are MIT. The repository-root `LICENSE` is the MIT text and covers every folder without its own `LICENSE`; packages with their own `LICENSE` file use that copy, which matches the root text: `budget-watch`, `dsh-exploration-guard`, `dsh-file-ops`, `dsh-release-notes`, `dsh-request-guard`, `meta-tools`, `godot-creator/plugin`. Skills and workflow templates in `godot-creator` derive from upstream public sources; attribution and licenses are in [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md).

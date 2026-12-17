@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { scanGodotExecutables, resolveGodotExe, parseGodotVersion, defaultScanRoots } from "../lib/godot-exe.js";
@@ -26,9 +27,18 @@ writeFileSync(join(newDir, "Godot_v4.8-stable_mono_win64.exe - 快捷方式.lnk"
 const projectRoot = join(tmp, "proj");
 mkdirSync(projectRoot, { recursive: true });
 writeFileSync(join(projectRoot, "project.godot"), "[application]\nconfig/name=\"Probe\"\n[editor_plugins]\nenabled=PackedStringArray(\"res://addons/godot-ai/plugin.cfg\")\n", "utf8");
+mkdirSync(join(projectRoot, "addons", "godot-ai"), { recursive: true });
+writeFileSync(join(projectRoot, "addons", "godot-ai", "plugin.cfg"), "[plugin]\nname=\"Godot AI\"\n", "utf8");
 const noAddonRoot = join(tmp, "plain");
 mkdirSync(noAddonRoot, { recursive: true });
 writeFileSync(join(noAddonRoot, "project.godot"), "[application]\nconfig/name=\"Plain\"\n", "utf8");
+
+const dshHome = join(tmp, "dsh-home");
+mkdirSync(dshHome, { recursive: true });
+const injectedPatch = "- insert:\n    - id: mcp-godot-ai\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: godot-ai\n        transport: stdio\n        command: \"uvx\"\n        args: [\"godot-ai\", \"attach\", \"--port\", \"8001\", \"--ws-port\", \"8002\"]\n";
+writeFileSync(join(dshHome, "cordis.patch.yml"), injectedPatch, "utf8");
+const emptyDshHome = join(tmp, "empty-dsh");
+mkdirSync(emptyDshHome, { recursive: true });
 
 try {
     // --- scanner / resolver ---
@@ -69,6 +79,22 @@ try {
         }
     }
 
+    {
+        const workspace = join(tmp, "workspace-root");
+        mkdirSync(join(workspace, "project"), { recursive: true });
+        writeFileSync(join(workspace, "project", "project.godot"), "[application]\n", "utf8");
+        const elsewhere = join(tmp, "elsewhere");
+        mkdirSync(elsewhere, { recursive: true });
+        const prev = process.cwd();
+        process.chdir(elsewhere);
+        try {
+            const found = await resolveGodotProjectRoot({}, async () => { throw new Error("no session"); }, workspace);
+            check("project root falls back to the workspace root child project.godot", found === join(workspace, "project"), found);
+        } finally {
+            process.chdir(prev);
+        }
+    }
+
     // --- launch tool ---
     function fakeSpawn() {
         const calls = [];
@@ -100,7 +126,36 @@ try {
     check("missing executable reports failure without spawning", noneResult.launched === false && spawnNone.calls.length === 0 && /no Godot executable/u.test(noneResult.error));
     check("launch render carries RESULT", /RESULT godot_launch/u.test(launchOld.output.render({}, oldResult)[0].text));
 
+
+    function fakeProcessSpawn(mode) {
+        const calls = [];
+        const fn = (cmd, args, opts) => {
+            calls.push({ cmd, args, opts });
+            const child = new EventEmitter();
+            child.pid = 9001;
+            child.unref = () => {};
+            if (mode === "exit") setTimeout(() => child.emit("exit", 3, null), 5);
+            else if (mode === "error") setTimeout(() => child.emit("error", new Error("EPERM: operation not permitted")), 5);
+            return child;
+        };
+        fn.calls = calls;
+        return fn;
+    }
+    const exitSpawn = fakeProcessSpawn("exit");
+    const exitLaunch = createGodotLaunchTool({}, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], launchVerifyMs: 40 }, spawn: exitSpawn, resolveRoot: async () => projectRoot });
+    const exitResult = await exitLaunch.execute({});
+    check("editor exiting immediately is reported as a launch failure", exitResult.launched === false && exitResult.exitCode === 3 && exitResult.verified === true && /exited immediately after launch/u.test(exitResult.error) && /launched=false/u.test(exitLaunch.output.render({}, exitResult)[0].text), exitResult.error);
+    const errorSpawn = fakeProcessSpawn("error");
+    const errorLaunch = createGodotLaunchTool({}, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], launchVerifyMs: 40 }, spawn: errorSpawn, resolveRoot: async () => projectRoot });
+    const errorResult = await errorLaunch.execute({});
+    check("asynchronous spawn error is reported as a launch failure", errorResult.launched === false && /failed to start Godot: EPERM/u.test(errorResult.error), errorResult.error);
+    const surviveSpawn = fakeProcessSpawn("survive");
+    const surviveLaunch = createGodotLaunchTool({}, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], launchVerifyMs: 40 }, spawn: surviveSpawn, resolveRoot: async () => projectRoot });
+    const surviveResult = await surviveLaunch.execute({});
+    check("process surviving the verification window reports launched", surviveResult.launched === true && surviveResult.verified === true && surviveResult.pid === 9001);
+
     // --- troubleshoot tool ---
+    const noProcess = async () => ({ supported: true, processes: [] });
     function snapshot(overrides = {}) {
         return {
             reachable: overrides.reachable ?? true,
@@ -111,7 +166,7 @@ try {
         };
     }
     const healthyProbe = { snapshot: async () => snapshot({ mcp: true, backend: true }), recover: async () => { throw new Error("recover should not run"); } };
-    const healthyTool = createGodotTroubleshootTool(healthyProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot] }, spawn: fakeSpawn(), resolveRoot: async () => projectRoot });
+    const healthyTool = createGodotTroubleshootTool(healthyProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
     const healthy = await healthyTool.execute({});
     check("healthy channel reports healthy without recovery", healthy.status === "healthy" && healthy.ok === true && healthy.missing.length === 0 && healthy.recovery.length === 0);
     check("healthy channel detects addon and exe", healthy.checks.find((c) => c.id === "godot_ai_addon")?.ok === true && healthy.checks.find((c) => c.id === "godot_executable")?.ok === true);
@@ -120,7 +175,7 @@ try {
         snapshot: async () => snapshot({ mcp: true, backend: true, editorConnected: false }),
         recover: async () => ({ snapshot: snapshot({ mcp: true, backend: true, editorConnected: false }), steps: [{ step: "reprobe", ok: false }] }),
     };
-    const closedTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot] }, spawn: fakeSpawn(), resolveRoot: async () => projectRoot });
+    const closedTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
     const closed = await closedTool.execute({ launch: false });
     check("MCP service up but editor closed reports editor_not_running", closed.status === "editor_not_running" && closed.editorRunning === false && closed.ok === false && closed.checks.find((c) => c.id === "editor_running")?.ok === false);
 
@@ -129,7 +184,7 @@ try {
         snapshot: async () => { snapCall += 1; return snapCall === 1 ? snapshot({ mcp: false, backend: false }) : snapshot({ mcp: true, backend: true }); },
         recover: async () => ({ snapshot: snapshot({ mcp: true, backend: true }), steps: [{ step: "reset_mcp_session", ok: true }, { step: "reprobe", ok: true }] }),
     };
-    const recoveringTool = createGodotTroubleshootTool(recoveringProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot] }, spawn: fakeSpawn(), resolveRoot: async () => projectRoot });
+    const recoveringTool = createGodotTroubleshootTool(recoveringProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
     const recovered = await recoveringTool.execute({});
     check("broken channel recovers through probe.recover", recovered.status === "recovered" && recovered.ok === true && recovered.recovery.length === 2);
 
@@ -138,7 +193,7 @@ try {
         snapshot: async () => snapshot({ mcp: false, backend: false }),
         recover: async () => ({ snapshot: snapshot({ mcp: false, backend: false }), steps: [{ step: "reprobe", ok: false }] }),
     };
-    const downTool = createGodotTroubleshootTool(downProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot] }, spawn: downSpawn, resolveRoot: async () => projectRoot });
+    const downTool = createGodotTroubleshootTool(downProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: downSpawn, detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
     const launched = await downTool.execute({});
     check("unrecovered channel launches the editor", launched.status === "launched" && launched.launch?.launched === true && downSpawn.calls.length === 1);
 
@@ -146,13 +201,150 @@ try {
         snapshot: async () => snapshot({ mcp: false, backend: false, backendError: "HTTP 404", editorError: "HTTP 404", portSource: "fallback", portOpen: false }),
         recover: async () => ({ snapshot: snapshot({ mcp: false, backend: false, backendError: "HTTP 404", editorError: "HTTP 404", portSource: "fallback", portOpen: false }), steps: [] }),
     };
-    const missingTool = createGodotTroubleshootTool(missingProbe, { config: { godotScanRoots: [emptyRoot] }, spawn: fakeSpawn(), resolveRoot: async () => noAddonRoot });
-    const missing = await missingTool.execute({ launch: false });
+    const missingTool = createGodotTroubleshootTool(missingProbe, { config: { godotScanRoots: [emptyRoot], dshHome: emptyDshHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => noAddonRoot });
+    const missing = await missingTool.execute({ launch: false, repair: false });
     check("missing dependencies are reported", missing.status === "unrecovered" && missing.missing.includes("godot_executable") && missing.missing.includes("dsh_mcp_config") && missing.missing.includes("godot_ai_addon"), JSON.stringify(missing.missing));
     check("diagnose-only skips recovery and launch", missing.recovery.length === 0 && missing.launch === undefined);
     check("troubleshoot render carries RESULT", /RESULT godot_troubleshoot/u.test(missingTool.output.render({}, missing)[0].text));
     const roundTrip = JSON.parse(JSON.stringify(missing));
     check("troubleshoot output has no undefined properties (strict JSON)", JSON.stringify(roundTrip) === JSON.stringify(missing) && !("launch" in missing));
+
+    // --- addon disabled detection and repair ---
+    const disabledRoot = join(tmp, "disabled-proj");
+    mkdirSync(join(disabledRoot, "addons", "godot_ai"), { recursive: true });
+    writeFileSync(join(disabledRoot, "project.godot"), "[application]\nconfig/name=\"Disabled\"\n[autoload]\nGlobal=\"*res://g.gd\"\n", "utf8");
+    writeFileSync(join(disabledRoot, "addons", "godot_ai", "plugin.cfg"), "[plugin]\nname=\"Godot AI\"\nscript=\"plugin.gd\"\n", "utf8");
+    writeFileSync(join(disabledRoot, "addons", "godot_ai", "plugin.gd"), "const GAME_HELPER_AUTOLOAD_NAME := \"_mcp_game_helper\"\nconst GAME_HELPER_AUTOLOAD_PATH := \"res://addons/godot_ai/runtime/game_helper.gd\"\n", "utf8");
+    const disabledTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => disabledRoot });
+    const disabled = await disabledTool.execute({ launch: false, repair: false });
+    const addonCheck = disabled.checks.find((c) => c.id === "godot_ai_addon");
+    check("disabled addon is detected even when the MCP service answers", addonCheck?.ok === false && disabled.missing.includes("godot_ai_addon") && /disabled/u.test(addonCheck.detail), addonCheck?.detail);
+    check("disabled addon check does not rely on backend reachability", disabled.mcpConnected === true && addonCheck?.ok === false);
+    const repairProbe = { snapshot: async () => snapshot({ mcp: true, backend: true, editorConnected: false }), recover: async () => ({ snapshot: snapshot({ mcp: true, backend: true, editorConnected: false }), steps: [] }) };
+    const repairTool = createGodotTroubleshootTool(repairProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => disabledRoot });
+    const repaired = await repairTool.execute({ launch: false });
+    const repairedAddon = repaired.checks.find((c) => c.id === "godot_ai_addon");
+    const repairedStep = repaired.recovery.find((s) => s.step === "repair_addon");
+    const rewritten = readFileSync(join(disabledRoot, "project.godot"), "utf8");
+    check("repair enables the disabled addon in project.godot", repairedAddon?.ok === true && repairedStep?.ok === true && /\[editor_plugins\][\s\S]*enabled=PackedStringArray\("res:\/\/addons\/godot_ai\/plugin\.cfg"\)/u.test(rewritten), rewritten);
+    check("repair restores the addon helper autoload", /\[autoload\][\s\S]*Global="\*res:\/\/g\.gd"[\s\S]*_mcp_game_helper="\*res:\/\/addons\/godot_ai\/runtime\/game_helper\.gd"/u.test(rewritten) && (rewritten.match(/_mcp_game_helper=/gu) ?? []).length === 1, rewritten);
+    check("repaired addon drops godot_ai_addon from missing", !repaired.missing.includes("godot_ai_addon"), JSON.stringify(repaired.missing));
+
+    const danglingRoot = join(tmp, "dangling-proj");
+    mkdirSync(danglingRoot, { recursive: true });
+    writeFileSync(join(danglingRoot, "project.godot"), "[application]\n[editor_plugins]\nenabled=PackedStringArray(\"res://addons/godot_ai/plugin.cfg\")\n", "utf8");
+    const danglingTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => danglingRoot });
+    const dangling = await danglingTool.execute({ launch: false, repair: false });
+    const danglingCheck = dangling.checks.find((c) => c.id === "godot_ai_addon");
+    check("enabled addon without plugin.cfg fails", danglingCheck?.ok === false && /missing on disk/u.test(danglingCheck.detail), danglingCheck?.detail);
+
+    // --- MCP injection detection and repair ---
+    const emptyTool = createGodotTroubleshootTool(healthyProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome: emptyDshHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const notInjected = await emptyTool.execute({ launch: false, repair: false });
+    const injectionFail = notInjected.checks.find((c) => c.id === "dsh_mcp_config");
+    check("missing mcp-godot-ai injection is detected", injectionFail?.ok === false && /not injected/u.test(injectionFail.detail), injectionFail?.detail);
+
+    const plainHome = join(tmp, "plain-dsh");
+    mkdirSync(plainHome, { recursive: true });
+    writeFileSync(join(plainHome, "cordis.patch.yml"), "- id: mcp-godot-ai\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: godot-ai\n    transport: stdio\n    command: \"uvx\"\n    args: [\"godot-ai\", \"attach\", \"--port\", \"8001\"]\n", "utf8");
+    const plainProbe = { snapshot: async () => snapshot({ mcp: true, backend: true, editorConnected: false, portSource: join(plainHome, "cordis.patch.yml") }), recover: async () => ({ snapshot: snapshot({ mcp: true, backend: true, editorConnected: false }), steps: [] }) };
+    const plainTool = createGodotTroubleshootTool(plainProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome: plainHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const plainDiagnosis = await plainTool.execute({ launch: false, repair: false });
+    const plainCheck = plainDiagnosis.checks.find((c) => c.id === "dsh_mcp_config");
+    check("plain top-level mcp row is reported inert, not injected", plainCheck?.ok === false && /plain top-level row/u.test(plainCheck.detail), plainCheck?.detail);
+    const plainRepaired = await plainTool.execute({ launch: false });
+    const migrated = readFileSync(join(plainHome, "cordis.patch.yml"), "utf8");
+    const migrateStep = plainRepaired.recovery.find((s) => s.step === "repair_mcp_injection");
+    check("repair migrates a plain row into an insert row", plainRepaired.checks.find((c) => c.id === "dsh_mcp_config")?.ok === true && migrateStep?.ok === true && /^- insert:\n    - id: mcp-godot-ai/mu.test(migrated), migrated);
+
+    const incompleteHome = join(tmp, "incomplete-dsh");
+    mkdirSync(incompleteHome, { recursive: true });
+    writeFileSync(join(incompleteHome, "cordis.patch.yml"), "- insert:\n    - id: mcp-godot-ai\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        transport: stdio\n        command: \"uvx\"\n        args: [\"--port\", \"8001\"]\n", "utf8");
+    const incompleteTool = createGodotTroubleshootTool(healthyProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome: incompleteHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const incomplete = await incompleteTool.execute({ launch: false, repair: false });
+    const incompleteCheck = incomplete.checks.find((c) => c.id === "dsh_mcp_config");
+    check("nested injection without config is detected incomplete", incompleteCheck?.ok === false && /no complete config/u.test(incompleteCheck.detail), incompleteCheck?.detail);
+
+    // --- editor process vs MCP session distinction ---
+    function makeDisabledRoot(name) {
+        const dir = join(tmp, name);
+        mkdirSync(join(dir, "addons", "godot_ai"), { recursive: true });
+        writeFileSync(join(dir, "project.godot"), "[application]\nconfig/name=\"Proc\"\n", "utf8");
+        writeFileSync(join(dir, "addons", "godot_ai", "plugin.cfg"), "[plugin]\nname=\"Godot AI\"\n", "utf8");
+        return dir;
+    }
+    const runningProcess = async () => ({ supported: true, processes: [{ pid: 7777, name: "Godot_v4.8-stable_mono_win64", title: "NFN Game - Godot Engine" }] });
+    const processDownSpawn = fakeSpawn();
+    const procRoot = makeDisabledRoot("proc-proj");
+    const procTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: processDownSpawn, detectEditorProcess: runningProcess, resolveRoot: async () => procRoot });
+    const procRes = await procTool.execute({ launch: true });
+    const procChecks = procRes.checks.find((c) => c.id === "editor_running");
+    check("running editor process is detected even without an MCP session", procRes.status === "editor_running_mcp_down" && procRes.editorProcessRunning === true && procRes.editorSessionActive === false && procChecks?.ok === true && /but MCP session is not active/u.test(procChecks.detail), procChecks?.detail);
+    check("running editor process suppresses duplicate launch", processDownSpawn.calls.length === 0 && procRes.launch === undefined);
+    check("repair does not claim addon fix while editor process is running", procRes.recovery.find((s) => s.step === "repair_addon")?.ok === false && !readFileSync(join(procRoot, "project.godot"), "utf8").includes("[editor_plugins]"), JSON.stringify(procRes.recovery));
+    const procHealthyRoot = join(tmp, "proc-enabled");
+    mkdirSync(join(procHealthyRoot, "addons", "godot_ai"), { recursive: true });
+    writeFileSync(join(procHealthyRoot, "project.godot"), "[application]\n[editor_plugins]\nenabled=PackedStringArray(\"res://addons/godot_ai/plugin.cfg\")\n", "utf8");
+    writeFileSync(join(procHealthyRoot, "addons", "godot_ai", "plugin.cfg"), "[plugin]\nname=\"Godot AI\"\n", "utf8");
+    const procHealthySpawn = fakeSpawn();
+    const procHealthy = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: procHealthySpawn, detectEditorProcess: runningProcess, resolveRoot: async () => procHealthyRoot });
+    const procHealthyRes = await procHealthy.execute({ launch: true });
+    check("enabled addon with running process but no session stays mcp_down without relaunch", procHealthyRes.status === "editor_running_mcp_down" && procHealthyRes.editorProcessRunning === true && procHealthyRes.editorSessionActive === false && procHealthySpawn.calls.length === 0);
+    const unknownSpawn = fakeSpawn();
+    const unknownTool = createGodotTroubleshootTool(downProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome }, spawn: unknownSpawn, detectEditorProcess: async () => ({ supported: false, processes: [], error: "tasklist denied" }), resolveRoot: async () => projectRoot });
+    const unknownRes = await unknownTool.execute({ launch: true });
+    check("unsupported process detection refuses blind launch", unknownSpawn.calls.length === 0 && /process state unknown/u.test(unknownRes.checks.find((c) => c.id === "editor_running")?.detail ?? ""), JSON.stringify(unknownRes.recovery));
+
+    // --- starting editor process detection ---
+    const recentProcess = async () => ({ supported: true, processes: [{ pid: 7778, name: "Godot_v4.8-stable_mono_win64", title: "NFN Game - Godot Engine", startedAt: Date.now() - 2000 }] });
+    const oldProcess = async () => ({ supported: true, processes: [{ pid: 7779, name: "Godot_v4.8-stable_mono_win64", title: "NFN Game - Godot Engine", startedAt: Date.now() - 60000 }] });
+    const startingSpawn = fakeSpawn();
+    const startingTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome, editorStartupGraceMs: 15000 }, spawn: startingSpawn, detectEditorProcess: recentProcess, resolveRoot: async () => procHealthyRoot });
+    const startingRes = await startingTool.execute({ launch: true });
+    const startingCheck = startingRes.checks.find((c) => c.id === "editor_running");
+    const startingMcp = startingRes.checks.find((c) => c.id === "mcp_channel");
+    check("fresh editor process without MCP session is reported as editor_starting", startingRes.status === "editor_starting" && startingRes.editorStarting === true && startingRes.editorSessionActive === false && startingRes.editorRunning === true && /is starting/u.test(startingCheck?.detail ?? "") && /waiting for Godot AI addon/u.test(startingCheck?.detail ?? ""), startingCheck?.detail);
+    check("starting state is explained on mcp_channel too", /still starting/u.test(startingMcp?.detail ?? "") && startingSpawn.calls.length === 0, startingMcp?.detail);
+    const oldTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome, editorStartupGraceMs: 15000 }, spawn: fakeSpawn(), detectEditorProcess: oldProcess, resolveRoot: async () => procHealthyRoot });
+    const oldRes = await oldTool.execute({ launch: true });
+    const oldCheck = oldRes.checks.find((c) => c.id === "editor_running");
+    check("old editor process without MCP session stays editor_running_mcp_down", oldRes.status === "editor_running_mcp_down" && oldRes.editorStarting === false && /addon enabled in project.godot/u.test(oldCheck?.detail ?? ""), oldCheck?.detail);
+    const shortGraceTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome, editorStartupGraceMs: 1000 }, spawn: fakeSpawn(), detectEditorProcess: recentProcess, resolveRoot: async () => procHealthyRoot });
+    const shortGraceRes = await shortGraceTool.execute({ launch: true });
+    check("editorStartupGraceMs changes the starting classification", shortGraceRes.status === "editor_running_mcp_down" && shortGraceRes.editorStarting === false);
+    const disabledRecentTool = createGodotTroubleshootTool(closedProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome, editorStartupGraceMs: 15000 }, spawn: fakeSpawn(), detectEditorProcess: recentProcess, resolveRoot: async () => procRoot });
+    const disabledRecentRes = await disabledRecentTool.execute({ launch: true });
+    check("fresh process with addon disabled is not mislabeled as starting", disabledRecentRes.status === "editor_running_mcp_down" && disabledRecentRes.editorStarting === false && disabledRecentRes.missing.includes("godot_ai_addon"), JSON.stringify(disabledRecentRes.missing));
+
+    // --- tool surface (MCP injection) missing repair via client_manage ---
+    const repairHome = join(tmp, "repair-dsh");
+    mkdirSync(repairHome, { recursive: true });
+    const configureCalls = [];
+    const configureProbe = {
+        snapshot: async () => snapshot({ mcp: true, backend: true, editorConnected: false }),
+        recover: async () => ({ snapshot: snapshot({ mcp: true, backend: true, editorConnected: false }), steps: [] }),
+        callTool: async (name, args, callOptions) => {
+            configureCalls.push({ name, args, callOptions });
+            writeFileSync(join(repairHome, "cordis.patch.yml"), injectedPatch, "utf8");
+            return { value: { status: "ok" } };
+        },
+    };
+    const repairHomeTool = createGodotTroubleshootTool(configureProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome: repairHome, toolSurfaceConfigureTimeoutMs: 123456 }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const repairHomeRes = await repairHomeTool.execute({ launch: false });
+    const repairHomeStep = repairHomeRes.recovery.find((s) => s.step === "repair_mcp_injection");
+    check("missing tool surface is repaired through Godot AI client_manage", repairHomeStep?.ok === true && /configured tool surface via Godot AI client_manage/u.test(repairHomeStep.detail) && repairHomeRes.checks.find((c) => c.id === "dsh_mcp_config")?.ok === true && !repairHomeRes.missing.includes("dsh_mcp_config"), repairHomeStep?.detail);
+    check("tool surface repair calls client_manage configure deepseek_harness with configure timeout", configureCalls.length === 1 && configureCalls[0].name === "client_manage" && configureCalls[0].args?.op === "configure" && configureCalls[0].args?.params?.client === "deepseek_harness" && configureCalls[0].callOptions?.timeoutMs === 123456, JSON.stringify(configureCalls));
+    const failHome = join(tmp, "fail-dsh");
+    mkdirSync(failHome, { recursive: true });
+    const failingConfigureProbe = {
+        snapshot: async () => snapshot({ mcp: false, backend: false, editorConnected: false, portSource: "fallback" }),
+        recover: async () => ({ snapshot: snapshot({ mcp: false, backend: false, editorConnected: false }), steps: [] }),
+        callTool: async () => { throw new Error("no active editor session"); },
+    };
+    const failHomeTool = createGodotTroubleshootTool(failingConfigureProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome: failHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const failHomeRes = await failHomeTool.execute({ launch: false });
+    const failHomeStep = failHomeRes.recovery.find((s) => s.step === "repair_mcp_injection");
+    check("unrepairable missing tool surface stays missing with actionable detail", failHomeStep?.ok === false && /client_manage failed: no active editor session/u.test(failHomeStep.detail) && failHomeRes.missing.includes("dsh_mcp_config"), failHomeStep?.detail);
 } finally {
     rmSync(tmp, { recursive: true, force: true });
 }

@@ -40,7 +40,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConnection } from "node:net";
 import { createGodotFilesTool } from "./godot-files.js";
-import { createGodotLaunchTool, createGodotTroubleshootTool } from "./godot-ops.js";
+import { createGodotLaunchTool, createGodotTroubleshootTool, LAUNCH_DEFAULTS, EDITOR_DEFAULTS, TOOL_SURFACE_DEFAULTS } from "./godot-ops.js";
 import { createAutotest } from "./autotest.js";
 import { overlayStored, handleSettings } from "./settings.js";
 
@@ -124,6 +124,9 @@ const DEFAULTS = Object.freeze({
     godotExe: undefined,
     godotExeConsole: undefined,
     godotScanRoots: undefined,
+    launchVerifyMs: LAUNCH_DEFAULTS.launchVerifyMs,
+    editorStartupGraceMs: EDITOR_DEFAULTS.editorStartupGraceMs,
+    toolSurfaceConfigureTimeoutMs: TOOL_SURFACE_DEFAULTS.toolSurfaceConfigureTimeoutMs,
     godotFilesDocDir: ".godot/godot-files/docs",
     godotFilesClassCache: ".godot/global_script_class_cache.cfg",
     godotFilesFindLimit: 40,
@@ -180,6 +183,9 @@ function normalizeConfig(raw) {
         godotExe: str("godotExe", undefined),
         godotExeConsole: str("godotExeConsole", undefined),
         godotScanRoots: Array.isArray(config.godotScanRoots) ? config.godotScanRoots.filter((x) => typeof x === "string" && x !== "") : str("godotScanRoots", undefined),
+        launchVerifyMs: num("launchVerifyMs", DEFAULTS.launchVerifyMs),
+        editorStartupGraceMs: num("editorStartupGraceMs", DEFAULTS.editorStartupGraceMs),
+        toolSurfaceConfigureTimeoutMs: num("toolSurfaceConfigureTimeoutMs", DEFAULTS.toolSurfaceConfigureTimeoutMs),
         godotFilesDocDir: str("godotFilesDocDir", DEFAULTS.godotFilesDocDir),
         godotFilesClassCache: str("godotFilesClassCache", DEFAULTS.godotFilesClassCache),
         godotFilesFindLimit: num("godotFilesFindLimit", DEFAULTS.godotFilesFindLimit),
@@ -233,6 +239,22 @@ async function discoverPort(cfg) {
         if (match === null) continue;
         const port = Number(match[1]);
         if (Number.isInteger(port) && port > 0 && port < 65536) return { port, source: path };
+    }
+    if (cfg.capabilityDir !== undefined) {
+        try {
+            const entries = await readdir(cfg.capabilityDir, { withFileTypes: true });
+            for (const entry of entries) {
+                if (!entry.isFile()) continue;
+                const match = /^http-(\d+)\.json$/u.exec(entry.name);
+                if (match === null) continue;
+                const port = Number(match[1]);
+                if (Number.isInteger(port) && port > 0 && port < 65536) {
+                    return { port, source: join(cfg.capabilityDir, entry.name) };
+                }
+            }
+        } catch {
+            /* no capability directory: discovery stays on the DSH configuration */
+        }
     }
     return undefined;
 }
@@ -342,11 +364,12 @@ function createMcpSession(cfg) {
         const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", ...authHeaders(capability) };
         if (options?.sessionId !== undefined) headers["mcp-session-id"] = options.sessionId;
         if (options?.protocolVersion !== undefined) headers["mcp-protocol-version"] = options.protocolVersion;
+        const timeoutMs = Number.isFinite(Number(options?.timeoutMs)) && Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : cfg.timeoutMs;
         const response = await fetch(endpoint, {
             method: "POST",
             headers,
             body: JSON.stringify(body),
-            signal: AbortSignal.timeout(cfg.timeoutMs),
+            signal: AbortSignal.timeout(timeoutMs),
         });
         return { status: response.status, sessionId: response.headers.get("mcp-session-id"), text: await response.text() };
     }
@@ -428,12 +451,14 @@ function createMcpSession(cfg) {
     });
 
     return {
-        async callTool(endpoint, toolName, args, capability, port) {
+        async callTool(endpoint, toolName, args, capability, port, callOptions) {
             if (Date.now() < backoffUntil) throw limitError();
             let { session, reused, serverInfo, negotiated } = await ensureSession(endpoint, capability, port);
+            const timeoutMs = callOptions?.timeoutMs;
             let call = await rpc(endpoint, capability, toolCall(toolName, args), {
                 sessionId: session.id,
                 protocolVersion: session.protocolVersion,
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
             });
             // A recycled/expired session answers 404 (or a session-scoped 400): rebuild once.
             if ((call.status === 404 || call.status === 400) && serverErrorCode(call.text) !== "MCP_SESSION_LIMIT_REACHED") {
@@ -446,6 +471,7 @@ function createMcpSession(cfg) {
                 call = await rpc(endpoint, capability, toolCall(toolName, args), {
                     sessionId: session.id,
                     protocolVersion: session.protocolVersion,
+                    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
                 });
             }
             if (serverErrorCode(call.text) === "MCP_SESSION_LIMIT_REACHED" || call.status === 503) {
@@ -714,10 +740,10 @@ function probePort(host, port, timeoutMs) {
             return inflight;
         },
         /** Call any MCP tool through the held session (used by godot_check). */
-        async callTool(toolName, args) {
+        async callTool(toolName, args, callOptions) {
             const { port } = await resolvePort();
             const capability = await resolveCapability(port, false);
-            return session.callTool(`http://${cfg.host}:${port}${cfg.mcpPath}`, toolName, args, capability, port);
+            return session.callTool(`http://${cfg.host}:${port}${cfg.mcpPath}`, toolName, args, capability, port, callOptions);
         },
         async resolvedConfig() {
             const { port, portSource } = await resolvePort();

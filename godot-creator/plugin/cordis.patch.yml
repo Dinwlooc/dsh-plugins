@@ -30,3 +30,6 @@
         # dshHome: <path>               # defaults to $DSH_HOME or ~/.dsh
         cacheTtlMs: 1500
         timeoutMs: 5000
+        # launchVerifyMs: 1500           # how long godot_launch watches for an immediate editor exit
+        # editorStartupGraceMs: 15000    # how long a fresh editor process is reported as editor_starting before MCP is up
+        # toolSurfaceConfigureTimeoutMs: 90000  # timeout for client_manage configure (Godot AI allows up to 85s)
