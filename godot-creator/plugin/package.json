@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/godot-creator-ui",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Godot Creator integration for DeepSeek Harness: editor MCP status UI, project-file tools, script self-check, quick launch and MCP troubleshooting.",
   "author": "Dinwlooc",
   "license": "MIT",

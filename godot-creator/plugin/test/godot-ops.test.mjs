@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { scanGodotExecutables, resolveGodotExe, parseGodotVersion, defaultScanRoots } from "../lib/godot-exe.js";
 import { createGodotLaunchTool, createGodotTroubleshootTool, resolveGodotProjectRoot } from "../lib/godot-ops.js";
+import { analyzeGodotAiChains, releaseOrphanGodotAiProcesses } from "../lib/process-release.js";
 
 let pass = 0;
 let fail = 0;
@@ -344,6 +345,42 @@ try {
     const failHomeTool = createGodotTroubleshootTool(failingConfigureProbe, { config: { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome: failHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
     const failHomeRes = await failHomeTool.execute({ launch: false });
     const failHomeStep = failHomeRes.recovery.find((s) => s.step === "repair_mcp_injection");
+    // --- orphaned godot-ai MCP process chain release ---
+    const proc = (pid, ppid, commandLine, name = "pythonw.exe") => ({ pid, ppid, name, commandLine });
+    const procList = [
+        proc(50, 1, "node dsh", "node.exe"),
+        proc(400, 50, "node test", "node.exe"),
+        proc(100, 50, "pythonw.exe -c uvx.exe --from godot-ai==4.6.2 godot-ai attach --port 8001"),
+        proc(101, 100, "uvx.exe --from godot-ai==4.6.2 godot-ai attach --port 8001", "uvx.exe"),
+        proc(102, 101, "uv.exe tool uvx --from godot-ai==4.6.2 godot-ai attach --port 8001", "uv.exe"),
+        proc(103, 102, "pythonw.exe -m godot_ai --transport streamable-http --port 8001 --ws-port 8002"),
+        proc(200, 999, "pythonw.exe -c uvx.exe --from godot-ai==4.6.2 godot-ai attach --port 8001"),
+        proc(201, 200, "uvx.exe --from godot-ai==4.6.2 godot-ai attach --port 8001", "uvx.exe"),
+        proc(202, 201, "uv.exe tool uvx --from godot-ai==4.6.2 godot-ai attach --port 8001", "uv.exe"),
+        proc(203, 202, "pythonw.exe -m godot_ai --transport streamable-http --port 8001 --ws-port 8002"),
+    ];
+    const analyzed = analyzeGodotAiChains(procList, { selfPid: 400 });
+    check("orphan chain is separated from the active MCP chain", analyzed.orphanedPids.slice().sort((a, b) => a - b).join(",") === "200,201,202,203" && analyzed.activePids.slice().sort((a, b) => a - b).join(",") === "100,101,102,103" && analyzed.chains.length === 2, JSON.stringify(analyzed.chains));
+    let alive = procList.map((entry) => ({ ...entry }));
+    const killed = [];
+    const releasedRes = await releaseOrphanGodotAiProcesses({
+        selfPid: 400,
+        listProcesses: async () => ({ supported: true, processes: alive.map((entry) => ({ ...entry })) }),
+        killProcess: async (pid) => { killed.push(pid); alive = alive.filter((entry) => entry.pid !== pid); },
+        wait: async () => {},
+    });
+    check("release kills only orphaned chain processes in child-first order", releasedRes.ok === true && killed.join(",") === "203,202,201,200" && releasedRes.released.length === 4 && releasedRes.active.slice().sort((a, b) => a - b).join(",") === "100,101,102,103", JSON.stringify(killed));
+    check("release re-lists and proves no orphan remains", releasedRes.verified === true && releasedRes.remaining.length === 0 && alive.some((entry) => entry.pid === 103), JSON.stringify(releasedRes));
+    let unsupportedKills = 0;
+    const unsupportedRes = await releaseOrphanGodotAiProcesses({ listProcesses: async () => ({ supported: false, processes: [], error: "unsupported platform: plan9" }), killProcess: async () => { unsupportedKills += 1; } });
+    check("unsupported process listing refuses to kill", unsupportedRes.ok === false && unsupportedRes.supported === false && /unsupported platform/u.test(unsupportedRes.error) && unsupportedKills === 0, JSON.stringify(unsupportedRes));
+    const failReleaseRes = await releaseOrphanGodotAiProcesses({
+        selfPid: 400,
+        listProcesses: async () => ({ supported: true, processes: procList }),
+        killProcess: async (pid) => { if (pid === 203) { const err = new Error("access denied"); err.code = "EPERM"; throw err; } },
+        wait: async () => {},
+    });
+    check("a failed kill is reported instead of claiming all released", failReleaseRes.ok === false && failReleaseRes.failed.length === 1 && failReleaseRes.failed[0].pid === 203 && /could not be released/u.test(failReleaseRes.error), JSON.stringify(failReleaseRes.failed));
     check("unrepairable missing tool surface stays missing with actionable detail", failHomeStep?.ok === false && /client_manage failed: no active editor session/u.test(failHomeStep.detail) && failHomeRes.missing.includes("dsh_mcp_config"), failHomeStep?.detail);
 } finally {
     rmSync(tmp, { recursive: true, force: true });

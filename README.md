@@ -20,7 +20,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | 内部（`private`） | Web GUI 只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | 内部（`private`） | 前缀缓存保活与过期预警 |
-| `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.0.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
+| `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.1.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
 | `godot-creator-preset/` | `godot-creator-preset` | 0.1.0 | 内部（`private`，不发布） | Godot Creator 预设与默认预设选择（高度定制，从宿主包独立，避免重载卡死会话） |
 | `tools/session-repair/` | — | — | 工具 | 独立会话日志诊断与修复脚本 |
 
@@ -64,7 +64,7 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 
 `meta-tools`：在 `meta-tools/` 下运行 `pnpm test`（或 `npm test`），各套件当前全部通过（peer 4/4、sdk-trim 19/19、run 30、tool-search 46/46、tool-lib 29、kb 8、seat 注册表、seat-presets 35、describe-augment 13）；附加套件 attention-tool 11、memory 40、names-only 5、skill-visibility 6 也全部通过。
 
-`godot-creator`：在 `godot-creator/` 下运行 `node plugin/test/audit.mjs`（79 passed, 0 failed）、`node plugin/test/godot-files.test.mjs`（pass=41）、`node plugin/test/godot-ops.test.mjs`（pass=27）、`node plugin/test/autotest.mjs`（PASS）、`node plugin/test/settings.mjs`（PASS）与 `node plugin/test/tool-cost.mjs`（成本报告）。
+`godot-creator`：在 `godot-creator/` 下运行 `node plugin/test/audit.mjs`（81 passed, 0 failed）、`node plugin/test/godot-files.test.mjs`（pass=41）、`node plugin/test/godot-ops.test.mjs`（pass=59）、`node plugin/test/autotest.mjs`（PASS）、`node plugin/test/settings.mjs`（PASS）与 `node plugin/test/tool-cost.mjs`（成本报告）。
 
 `tools/session-repair` 无测试套件。
 
@@ -94,7 +94,7 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | internal (`private`) | Read-only release-notes panel in the Web GUI |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | internal (`private`) | Prefix-cache keep-alive and expiry warnings |
-| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.0.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
+| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.1.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
 | `godot-creator-preset/` | `godot-creator-preset` | 0.1.0 | internal (`private`, unpublished) | Godot Creator preset and default-preset selection (heavily customised; split from the host package so reloading the host does not wedge the session) |
 | `tools/session-repair/` | — | — | tools | Standalone session-log diagnostics and repair scripts |
 

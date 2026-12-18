@@ -16,7 +16,7 @@ DeepSeek Harness 的 Godot Creator 插件包：通过 MCP 工具面（`mcp__godo
 | 层 | 承载 | 内容 |
 |---|---|---|
 | Agent 预设与默认预设选择 | `../godot-creator-preset/cordis.patch.yml` 的 `preset-godot-creator` 与 `agent-preset-registry` 行 | 独立私有插件承载 persona 提示词、工具面与默认预设；本包可单独重载 |
-| 视觉与设置层 | 同文件的 `godot-creator-ui` 行 + `plugin/lib/` | 会话头状态芯片 + 设置页集成诊断卡与设置字段 |
+| 视觉与设置层 | 同文件的 `godot-creator-ui` 行 + `plugin/lib/` | 会话头状态芯片 + 插件自有设置页「Godot 创作」中的设置字段与集成诊断卡 |
 | 项目文件工具 | `plugin/lib/godot-files.js` | `godot-files`：类型感知 `find`、回收站 `delete`、`class`、`doc`、`exe` 操作 |
 | 脚本自检工具 | `plugin/lib/autotest.js` | `godot_check`：改过的 `.gd` 脚本自动/手动解析自检与运行错误提示 |
 | 启动与排障工具 | `plugin/lib/godot-exe.js`、`plugin/lib/godot-ops.js` | `godot_launch`：按配置或自动扫描启动 Godot，旧版本默认停在开始界面；`godot_troubleshoot`：恢复断裂 MCP 通道并检出缺失依赖 |
@@ -117,7 +117,7 @@ Godot Creator plugin package for DeepSeek Harness: operates the Godot editor thr
 | Layer | Carrier | Content |
 |---|---|---|
 | Agent preset and default selection | `preset-godot-creator` and `agent-preset-registry` rows in `../godot-creator-preset/cordis.patch.yml` | Separate private plugin carrying the persona prompt, tool surface and default preset; this package reloads independently |
-| Visual and settings layer | `godot-creator-ui` row in the same file plus `plugin/lib/` | Session-header status chip plus Settings diagnostics card and settings fields |
+| Visual and settings layer | `godot-creator-ui` row in the same file plus `plugin/lib/` | Session-header status chip plus the plugin-owned `Godot 创作` settings section containing settings fields and the diagnostics card |
 | Project-file tool | `plugin/lib/godot-files.js` | `godot-files`: type-aware `find`, recycle-bin `delete`, `class`, `doc`, `exe` ops |
 | Script self-check tool | `plugin/lib/autotest.js` | `godot_check`: automatic/manual parse checks and runtime-error notices for changed `.gd` scripts |
 | Launch and troubleshooting tools | `plugin/lib/godot-exe.js`, `plugin/lib/godot-ops.js` | `godot_launch`: starts Godot from config or an automatic scan, keeping an older executable at the start screen; `godot_troubleshoot`: recovers a broken MCP channel and reports missing dependencies |

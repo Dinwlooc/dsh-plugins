@@ -192,7 +192,7 @@ function hostHarness(config, options = {}) {
         },
         config,
     );
-    return { handler: routes.at(-1).handler, tools, disposers };
+    return { handler: routes.at(-1).handler, routes, tools, disposers };
 }
 async function probe(handler) {
     const res = {
@@ -213,9 +213,10 @@ console.log("--- A. transport adaptation ---");
 {
     const { server } = makeBackend({ statusMode: "404", sessions: [SESSION] });
     const port = await listen(server);
-    const { handler } = hostHarness({ port, fallbackPort: 1, capabilityDir: "" });
+    const { handler, routes } = hostHarness({ port, fallbackPort: 1, capabilityDir: "" });
     const snapshot = await probe(handler);
     check("A1 status endpoint gone, editor still read through MCP", snapshot.reachable === true && snapshot.editor.connected === true);
+    check("A1 process release route registered", routes.some((route) => route.path === "/api/godot-creator/processes/release"));
     check("A1 auth mode none when capability lookup is disabled", snapshot.auth.mode === "none" && snapshot.auth.rejected === false);
     await close(server);
 }
@@ -409,7 +410,8 @@ console.log("--- C. client half ---");
         useEffect: () => {},
         useCallback: (fn) => fn,
     };
-    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => current });
+    const fetchCalls = [];
+    globalThis.fetch = async (url, init) => { fetchCalls.push({ url, init }); return { ok: true, status: 200, text: async () => JSON.stringify(current) }; };
     await import(pathToFileURL(CLIENT).href);
     const client = captured.factory((id) => {
         if (id === "react") return react;
@@ -429,23 +431,33 @@ console.log("--- C. client half ---");
         appended.map((entry) => entry.id).join(","),
     );
     check(
-        "C1 all three slots registered with their own ids",
-        registered.length === 3 &&
+        "C1 both slots registered with their own ids",
+        registered.length === 2 &&
             registered.some((entry) => entry.definition.id === "godot-creator-ui-status") &&
-            registered.some((entry) => entry.definition.id === "godot-creator-ui-integration") &&
             registered.some((entry) => entry.definition.id === "godot-creator-ui"),
         registered.map((entry) => entry.definition.id).join(","),
     );
     const chip = registered.find((entry) => entry.definition.id === "godot-creator-ui-status");
-    const card = registered.find((entry) => entry.definition.id === "godot-creator-ui-integration");
     const section = registered.find((entry) => entry.definition.id === "godot-creator-ui");
     check("C1 chip at order -5 in the session header", chip.definition.name === "conversation.session.header.actions" && chip.definition.order === -5);
-    check("C1 card at order 40 in Settings", card.definition.name === "settings.general.item" && card.definition.order === 40);
     check(
         "C1 config section registered as settings.section",
         section.definition.name === "settings.section" && section.definition.order === 645 && section.definition.label === "Godot 创作",
     );
-    const render = (entry) => { const wrapper = entry.component({}); hookIndex = 0; return wrapper.type(wrapper.props); };
+    const renderElement = (element) => { hookIndex = 0; return element.type(element.props); };
+    const render = (entry) => renderElement(entry.component({}));
+    current = { ok: true, fields: [], values: {} };
+    const sectionTree = render(section);
+    const cardElement = sectionTree.children.find((node) => node !== null && typeof node === "object" && typeof node.type === "function");
+    check(
+        "C1 diagnostics card lives inside the plugin settings section",
+        !registered.some((entry) => entry.definition.name === "settings.general.item" || entry.definition.id === "godot-creator-ui-integration") &&
+            cardElement !== undefined &&
+            sectionTree.children.length === 2 &&
+            sectionTree.props.className === "st-stack",
+        sectionTree.props.className,
+    );
+    const renderCard = () => renderElement(cardElement);
     const base = {
         checkedAt: "t",
         presetId: "godot-creator",
@@ -471,15 +483,20 @@ console.log("--- C. client half ---");
     current = { ...base, editor: { connected: false, sessions: [], error: "MCP session limit reached (503 MCP_SESSION_LIMIT_REACHED)" } };
     const limited = render(chip);
     check("C3 session limit gets its own label", limited.props.title.includes("MCP_SESSION_LIMIT_REACHED"));
-    const limitedCard = render(card);
+    const limitedCard = renderCard();
     const labels = limitedCard.children[1].children.filter((node) => node.type === "dt").map((node) => node.children[0]);
     check("C3 card exposes the session channel row", labels.includes("会话通道"), labels.join("/"));
+    const actions = limitedCard.children[0].children.find((node) => node.props?.className === "gcu-actions");
+    const releaseButton = actions?.children.find((node) => node.type === "button" && node.children?.[0] === "释放进程");
+    current = { ok: true, released: [200, 201], active: [100], remaining: [] };
+    if (releaseButton !== undefined) await releaseButton.props.onClick();
+    check("C4 process release button posts to the plugin endpoint", releaseButton !== undefined && fetchCalls.some((call) => call.url === "/api/godot-creator/processes/release" && call.init?.method === "POST"), JSON.stringify(fetchCalls));
     current = { ...base, service: { connected: true, mcpConnected: true, portOpen: true, foreign: false, leaseCount: 3, leaseCapacity: 32, heldByProbe: 1, othersOccupying: 2 } };
     const occupiedChip = render(chip);
     const leaseNode = occupiedChip.children.find((node) => node !== null && node !== undefined && node.props.className === "gcu-chip-lease");
     check("C4 chip shows the MCP lease readout", leaseNode !== undefined && leaseNode.children[0] === "MCP 3/32", JSON.stringify(leaseNode));
     check("C4 hover names the other occupants", occupiedChip.props.title.includes("其他客户端 2") && occupiedChip.props.title.includes("MCP 连接: 已连接"), occupiedChip.props.title.split("\n")[0]);
-    const occupiedCard = render(card);
+    const occupiedCard = renderCard();
     const occupiedLabels = occupiedCard.children[1].children.filter((node) => node.type === "dt").map((node) => node.children[0]);
     check("C4 card exposes connection and occupancy rows", occupiedLabels.includes("MCP 连接") && occupiedLabels.includes("MCP 占用"), occupiedLabels.join("/"));
 

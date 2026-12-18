@@ -8,7 +8,7 @@
  *
  * Registers two things:
  *   conversation.session.header.actions  -> status chip (状态显示器)
- *   settings.general.item                -> integration diagnostics card
+ *   settings.section                     -> Godot 创作 panel (settings fields + integration diagnostics card)
  */
 window.__ModuleLoader__.load({
     id: "@dinwlooc/godot-creator-ui",
@@ -22,6 +22,7 @@ window.__ModuleLoader__.load({
 
         const STATUS_API = "/api/godot-creator/status";
         const CONFIG_API = "/api/godot-creator/config";
+        const PROCESS_RELEASE_API = "/api/godot-creator/processes/release";
         const STYLE_ID = "godot-creator-ui/styles";
         const POLL_MS = 3000;
 
@@ -46,6 +47,7 @@ window.__ModuleLoader__.load({
 .gcu-btn{flex:none;height:26px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary,#1c2430);font:inherit;font-size:12px;cursor:pointer}
 .gcu-btn:hover{background:rgba(127,127,127,.10)}
 .gcu-btn:disabled{opacity:.5;cursor:default}
+.gcu-actions{display:flex;align-items:center;gap:6px;flex:none}
 .gcu-grid{display:grid;grid-template-columns:104px minmax(0,1fr);gap:4px 10px;margin:0;font-size:12px}
 .gcu-grid dt{color:var(--dsw-alias-label-secondary,#5b6673)}
 .gcu-grid dd{margin:0;color:var(--dsw-alias-label-primary,#1c2430);overflow-wrap:anywhere}
@@ -325,6 +327,36 @@ window.__ModuleLoader__.load({
         /** 集成诊断卡 in Settings → General. */
         function GodotIntegrationCard() {
             const { snapshot, error, busy, refresh } = useSnapshot(4000);
+            const [releasing, setReleasing] = react.useState(false);
+            const [releaseNote, setReleaseNote] = react.useState(undefined);
+            const releaseProcesses = () => {
+                setReleasing(true);
+                return fetch(PROCESS_RELEASE_API, { method: "POST", headers: { accept: "application/json" } })
+                    .then(async (response) => {
+                        const text = await response.text();
+                        let json;
+                        try {
+                            json = text === "" ? undefined : JSON.parse(text);
+                        } catch {
+                            const detail = text.trim().slice(0, 120);
+                            const hint = response.status === 404 ? "（宿主尚未加载释放端点，请重载插件后再试）" : "";
+                            throw new Error(`HTTP ${response.status} ${detail || "非 JSON 响应"}${hint}`);
+                        }
+                        if (!response.ok) throw new Error((json && json.error) || `HTTP ${response.status}`);
+                        if (json && json.ok === true) {
+                            const released = Array.isArray(json.released) ? json.released : [];
+                            const active = Array.isArray(json.active) ? json.active.length : 0;
+                            setReleaseNote(released.length === 0
+                                ? (active > 0 ? `没有残留进程（${active} 个活跃进程保留）` : "没有残留进程")
+                                : `已释放 ${released.length} 个残留进程${active > 0 ? `（保留 ${active} 个活跃进程）` : ""}`);
+                        } else {
+                            setReleaseNote(`释放失败：${json && json.error ? json.error : "未知错误"}`);
+                        }
+                        return json;
+                    })
+                    .catch((cause) => setReleaseNote(`释放失败：${cause instanceof Error ? cause.message : String(cause)}`))
+                    .finally(() => setReleasing(false));
+            };
             const tone = toneOf(snapshot, error);
             const summary = summaryOf(snapshot, error);
             const sessions = sessionsOf(snapshot);
@@ -382,8 +414,12 @@ window.__ModuleLoader__.load({
                         h("div", { className: "gcu-title" }, "Godot AI 集成"),
                         h("div", { className: "gcu-sub" }, summary.label),
                         h("div", { className: "gcu-note" }, `端点自动发现自 DSH 的 mcp-godot-ai 配置；会话来自 MCP ${config.sessionTool ?? "session_manage"}。`),
+                        releaseNote === undefined ? null : h("div", { className: "gcu-note" }, releaseNote),
                     ),
-                    h("button", { type: "button", className: "gcu-btn", onClick: refresh, disabled: busy }, busy ? "刷新中" : "刷新"),
+                    h("div", { className: "gcu-actions" },
+                        h("button", { type: "button", className: "gcu-btn", onClick: refresh, disabled: busy }, busy ? "刷新中" : "刷新"),
+                        h("button", { type: "button", className: "gcu-btn", onClick: releaseProcesses, disabled: releasing, title: "终止父进程已退出的 godot-ai 残留进程链；活跃链不会被动" }, releasing ? "释放中" : "释放进程"),
+                    ),
                 ),
                 h("dl", { className: "gcu-grid" }, rows.flat()),
                 sessions.length === 0
@@ -413,7 +449,7 @@ window.__ModuleLoader__.load({
         // Settings panel template follows dsh-exploration-guard: one .st-* style block, one
         // GET/POST pair against the plugin's own config endpoint, one Row per field.
         const PANEL_STYLE_ID = "godot-creator-ui/settings";
-        const PANEL_CSS = ".st-card{display:flex;flex-direction:column;gap:12px;padding:18px 20px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));border-radius:12px}.st-title{font-size:15px;font-weight:650}.st-sub{font-size:12px;line-height:1.5;color:#e6ebf1}.st-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18))}.st-label{display:flex;flex-direction:column;gap:2px;font-size:13px}.st-hint{font-size:11px;line-height:1.5;color:#e6ebf1;max-width:52ch}.st-toggle{flex:none;min-width:64px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:999px;background:transparent;cursor:pointer;font-size:12px;color:inherit}.st-toggle[data-on=true]{border-color:var(--dsw-alias-state-success-primary,#2f9e6b);color:var(--dsw-alias-state-success-primary,#2f9e6b)}.st-input{flex:none;width:180px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12px}.st-err{font-size:12px;color:var(--dsw-alias-state-error-primary,#d2544d)}";
+        const PANEL_CSS = ".st-stack{display:flex;flex-direction:column;gap:12px}.st-card{display:flex;flex-direction:column;gap:12px;padding:18px 20px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));border-radius:12px}.st-title{font-size:15px;font-weight:650}.st-sub{font-size:12px;line-height:1.5;color:#e6ebf1}.st-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18))}.st-label{display:flex;flex-direction:column;gap:2px;font-size:13px}.st-hint{font-size:11px;line-height:1.5;color:#e6ebf1;max-width:52ch}.st-toggle{flex:none;min-width:64px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:999px;background:transparent;cursor:pointer;font-size:12px;color:inherit}.st-toggle[data-on=true]{border-color:var(--dsw-alias-state-success-primary,#2f9e6b);color:var(--dsw-alias-state-success-primary,#2f9e6b)}.st-input{flex:none;width:180px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12px}.st-err{font-size:12px;color:var(--dsw-alias-state-error-primary,#d2544d)}";
 
         function ensurePanelStyle() {
             if (typeof document === "undefined") return;
@@ -469,8 +505,6 @@ window.__ModuleLoader__.load({
                     .catch((error) => { if (live) setError(String(error && error.message ? error.message : error)); });
                 return () => { live = false; };
             }, []);
-            if (error !== null) return h("div", { className: "st-card" }, h("div", { className: "st-err" }, error));
-            if (state === null || state.ok !== true) return h("div", { className: "st-card" }, h("div", { className: "st-sub" }, "读取中…"));
             const save = (key, value) => {
                 setBusy(true);
                 postPatch({ [key]: value }, (json) => {
@@ -479,11 +513,16 @@ window.__ModuleLoader__.load({
                     else setError(String(json && json.error ? json.error : "保存失败"));
                 });
             };
-            return h("div", { className: "st-card" },
-                h("div", { className: "st-title" }, "Godot 创作"),
-                h("div", { className: "st-sub" }, "改动即时生效并写入 $DSH_HOME/godot-creator-ui/config.json；开关不改变工具面。"),
-                error !== null ? h("div", { className: "st-err" }, error) : null,
-                (state.fields || []).map((field) => h(SettingsRow, { key: field.key, field, value: state.values === undefined ? undefined : state.values[field.key], onSave: save, busy })));
+            const configCard = error !== null
+                ? h("div", { className: "st-card" }, h("div", { className: "st-err" }, error))
+                : state === null || state.ok !== true
+                  ? h("div", { className: "st-card" }, h("div", { className: "st-sub" }, "读取中…"))
+                  : h("div", { className: "st-card" },
+                        h("div", { className: "st-title" }, "Godot 创作"),
+                        h("div", { className: "st-sub" }, "改动即时生效并写入 $DSH_HOME/godot-creator-ui/config.json；开关不改变工具面。"),
+                        error !== null ? h("div", { className: "st-err" }, error) : null,
+                        (state.fields || []).map((field) => h(SettingsRow, { key: field.key, field, value: state.values === undefined ? undefined : state.values[field.key], onSave: save, busy })));
+            return h("div", { className: "st-stack" }, configCard, h(GodotIntegrationCard));
         }
 
         function apply(ctx) {
@@ -492,11 +531,9 @@ window.__ModuleLoader__.load({
             ctx.slots.inject("conversation.session.header.actions", () =>
                 ctx.slots.register({ name: "conversation.session.header.actions", id: "godot-creator-ui-status", order: -5 }, () => h(GodotStatusChip)),
             );
-            ctx.slots.inject("settings.general.item", () =>
-                ctx.slots.register({ name: "settings.general.item", id: "godot-creator-ui-integration", order: 40 }, () => h(GodotIntegrationCard)),
-            );
-            // Client-side configuration section, same shape as 探索熔断: the knobs are the
-            // plugin's only user-editable settings and they act on the live host config.
+            // Plugin-owned settings section (same shape as 探索熔断 / meta-tools): settings
+            // fields and the Godot AI integration diagnostics card live together here, not in
+            // the generic General settings.
             ctx.slots.inject("settings.section", () =>
                 ctx.slots.register({ name: "settings.section", id: "godot-creator-ui", order: 645, label: "Godot 创作" }, () => h(GodotCreatorSettings)),
             );

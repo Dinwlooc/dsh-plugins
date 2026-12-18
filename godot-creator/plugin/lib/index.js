@@ -43,6 +43,7 @@ import { createGodotFilesTool } from "./godot-files.js";
 import { createGodotLaunchTool, createGodotTroubleshootTool, LAUNCH_DEFAULTS, EDITOR_DEFAULTS, TOOL_SURFACE_DEFAULTS } from "./godot-ops.js";
 import { createAutotest } from "./autotest.js";
 import { overlayStored, handleSettings } from "./settings.js";
+import { releaseOrphanGodotAiProcesses } from "./process-release.js";
 
 export const name = "godot-creator-ui";
 // `tools` is a base-layer service: present in every profile.
@@ -50,6 +51,7 @@ export const inject = ["webServer", "tools"];
 
 const STATUS_PATH = "/api/godot-creator/status";
 const CONFIG_PATH = "/api/godot-creator/config";
+const PROCESS_RELEASE_PATH = "/api/godot-creator/processes/release";
 const PRESET_ID = "godot-creator";
 /** Package identity doubles as the settings directory name under $DSH_HOME. */
 const PLUGIN_ID = "godot-creator-ui";
@@ -990,6 +992,30 @@ export function apply(ctx, config) {
         });
         return () => disposeRoute();
     }, "godot-creator-ui: settings route");
+
+    // Owner-triggered cleanup of orphaned godot-ai MCP process chains (the DSH stdio
+    // client cannot reap grandchildren on Windows). Only chains whose root parent has
+    // exited are terminated; the active chain and this DSH process are left alone.
+    ctx.effect(() => {
+        const disposeRoute = ctx.webServer.register({
+            kind: "exact",
+            path: PROCESS_RELEASE_PATH,
+            handler: async (req, res) => {
+                try {
+                    assertTrustedRequest(req);
+                    if (req.method !== "POST") {
+                        sendJson(res, 405, { ok: false, error: "method not allowed" });
+                        return;
+                    }
+                    const result = await releaseOrphanGodotAiProcesses();
+                    sendJson(res, result.ok === true ? 200 : 500, result);
+                } catch (error) {
+                    sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error), released: [], failed: [], remaining: [] });
+                }
+            },
+        });
+        return () => disposeRoute();
+    }, "godot-creator-ui: process release route");
 
     ctx.effect(() => {
         const disposeRoute = ctx.webServer.register({

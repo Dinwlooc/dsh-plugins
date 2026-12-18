@@ -15,7 +15,7 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 | 界面件 | 挂载点 | 内容 |
 |---|---|---|
 | 状态芯片 | `conversation.session.header.actions` | 状态点 + `Godot` + `MCP N/32` 占用读数 + `项目 · 场景`；悬停看诊断（前两行为 MCP 连接与占用），点击刷新 |
-| 集成诊断卡 | `settings.general.item` | 后端版本/工具面、attach 协议、MCP 服务版本、会话列表、检查时间；同时渲染设置字段 |
+| 设置页「Godot 创作」 | `settings.section` | 插件自有设置界面：设置字段与集成诊断卡（后端版本/工具面、attach 协议、MCP 服务版本、会话列表、检查时间），卡内「释放进程」按钮按 Owner 点击清理父进程已退出的 godot-ai 残留进程链 |
 
 状态点：`ready` / `playing`（呼吸）/ `warn`（无编辑器）/ `offline`（不可达）/ `denied`（缺凭证）/ `pending`。
 
@@ -82,6 +82,7 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 
 - `GET /api/godot-creator/status`：返回 Godot AI 集成状态快照（供芯片与诊断卡渲染）。
 - `GET/POST /api/godot-creator/config`：读取或写入 Web 设置字段，持久化到 `$DSH_HOME/godot-creator-ui/config.json`。
+- `POST /api/godot-creator/processes/release`：终止父进程已退出的 godot-ai 残留进程链（如 Windows 上 DSH 关闭 MCP 后遗留的 `godot_ai` 后代），保留仍挂在活跃父链上的 MCP 进程；返回 `released`、`active`、`remaining` 与 `failed`，仅接受同源请求。
 - 设置字段：`autotest`（自动检测开关；关闭后仍可手动调 `godot_check`）、`godotFilesFindLimit`（`find`/`class` 单次默认列出上限）、`godotFilesMembersLimit`（`doc` 成员上限）、`godotExe`（可执行文件路径覆盖；留空走配置/扫描）、`godotScanRoots`（扫描根目录，分号分隔）、`noticeChannel`（`context`=`developer/message`，`user`=`user/message`）。
 - host 配置默认值：`host=127.0.0.1`、`port` 由配置/发现/`fallbackPort=8000` 决定、`statusPath=/godot-ai/status`、`mcpPath=/mcp`、`sessionTool=session_manage`、`serverName=godot-ai`、`discoverTtlMs=60000`、`capabilityTtlMs=60000`、`sessionLimitBackoffMs=60000`、`leaseCapacity=32`、`cacheTtlMs=1500`；`dshHome`、`capabilityDir` 可覆盖默认探测位置（`capabilityDir=""` 关闭凭证查找）。
 
@@ -100,6 +101,7 @@ plugin/
    ├─ autotest.js    # godot_check 自动/手动自检
    ├─ godot-exe.js   # Godot 可执行文件解析与文件系统扫描
    ├─ godot-ops.js   # godot_launch 与 godot_troubleshoot 工具
+   ├─ process-release.js # 清理父进程已退出的 godot-ai 残留进程链
    └─ settings.js    # 设置持久化与 HTTP 端点
 ├─ skills/godot-ai-orchestration/  # 随包分发的技能，激活时同步到 $DSH_HOME/skills
 ```
@@ -119,11 +121,11 @@ plugin_manager(action="install_bundle", target="<仓库根>/dsh-plugins/godot-cr
 已安装后改内容用 `set_bundle` 关闭再启用；不行再重启 DSH。
 
 ```bash
-node test/audit.mjs            # 79 passed, 0 failed
+node test/audit.mjs            # 81 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
-node test/godot-ops.test.mjs   # RESULT godot-ops: pass=54 fail=0
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=59 fail=0
 node test/tool-cost.mjs        # 成本量级报告
 ```
 
@@ -140,7 +142,7 @@ DSH bundle: turns Godot AI connection status into two persistent UI pieces and r
 | Piece | Slot | Content |
 |---|---|---|
 | Status chip | `conversation.session.header.actions` | Status dot + `Godot` + `MCP N/32` occupancy reading + `project · scene`; hover shows diagnostics (first two lines are MCP connection and occupancy), click refreshes |
-| Diagnostics card | `settings.general.item` | Backend version/tool face, attach protocol, MCP service version, session list, check time; also renders settings fields |
+| Settings section `Godot 创作` | `settings.section` | Plugin-owned settings UI: settings fields plus the integration diagnostics card (backend version/tool face, attach protocol, MCP service version, session list, check time); the card's `释放进程` button lets the Owner clean up orphaned godot-ai process chains whose root parent has exited |
 
 Status dots: `ready` / `playing` (breathing) / `warn` (no editor) / `offline` (unreachable) / `denied` (missing credential) / `pending`.
 
@@ -207,6 +209,7 @@ The port is discovered from the addon's built-in DSH configuration (`mcp-godot-a
 
 - `GET /api/godot-creator/status`: returns the Godot AI integration snapshot rendered by the chip and diagnostics card.
 - `GET/POST /api/godot-creator/config`: reads or writes Web settings fields, persisted at `$DSH_HOME/godot-creator-ui/config.json`.
+- `POST /api/godot-creator/processes/release`: terminates orphaned godot-ai process chains whose root parent has exited (for example `godot_ai` descendants left behind after DSH closes MCP on Windows) while preserving MCP processes still anchored to an active parent chain; returns `released`, `active`, `remaining` and `failed`, and only accepts same-origin requests.
 - Settings fields: `autotest` (auto-check switch; manual `godot_check` still works when off), `godotFilesFindLimit` (default listing cap for `find`/`class`), `godotFilesMembersLimit` (member cap for `doc`), `godotExe` (executable path override; empty falls through to config/scan), `godotScanRoots` (scan roots, semicolon-separated), `noticeChannel` (`context`=`developer/message`, `user`=`user/message`).
 - Host config defaults: `host=127.0.0.1`, `port` from config/discovery/`fallbackPort=8000`, `statusPath=/godot-ai/status`, `mcpPath=/mcp`, `sessionTool=session_manage`, `serverName=godot-ai`, `discoverTtlMs=60000`, `capabilityTtlMs=60000`, `sessionLimitBackoffMs=60000`, `leaseCapacity=32`, `cacheTtlMs=1500`; `dshHome` and `capabilityDir` override discovery locations (`capabilityDir=""` disables credential lookup).
 
@@ -225,6 +228,7 @@ plugin/
    ├─ autotest.js    # automatic/manual godot_check
    ├─ godot-exe.js   # Godot executable resolution and filesystem scan
    ├─ godot-ops.js   # godot_launch and godot_troubleshoot tools
+   ├─ process-release.js # releases orphaned godot-ai process chains
    └─ settings.js    # settings persistence and HTTP endpoint
 ├─ skills/godot-ai-orchestration/  # bundled skill, provisioned to $DSH_HOME/skills on activation
 ```
@@ -244,10 +248,10 @@ plugin_manager(action="install_bundle", target="<repo root>/dsh-plugins/godot-cr
 After changing an installed bundle, disable then re-enable it with `set_bundle`; restart DSH if that fails.
 
 ```bash
-node test/audit.mjs            # 79 passed, 0 failed
+node test/audit.mjs            # 81 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
-node test/godot-ops.test.mjs   # RESULT godot-ops: pass=54 fail=0
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=59 fail=0
 node test/tool-cost.mjs        # cost magnitude report
 ```
