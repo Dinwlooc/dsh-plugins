@@ -48,7 +48,6 @@ godot-creator/
 │  │  └─ sections/*.md         # 12 个领域分节
 │  └─ README.md
 ├─ workflows/catalog.json       # 流程模板权威数据源
-├─ SKILLS.md                    # 技能层契约与来源策略
 └─ THIRD_PARTY_NOTICES.md       # 归属与许可
 ```
 
@@ -81,6 +80,9 @@ plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled
 | 领域技能 | `skills/godot-ai-orchestration/` 下的 `SKILL.md` 或 `sections/*.md` | 无需重装（目录直接被引用） |
 | 流程模板 | 只改 `workflows/catalog.json` | 仅在模板 id/名称/输入清单变化时同步技能索引分节 |
 | Godot AI 升级 | 核对 `SKILL.md` 的工具路由与验证基线 | 跑一次编辑器状态读取确认工具面 |
+
+- 技能 frontmatter 须含 `name`（kebab-case）与 `description`；未知键会被忽略。技能只从顶层 `<name>/SKILL.md` 发现，正文按需加载。
+- 技能与流程模板的上游来源、版本基线与归属许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；升级时比对上游后回写技能，并同步 `workflows/catalog.json`。
 
 #### 卸载
 
@@ -147,7 +149,6 @@ godot-creator/
 │  │  └─ sections/*.md         # 12 domain sections
 │  └─ README.md
 ├─ workflows/catalog.json       # authoritative workflow data
-├─ SKILLS.md                    # skill-layer contract and source policy
 └─ THIRD_PARTY_NOTICES.md       # attribution and licenses
 ```
 
@@ -180,6 +181,9 @@ plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled
 | Domain skills | `SKILL.md` or `sections/*.md` under `skills/godot-ai-orchestration/` | No reinstall needed (directory is referenced directly) |
 | Workflow templates | Edit only `workflows/catalog.json` | Sync the skill index section only when template id/name/inputs change |
 | Godot AI upgrade | Check tool routing and verification baseline in `SKILL.md` | Read editor state once to confirm the tool surface |
+
+- Skill frontmatter requires `name` (kebab-case) and `description`; unknown keys are ignored. Skills are discovered only from top-level `<name>/SKILL.md`, with bodies loaded on demand.
+- Upstream sources, version baselines and licenses for skills and workflow templates are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); on upgrade compare upstream, update the skills, and keep `workflows/catalog.json` in sync.
 
 #### Uninstall
 
