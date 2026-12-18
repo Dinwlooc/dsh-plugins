@@ -60,6 +60,7 @@ node dsh-release-notes/test/run.mjs        # RESULT dsh-release-notes: pass=22 f
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0
 node prompt-presets/test/client-units.mjs  # RESULT prompt-presets units: pass=37 fail=0
 node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=154 fail=0
+node test/version-declarations.test.mjs     # RESULT version-declarations: pass=29 fail=0
 ```
 
 `meta-tools`：在 `meta-tools/` 下运行 `pnpm test`（或 `npm test`），各套件当前全部通过（peer 4/4、sdk-trim 19/19、run 30、tool-search 46/46、tool-lib 29、kb 8、seat 注册表、seat-presets 35、describe-augment 13）；附加套件 attention-tool 11、memory 40、names-only 5、skill-visibility 6 也全部通过。
@@ -134,11 +135,12 @@ node dsh-release-notes/test/run.mjs        # RESULT dsh-release-notes: pass=22 f
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0
 node prompt-presets/test/client-units.mjs  # RESULT prompt-presets units: pass=37 fail=0
 node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=154 fail=0
+node test/version-declarations.test.mjs     # RESULT version-declarations: pass=29 fail=0
 ```
 
 `meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 19/19, run 30, tool-search 46/46, tool-lib 29, kb 8, seat registry, seat-presets 35, describe-augment 13); extra suites attention-tool 11, memory 40, names-only 5 and skill-visibility 6 also pass.
 
-`godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (79 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=54), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
+`godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (81 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=59), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
 
 `tools/session-repair` has no test suite.
 
