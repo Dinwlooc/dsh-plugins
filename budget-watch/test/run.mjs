@@ -51,16 +51,15 @@ apply(ctx, { thresholds: [0.6, 1.0], homeDir: home, remindUnregistered: false, a
     };
 }
 
-function agentWith(id) {
+function agentWith(id, header = null) {
     const events = [];
-    return {
+    const session = {
         id,
-        session: {
-            id,
-            events,
-            append(type, data, opts) { events.push({ type, data, opts }); },
-        },
+        events,
+        append(type, data, opts) { events.push({ type, data, opts }); },
     };
+    if (header !== null) session.header = header;
+    return { id, session };
 }
 
 async function meter(stream, sessionId, u) {
@@ -707,6 +706,116 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     const notice = agent.session.events.find((e) => JSON.stringify(e).includes('auto-registered'));
     check('auto-register notice follows noticeChannel (user)', notice && notice.type === 'user/message', JSON.stringify(agent.session.events.map((e) => e.type)));
 }
+// 35) 子代理警告文案默认让父模型拨款；可配置为与主模型相同的 Owner 文案
+{
+    const { request, register, stream } = makeEnv(home);
+    const child = agentWith('schild-warn', { origin: 'subagent', parentSession: 'sparent-warn', delegationDepth: 1 });
+    await register.execute({ tokens: 1000 }, { agent: child });
+    await meter(stream, 'schild-warn', usage(700));
+    await runRequest(request, child, { turn: 1, step: 1 });
+    const txt = child.session.events[0]?.data?.message?.content?.[0]?.text || '';
+    check('subagent warning asks the parent agent for a grant',
+        /ask your parent agent to grant more budget/.test(txt) && !/Owner/.test(txt), txt);
+
+    const { request: rStop, register: regStop, stream: sStop } = makeEnv(home);
+    const stopChild = agentWith('schild-stop', { origin: 'subagent', parentSession: 'sparent-stop', delegationDepth: 1 });
+    await regStop.execute({ tokens: 1000 }, { agent: stopChild });
+    await meter(sStop, 'schild-stop', usage(1100));
+    await runRequest(rStop, stopChild, { turn: 1, step: 1 });
+    const stopTxt = stopChild.session.events[0]?.data?.message?.content?.[0]?.text || '';
+    check('subagent stop warning tells it to ask the parent agent',
+        /report status and remaining work to your parent agent and ask it to grant more budget/.test(stopTxt), stopTxt);
+
+    const { request: rOwner, register: regOwner, stream: sOwner } = makeEnv(home, { subagentWarnTarget: 'owner' });
+    const ownerChild = agentWith('schild-owner', { origin: 'subagent', parentSession: 'sparent-owner', delegationDepth: 1 });
+    await regOwner.execute({ tokens: 1000 }, { agent: ownerChild });
+    await meter(sOwner, 'schild-owner', usage(700));
+    await runRequest(rOwner, ownerChild, { turn: 1, step: 1 });
+    const ownerTxt = ownerChild.session.events[0]?.data?.message?.content?.[0]?.text || '';
+    check('subagentWarnTarget=owner keeps the main Owner wording',
+        /ask the Owner instead of guessing/.test(ownerTxt), ownerTxt);
+}
+
+// 36) 子代理冷启动自动发放：默认取父会话剩余额度与设定值的较大值；可关闭改回设定值
+{
+    const { request, register, status } = makeEnv(home, { autoRegister: true, autoRegisterTokens: 1000 });
+    const parent = agentWith('sparent-grant');
+    await register.execute({ tokens: 5000 }, { agent: parent });
+    const child = agentWith('schild-grant', { origin: 'subagent', parentSession: 'sparent-grant', delegationDepth: 1 });
+    await runRequest(request, child, { turn: 1, step: 1 });
+    let out = await status.execute({}, { agent: child });
+    check('subagent cold start takes parent remaining when larger than the configured amount',
+        /granted=5\.0k/.test(out.split('\n')[0]), out.split('\n')[0]);
+
+    const low = makeEnv(home, { autoRegister: true, autoRegisterTokens: 1000 });
+    const lowParent = agentWith('sparent-low');
+    await low.register.execute({ tokens: 500 }, { agent: lowParent });
+    const lowChild = agentWith('schild-low', { origin: 'subagent', parentSession: 'sparent-low', delegationDepth: 1 });
+    await runRequest(low.request, lowChild, { turn: 1, step: 1 });
+    out = await low.status.execute({}, { agent: lowChild });
+    check('subagent cold start never goes below the configured amount',
+        /granted=1\.0k/.test(out.split('\n')[0]), out.split('\n')[0]);
+
+    const fixed = makeEnv(home, { autoRegister: true, autoRegisterTokens: 1000, subagentStartFromParent: false });
+    const fixedParent = agentWith('sparent-fixed');
+    await fixed.register.execute({ tokens: 5000 }, { agent: fixedParent });
+    const fixedChild = agentWith('schild-fixed', { origin: 'subagent', parentSession: 'sparent-fixed', delegationDepth: 1 });
+    await runRequest(fixed.request, fixedChild, { turn: 1, step: 1 });
+    out = await fixed.status.execute({}, { agent: fixedChild });
+    check('subagentStartFromParent=false always uses the configured amount',
+        /granted=1\.0k/.test(out.split('\n')[0]), out.split('\n')[0]);
+}
+
+// 37) 子代理消耗透传父会话，父会话状态给出子代理总占比与逐子代理占比
+{
+    const { request, register, stream, status } = makeEnv(home, { autoRegister: true, autoRegisterTokens: 1000 });
+    const parent = agentWith('sparent-flow');
+    await register.execute({ tokens: 1000 }, { agent: parent });
+    await meter(stream, 'sparent-flow', usage(100));
+    const childA = agentWith('schild-a', { origin: 'subagent', parentSession: 'sparent-flow', delegationDepth: 1 });
+    await runRequest(request, childA, { turn: 1, step: 1 });
+    await meter(stream, 'schild-a', usage(200));
+    const childB = agentWith('schild-b', { origin: 'subagent', parentSession: 'sparent-flow', delegationDepth: 1 });
+    await runRequest(request, childB, { turn: 1, step: 1 });
+    await meter(stream, 'schild-b', usage(100));
+    const plain = await status.execute({}, { agent: parent });
+    check('default parent status stays compact without the breakdown',
+        !/subagents:/.test(plain), plain);
+    const out = await status.execute({ breakdown: true }, { agent: parent });
+    check('child spend is passed through to the parent ledger',
+        /used=400\b/.test(out.split('\n')[0]) && /granted=1\.0k/.test(out.split('\n')[0]), out);
+    check('parent status shows subagent share and per-child breakdown',
+        /subagents: 75% of used \(schild-a 50%, schild-b 25%\)/.test(out), out);
+    const led = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'sparent-flow.json'), 'utf8'));
+    check('parent ledger records per-child attribution',
+        led.subagents['schild-a'].used === 200 && led.subagents['schild-b'].used === 100, JSON.stringify(led.subagents));
+}
+
+// 38) 子代理默认关闭超量自动补发；autoRegisterSubagents=true 可重新打开
+{
+    const { request, register, stream, status } = makeEnv(home, { autoRegister: true, autoRegisterTokens: 1000 });
+    const parent = agentWith('sparent-dry');
+    await register.execute({ tokens: 10000 }, { agent: parent });
+    const child = agentWith('schild-dry', { origin: 'subagent', parentSession: 'sparent-dry', delegationDepth: 1 });
+    await runRequest(request, child, { turn: 1, step: 1 });
+    await meter(stream, 'schild-dry', usage(20000));
+    for (let t = 2; t <= 5; t++) await runRequest(request, child, { turn: t, step: 1 });
+    let out = await status.execute({}, { agent: child });
+    check('subagent dry-round auto top-up stays off by default',
+        /granted=10\.0k/.test(out.split('\n')[0]), out.split('\n')[0]);
+
+    const on = makeEnv(home, { autoRegister: true, autoRegisterTokens: 1000, autoRegisterSubagents: true });
+    const onParent = agentWith('sparent-dry-on');
+    await on.register.execute({ tokens: 10000 }, { agent: onParent });
+    const onChild = agentWith('schild-dry-on', { origin: 'subagent', parentSession: 'sparent-dry-on', delegationDepth: 1 });
+    await runRequest(on.request, onChild, { turn: 1, step: 1 });
+    await meter(on.stream, 'schild-dry-on', usage(20000));
+    for (let t = 2; t <= 5; t++) await runRequest(on.request, onChild, { turn: t, step: 1 });
+    out = await on.status.execute({}, { agent: onChild });
+    check('autoRegisterSubagents=true re-enables subagent top-up',
+        /granted=1\.0k/.test(out.split('\n')[0]) && /used=0\b/.test(out.split('\n')[0]), out.split('\n')[0]);
+}
+
 // 34) 前端：口径徽标在三态下可读（价表就绪 / 过期 / 未加载 / 回退计数）
 function loadClientHalf(payload) {
     const file = new URL('../client.js', import.meta.url);

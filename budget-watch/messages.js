@@ -9,14 +9,23 @@ export const MESSAGES = Object.freeze({
     warnAccelerateFirst:
         '[budget-watch] {pct} of the budget is used ({used}/{granted}). Compress steps: batch calls, '
         + 'cut exploration, ask the Owner instead of guessing.',
+    warnAccelerateSubagentFirst:
+        '[budget-watch] {pct} of the budget is used ({used}/{granted}). Compress steps: batch calls, '
+        + 'cut exploration, ask your parent agent to grant more budget instead of guessing.',
     warnStopFirst:
         '[budget-watch] Budget exhausted ({pct}, {used}/{granted}). Stop file output: report status and '
         + 'remaining work to the Owner, then wait for a new grant.',
+    warnStopSubagentFirst:
+        '[budget-watch] Budget exhausted ({pct}, {used}/{granted}). Stop file output: report status and '
+        + 'remaining work to your parent agent and ask it to grant more budget, then wait for the grant.',
+    warnThresholdSubagentFirst:
+        '[budget-watch] {pct} of the budget is used ({used}/{granted}). Prepare to wrap up; ask your parent agent if you need more budget.',
     // 之后越线：只报位置，不给建议。
     noticeBrief: '[budget-watch] Budget {pct} used ({used}/{granted}).',
     statusUnregistered:
         '[budget-watch] No budget registered; this session has used {total} tok. Call budget_register(tokens=...) after a grant.',
     statusRegistered: '[budget-watch] granted={granted} used={used} remaining={remaining} pct={pct}',
+    statusSubagents: 'subagents: {pct} of used ({parts})',
     statusRatesFallback: '[budget-watch] Rates unavailable for {calls} call(s): cache reads weigh 0, output weighs 2 (fallback ratios). Budget numbers are approximate.',
     statusWarning: 'warn: {warnings}',
     errSessionIdInvalid: 'sessionId invalid: letters, digits and . _ : - only',

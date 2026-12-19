@@ -14,3 +14,7 @@
         # 阈值：60% 压缩步数提醒，100% 中止文件输出提醒。
         autoRegister: true
         autoRegisterTokens: 100000
+        # 多智能体协作：子代理默认不自动补发；首次发放取父余额与设定值的较大值；警告指向父模型。
+        autoRegisterSubagents: false
+        subagentStartFromParent: true
+        subagentWarnTarget: parent

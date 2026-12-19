@@ -115,6 +115,8 @@ export const Config = Schema.object({
     themes: Schema.dict(Schema.object({ taskTypes: Schema.array(Schema.string()) })).volatile(),
     // v1.0.0: subagent transport provider used by meta_seat dispatch (OWLE dispatch, no preset mode).
     seatProvider: Schema.string().default("spawn"),
+    // Business skill root for seat skill presets; relative paths resolve under `.dsh`.
+    seatSkillsDir: Schema.string().default("business-skills"),
 });
 
 const ROUTE_SECTION = {
@@ -178,7 +180,10 @@ ctx.effect(() => ctx.tools.register(createMetaConfigTool(ctx, cfg)), "dsh-meta-t
     ctx.effect(() => {
         const ensure = (dir) => {
             try {
-                if (typeof dir === "string" && dir !== "") installSeatPresets(ctx, join(dir, ".dsh"));
+                if (typeof dir === "string" && dir !== "") {
+                    installSeatPresets(ctx, join(dir, ".dsh"), { seatSkillsDir: cfg.seatSkillsDir })
+                        .catch((error) => { try { ctx.logger?.warn?.("dsh-meta-tools: seat presets unavailable: " + (error?.message ?? error)); } catch { /* best-effort */ } });
+                }
             } catch (error) {
                 try { ctx.logger?.warn?.("dsh-meta-tools: seat presets unavailable: " + (error?.message ?? error)); } catch { /* best-effort */ }
             }
@@ -354,4 +359,5 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'custToolPython', type: 'string', label: 'python 解释器', hint: 'run 执行 .py 工具时用的可执行名。' },
     { key: 'custToolSharedDirs', type: 'string', label: '工具库公共区目录名', hint: '跨类型工具的目录名（逗号分隔）；顶层既不是注册任务类型也不是公共区的，会在列表里标为未归类。' },
     { key: 'seatProvider', type: 'string', label: '席位调遣传输', hint: 'meta_seat dispatch 调用的 subagents.startActivation provider 名，默认 spawn。' },
+    { key: 'seatSkillsDir', type: 'string', label: '席位业务技能目录', hint: '相对 .dsh 的目录名，或绝对路径；席位声明 skills 时只从该目录的隔离技能提供者读取。' },
 ]);

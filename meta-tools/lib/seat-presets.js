@@ -21,6 +21,8 @@
  *   - the seat body (SEAT.md) is mounted as the preset persona prefix, so a child
  *     started under `seat-<id>` gets its unique prompt from the composition.
  */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { listSeats, readSeat } from "./seats.js";
 
 /** Prefix that keeps seat presets apart from the shipped `standard`/`ptc` ones. */
@@ -49,6 +51,13 @@ const TOOL_WEB = {
 const TOOL_BASH = { id: "tool-bash", name: "@deepseek-ai/dsh-tool-bash" };
 /** Rows for ask_user_question. */
 const TOOL_ASK_USER = { id: "tool-ask-user", name: "@deepseek-ai/dsh-tool-ask-user" };
+/** Skill catalog rows mounted only by seats that declare business skills. */
+const TOOL_SKILL_FS = { id: "skill-filesystem", name: "@deepseek-ai/dsh-skill-filesystem" };
+const TOOL_SKILL = { id: "tool-skill", name: "@deepseek-ai/dsh-tool-skill" };
+/** Preset-row plugin that gates unlockable tools until their skill loads. */
+export const SEAT_POLICY_ROW = { id: "seat-skill-policy", name: "@dinwlooc/dsh-meta-tools/seat-policy" };
+const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SEAT_TOOL_NAME_RE = /^[a-z][a-z0-9_-]{0,40}$/;
 
 /**
  * Root registry that makes the seat's face `run_code` plus generated declarations.
@@ -193,6 +202,43 @@ export function rowsForTools(tools) {
     return { rows, unmapped, accepted: [...accepted] };
 }
 
+/** Read a skill name from a SKILL.md frontmatter, falling back to the directory name. */
+function skillNameFromFile(file, fallback) {
+    try {
+        const text = readFileSync(file, "utf8").replace(/^\uFEFF+/, "");
+        const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+        if (block !== null) {
+            const name = /^name:\s*['"]?([^'"\r\n]+)['"]?\s*$/m.exec(block[1]);
+            const value = name !== null ? name[1].trim() : "";
+            if (SKILL_NAME_RE.test(value)) return value;
+        }
+    } catch { /* fall back to the folder name */ }
+    return SKILL_NAME_RE.test(fallback) ? fallback : "";
+}
+
+/** Names of business skills discoverable under skillsDir (bundle SKILL.md or flat <name>.md). */
+export function listBusinessSkillNames(skillsDir) {
+    let entries;
+    try { entries = readdirSync(skillsDir, { withFileTypes: true }); } catch { return []; }
+    const names = [];
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const bundle = join(skillsDir, entry.name, "SKILL.md");
+        const flat = join(skillsDir, entry.name, entry.name + ".md");
+        const file = existsSync(bundle) ? bundle : existsSync(flat) ? flat : "";
+        if (file === "") continue;
+        const name = skillNameFromFile(file, entry.name);
+        if (name !== "") names.push(name);
+    }
+    return [...new Set(names)].sort();
+}
+
+/** Resolve the business skill root from a seat-preset build option. */
+export function seatSkillsDirOf(options = {}) {
+    const raw = typeof options.skillsDir === "string" && options.skillsDir !== "" ? options.skillsDir : "business-skills";
+    return isAbsolute(raw) ? raw : join(typeof options.libRoot === "string" ? options.libRoot : "", raw);
+}
+
 /**
  * Build one preset definition per seat that declares tools.
  * @param seats seats as returned by listSeats()
@@ -203,12 +249,46 @@ export function buildSeatPresets(seats, options = {}) {
     const orderBase = Number.isInteger(options.orderBase) ? options.orderBase : 40;
     const definitions = [];
     const skipped = [];
+    const skillsDir = seatSkillsDirOf(options);
+    let businessNames;
+    const allBusinessNames = () => {
+        if (businessNames === undefined) businessNames = listBusinessSkillNames(skillsDir);
+        return businessNames;
+    };
     for (const seat of Array.isArray(seats) ? seats : []) {
         const id = typeof seat?.id === "string" ? seat.id : "";
-        const tools = Array.isArray(seat?.tools) ? seat.tools : [];
-        if (id === "" || tools.length === 0) { skipped.push({ id, reason: "no tools declared" }); continue; }
+        const baseTools = Array.isArray(seat?.tools) ? seat.tools.filter((name) => typeof name === "string" && name !== "") : [];
+        const skills = Array.isArray(seat?.skills) ? seat.skills.filter((name) => typeof name === "string" && SKILL_NAME_RE.test(name)) : [];
+        const skillUnlocks = seat?.skillUnlocks !== null && typeof seat?.skillUnlocks === "object" && !Array.isArray(seat.skillUnlocks) ? seat.skillUnlocks : {};
+        const visibleSkills = new Set(skills);
+        const unlockedTools = [...new Set(Object.entries(skillUnlocks)
+            .filter(([skill]) => visibleSkills.has(skill))
+            .flatMap(([, value]) => (Array.isArray(value) ? value : []))
+            .filter((name) => typeof name === "string" && SEAT_TOOL_NAME_RE.test(name)))];
+        const tools = [...new Set([...baseTools, ...unlockedTools])];
+        if (id === "" || (tools.length === 0 && skills.length === 0)) { skipped.push({ id, reason: "no tools declared" }); continue; }
         const { rows, unmapped } = rowsForTools(tools);
-        if (rows.length === 0) { skipped.push({ id, reason: "no row maps the declared tools", unmapped }); continue; }
+        if (rows.length === 0 && skills.length === 0) { skipped.push({ id, reason: "no row maps the declared tools", unmapped }); continue; }
+        const skillRows = [];
+        if (skills.length > 0) {
+            const allowed = new Set(skills);
+            const known = new Set([...allBusinessNames(), ...(Array.isArray(options.globalSkills) ? options.globalSkills : [])]);
+            const excludedSkills = [...known].filter((name) => !allowed.has(name)).sort();
+            const locked = {};
+            for (const [skill, value] of Object.entries(skillUnlocks)) {
+                if (!allowed.has(skill)) continue;
+                for (const tool of Array.isArray(value) ? value : []) {
+                    if (typeof tool !== "string" || !SEAT_TOOL_NAME_RE.test(tool) || baseTools.includes(tool)) continue;
+                    const owners = locked[tool] ?? (locked[tool] = []);
+                    if (!owners.includes(skill)) owners.push(skill);
+                }
+            }
+            skillRows.push(
+                { ...TOOL_SKILL_FS, config: { providerName: "seat-" + id + "-skills", includeDefaultRoots: false, customSkillDirs: [skillsDir] } },
+                { ...TOOL_SKILL, config: { excludedSkills } },
+                { ...SEAT_POLICY_ROW, config: { skills, locked } },
+            );
+        }
         const seatBody = seatBodyOf(seat, options);
         const description = typeof seat.description === "string" && seat.description !== ""
             ? seat.description.slice(0, 180)
@@ -218,7 +298,7 @@ export function buildSeatPresets(seats, options = {}) {
             name: "席位 · " + id,
             description,
             order: orderBase + definitions.length,
-            plugins: [...baseRows(seatBody).map((row) => cloneRow(row)), ...rows, { ...TOOL_PTC }],
+            plugins: [...baseRows(seatBody).map((row) => cloneRow(row)), ...rows, ...skillRows, { ...TOOL_PTC }],
             // No model here: the host PresetDefinition has no such field, so the
             // seat's strength travels with the dispatch (OWLE 3.25).
             seatBodyMounted: seatBody !== "",
@@ -366,6 +446,17 @@ export function lastSeatPresetReport() {
 }
 
 /** Reads the registry from disk and registers; the apply() convenience entry. */
-export function installSeatPresets(ctx, libRootAbs) {
-    return registerSeatPresets(ctx, listSeats(libRootAbs), { libRoot: libRootAbs });
+export async function installSeatPresets(ctx, libRootAbs, options = {}) {
+    const seats = listSeats(libRootAbs);
+    const rawDir = typeof options.seatSkillsDir === "string" && options.seatSkillsDir !== "" ? options.seatSkillsDir : "business-skills";
+    const skillsDir = isAbsolute(rawDir) ? rawDir : join(libRootAbs, rawDir);
+    let globalSkills = [];
+    try {
+        const skills = ctx?.get?.("skills") ?? ctx?.skills;
+        if (typeof skills?.list === "function") {
+            const list = await skills.list({ cwd: dirname(libRootAbs) });
+            if (Array.isArray(list)) globalSkills = list.map((entry) => entry?.name).filter((name) => typeof name === "string" && name !== "");
+        }
+    } catch { /* no global skill layer: the isolated seat provider still works */ }
+    return registerSeatPresets(ctx, seats, { libRoot: libRootAbs, skillsDir, globalSkills });
 }

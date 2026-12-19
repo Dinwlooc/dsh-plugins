@@ -32,6 +32,11 @@ const DEFAULTS = Object.freeze({
     // 没有新的 budget_register，就在下一轮开头再自动登记一次。把「忘了发放」变成一次自动兜底。
     autoRegister: true,
     autoRegisterTokens: 100_000,
+    // 多智能体协作（Owner 2026-12-19）：子代理默认不做超量后的自动补发；冷启动按父会话剩余
+    // 额度与 autoRegisterTokens 的较大值发放；越线警告默认让子代理向父模型要拨款。
+    autoRegisterSubagents: false,
+    subagentStartFromParent: true,
+    subagentWarnTarget: 'parent',
     homeDir: '',
     debugProbe: false,
     // 提醒通道（Owner 2026-11-18）：context = developer/message 上下文注入行；
@@ -93,6 +98,9 @@ function normalizeConfig(raw) {
     if (cfg.thresholds.length === 0) cfg.thresholds = [...DEFAULT_THRESHOLDS];
 
     cfg.autoRegister = cfg.autoRegister !== false;
+    cfg.autoRegisterSubagents = cfg.autoRegisterSubagents === true;
+    cfg.subagentStartFromParent = cfg.subagentStartFromParent !== false;
+    cfg.subagentWarnTarget = cfg.subagentWarnTarget === 'owner' ? 'owner' : 'parent';
     // 通道枚举收口（Owner 2026-11-18）：只认 context 与 user。system 会改写系统提示、
     // 使前缀缓存整体失效，因此不是可选值——写错即退回默认，不静默放行。
     cfg.noticeChannel = cfg.noticeChannel === 'user' ? 'user' : 'context';
@@ -200,6 +208,8 @@ function ledgerFileFor(config, sessionId) {
 function emptyLedger(sessionId) {
     return {
         sessionId,
+        parentSession: null,
+        subagents: {},
         sessionTotal: 0,
         cost: { billed: 0, quota: 0, weighted: 0 },
         models: {},
@@ -372,11 +382,32 @@ function normalizeTask(value) {
     };
 }
 
+function normalizeSubagents(value) {
+    const out = {};
+    if (!value || typeof value !== 'object') return out;
+    for (const [id, raw] of Object.entries(value)) {
+        const sid = safeSessionId(id);
+        if (!sid || !raw || typeof raw !== 'object') continue;
+        const used = Number(raw.used);
+        const tokens = Number(raw.tokens);
+        const calls = Number(raw.calls);
+        out[sid] = {
+            used: Number.isFinite(used) && used >= 0 ? used : 0,
+            tokens: Number.isFinite(tokens) && tokens >= 0 ? tokens : 0,
+            calls: Number.isFinite(calls) && calls >= 0 ? Math.trunc(calls) : 0,
+            lastAt: typeof raw.lastAt === 'string' ? raw.lastAt : null,
+        };
+    }
+    return out;
+}
+
 function normalizeLedger(value, sessionId) {
     const base = emptyLedger(sessionId);
     if (!value || typeof value !== 'object') return base;
     return {
         sessionId,
+        parentSession: safeSessionId(value.parentSession),
+        subagents: normalizeSubagents(value.subagents),
         sessionTotal: Number.isSafeInteger(value.sessionTotal) && value.sessionTotal >= 0 ? value.sessionTotal : 0,
         cost: normalizeCost(value.cost),
         models: value.models && typeof value.models === 'object' ? { ...value.models } : {},
@@ -555,12 +586,49 @@ function sessionIdOf(agent) {
     return safeSessionId(agent?.session?.id) || 'unknown';
 }
 
+function headerOf(agent) {
+    const header = agent?.session?.header;
+    return header && typeof header === 'object' ? header : null;
+}
+
+/** 子代理判定：会话头 origin=subagent，或 delegationDepth>0。 */
+function isSubagentAgent(agent) {
+    const header = headerOf(agent);
+    if (!header) return false;
+    if (header.origin === 'subagent') return true;
+    const depth = Number(header.delegationDepth);
+    return Number.isFinite(depth) && depth > 0;
+}
+
+function parentSessionOf(agent) {
+    return safeSessionId(headerOf(agent)?.parentSession);
+}
+
+/** 把子会话账本与父会话关联（只写一次）。 */
+function linkSubagent(config, agent, ledger) {
+    if (!isSubagentAgent(agent)) return ledger;
+    const parent = parentSessionOf(agent);
+    if (parent && parent !== ledger.sessionId && ledger.parentSession !== parent) {
+        ledger.parentSession = parent;
+        saveLedger(config, ledger);
+    }
+    return ledger;
+}
+
+function parentRemainingOf(config, agent, ledger) {
+    const parentId = parentSessionOf(agent) || ledger.parentSession;
+    if (!parentId || parentId === ledger.sessionId) return 0;
+    const parent = peekLedger(config, parentId);
+    if (!parent || !parent.task) return 0;
+    return Math.max(0, parent.task.granted - usedOf(parent));
+}
+
 /**
  * 阈值文案分层（Owner 2026-11-18）：会话内首次越线给全文（含该做什么），
  * 之后只报预算到哪了——重复的建议每步都要付费，且被忽略一次就会被忽略到底。
  * @param used 已用折算量；granted 本次发放额；crossed 本次越过的阈值；first 是否首次提醒。
  */
-function warningText(used, granted, crossed = [], first = true) {
+function warningText(used, granted, crossed = [], first = true, subagent = false, target = 'parent') {
     const values = {
         used: fmtCount(used),
         granted: fmtCount(granted),
@@ -568,9 +636,10 @@ function warningText(used, granted, crossed = [], first = true) {
     };
     if (!first) return render(MESSAGES.noticeBrief, values);
     const top = Math.max(0, ...crossed);
-    if (top >= 1) return render(MESSAGES.warnStopFirst, values);
-    if (top >= 0.6) return render(MESSAGES.warnAccelerateFirst, values);
-    return render(MESSAGES.warnThresholdFirst, values);
+    const useSubagent = subagent && target !== 'owner';
+    if (top >= 1) return render(useSubagent ? MESSAGES.warnStopSubagentFirst : MESSAGES.warnStopFirst, values);
+    if (top >= 0.6) return render(useSubagent ? MESSAGES.warnAccelerateSubagentFirst : MESSAGES.warnAccelerateFirst, values);
+    return render(useSubagent ? MESSAGES.warnThresholdSubagentFirst : MESSAGES.warnThresholdFirst, values);
 }
 
 /** 千分位；0 与非法值都按 0 呈现，绝不显示 NaN。 */
@@ -685,7 +754,7 @@ function burnSummary(burn) {
     };
 }
 
-function statusText(ledger, config) {
+function statusText(ledger, config, breakdown = false) {
     const models = ledger.models && typeof ledger.models === 'object' ? ledger.models : {};
     const lines = [];
     if (!ledger.task) {
@@ -704,9 +773,25 @@ function statusText(ledger, config) {
     }
     const money = moneyLine(config, models, ledger.sessionTotal);
     if (money) lines.push(money);
+    const subagentLine = breakdown ? subagentStatusLine(ledger) : null;
+    if (subagentLine) lines.push(subagentLine);
     if (Number(ledger.ratesFallback) > 0) lines.push(render(MESSAGES.statusRatesFallback, { calls: ledger.ratesFallback }));
     if (Array.isArray(config.warnings) && config.warnings.length > 0) lines.push(render(MESSAGES.statusWarning, { warnings: config.warnings.join('; ') }));
     return lines.join('\n');
+}
+
+/** 父会话查询时给出子代理消耗占比与逐子代理占比（分母为当前发放区间已用预算）。 */
+function subagentStatusLine(ledger) {
+    const map = ledger.subagents && typeof ledger.subagents === 'object' ? ledger.subagents : {};
+    const rows = Object.entries(map)
+        .filter(([, row]) => row && Number(row.used) > 0)
+        .sort((a, b) => Number(b[1].used) - Number(a[1].used));
+    if (rows.length === 0) return null;
+    const used = usedOf(ledger);
+    if (!(used > 0)) return null;
+    const childUsed = rows.reduce((sum, [, row]) => sum + Number(row.used), 0);
+    const parts = rows.map(([id, row]) => shortSession(id) + ' ' + pctOf(Number(row.used), used)).join(', ');
+    return render(MESSAGES.statusSubagents, { pct: pctOf(childUsed, used), parts });
 }
 
 function resolveSessionId(args, exec) {
@@ -764,6 +849,7 @@ function applyGrant(ledger, tokens, note) {
         announced: {},
     };
     ledger.unregisteredNotified = true;
+    ledger.subagents = {};
     ledger.auto = { ...normalizeAuto(ledger.auto), overTurn: 0, dry: 0 };
     return ledger.task;
 }
@@ -775,7 +861,7 @@ function createRegisterTool(ctx, config) {
             'Register the token budget the Owner just granted (raw tokens; 1M = 1000000). Call once per grant. '
             + 'Every grant re-baselines from the current reading: granted = this grant, no top-up. '
             + 'Ledgers are per session (this call writes the calling session); pass sessionId only to target another session explicitly. '
-            + 'Meter = weighted miss-equivalents: every tier (cache read, cache miss, output, cache write) is folded through the price table, for direct-billed and plan models alike. Only an unknown model falls back to raw totals; sub-agent spend may leak in.',
+            + 'Meter = weighted miss-equivalents: every tier (cache read, cache miss, output, cache write) is folded through the price table, for direct-billed and plan models alike. Sub-agent spend is passed through to the parent ledger and attributed by child session.',
         parameters: {
             type: 'object',
             additionalProperties: false,
@@ -825,12 +911,14 @@ function createStatusTool(ctx, config) {
         name: 'budget_status',
         description:
             'One-session token clock: granted/used/remaining/pct for the task budget, plus one ¥ line. Read-only; defaults to the calling session. '
+            + 'Pass breakdown:true on a parent session to see what share of used budget came from which sub-agent sessions. '
             + 'Pass sessionId only to inspect another session (e.g. a sub-agent ledger). Check it before wrapping up or asking for more budget.',
         parameters: {
             type: 'object',
             additionalProperties: false,
             properties: {
                 sessionId: { type: 'string', description: 'Optional explicit session id. Omit to query the calling session (recommended).' },
+                breakdown: { type: 'boolean', description: 'Optional: include the sub-agent share of used budget and a per-child session breakdown.' },
             },
         },
         output: {
@@ -840,7 +928,7 @@ function createStatusTool(ctx, config) {
         async execute(args, exec) {
             const target = resolveSessionId(args, exec);
             if (target.error) return `[budget-watch] ${target.error}`;
-            return statusText(loadLedger(config, target.id), config);
+            return statusText(loadLedger(config, target.id), config, args?.breakdown === true);
         },
     };
 }
@@ -973,6 +1061,9 @@ export function panelState(config, sessionId) {
         config: {
             autoRegister: config.autoRegister !== false,
             autoRegisterTokens: config.autoRegisterTokens,
+            autoRegisterSubagents: config.autoRegisterSubagents === true,
+            subagentStartFromParent: config.subagentStartFromParent !== false,
+            subagentWarnTarget: config.subagentWarnTarget === 'owner' ? 'owner' : 'parent',
             thresholds: Array.isArray(config.thresholds) ? config.thresholds : [],
             dryRounds: AUTO_DRY_ROUNDS,
         },
@@ -1039,6 +1130,18 @@ export const SETTINGS_FIELDS = Object.freeze([
         ],
     },
     { key: 'remindUnregistered', type: 'boolean', label: '未登记提醒', hint: '没有预算登记时也提醒。' },
+    { key: 'autoRegisterSubagents', type: 'boolean', label: '子代理自动补发', hint: '子代理超量后连续两轮无登记时也自动补发；默认关。' },
+    { key: 'subagentStartFromParent', type: 'boolean', label: '子代理起点拨父余额', hint: '子代理首次自动发放取父会话可用余额与自动发放额度的较大值；关闭则总按自动发放额度。' },
+    {
+        key: 'subagentWarnTarget',
+        type: 'enum',
+        label: '子代理警告对象',
+        hint: 'parent=告知父模型给自己拨款（默认）；owner=与主模型一样告知 Owner。',
+        options: [
+            { value: 'parent', label: '父模型拨款（parent）' },
+            { value: 'owner', label: 'Owner 拨款（owner）' },
+        ],
+    },
     { key: 'debugProbe', type: 'boolean', label: '调试探针', hint: '额外诊断输出。' },
     { key: 'planModelHints', type: 'stringList', label: '套餐模型', hint: '模型名含这些子串时按套餐总量计费。' },
 ]);
@@ -1077,6 +1180,8 @@ export function apply(ctx, rawConfig) {
     ctx.on('agent/request', (payload, next) => {
         try {
             noteActiveSession(payload.agent);
+            const sid = sessionIdOf(payload.agent);
+            if (sid !== 'unknown') linkSubagent(config, payload.agent, loadLedger(config, sid));
             const autoText = autoBudgetOnRequest(config, payload.agent, payload.turn, payload.step);
             if (autoText !== null) emitNotice(payload.agent, payload.turn, payload.step, autoText, config.noticeChannel);
         } catch {
@@ -1124,13 +1229,18 @@ function autoBudgetOnRequest(config, agent, turn, step) {
     const sessionId = sessionIdOf(agent);
     if (sessionId === 'unknown') return null;
     const ledger = loadLedger(config, sessionId);
+    linkSubagent(config, agent, ledger);
     const auto = normalizeAuto(ledger.auto);
+    const subagent = isSubagentAgent(agent);
 
     // 规则 1：新会话，静默按默认额度登记。
     if (!ledger.task) {
         // 会话尚未开始就拨款：额度留到会话起点那次自动登记，避免在系统提示词前插一条通知。
         const pending = Number(auto.grantTokens);
-        const startTokens = Number.isSafeInteger(pending) && pending > 0 ? pending : config.autoRegisterTokens;
+        let startTokens = Number.isSafeInteger(pending) && pending > 0 ? pending : config.autoRegisterTokens;
+        if (!(Number.isSafeInteger(pending) && pending > 0) && subagent && config.subagentStartFromParent !== false) {
+            startTokens = Math.max(config.autoRegisterTokens, parentRemainingOf(config, agent, ledger));
+        }
         applyGrant(ledger, startTokens, 'auto: session start');
         auto.grantTokens = 0;
         auto.lastTurn = turn;
@@ -1138,6 +1248,9 @@ function autoBudgetOnRequest(config, agent, turn, step) {
         saveLedger(config, ledger);
         return null;
     }
+
+    // 子代理默认不做超量后的自动补发；打开 autoRegisterSubagents 才沿用主会话规则。
+    if (subagent && !config.autoRegisterSubagents) return null;
 
     if (turn === auto.lastTurn) return null; // 同一轮内的 step 不推进轮次计数
     auto.lastTurn = turn;
@@ -1208,7 +1321,7 @@ function noticeOnRequest(config, agent, turn, step) {
             + Math.max(0, ledger.cost.quota - base.quota);
         crossed = config.thresholds.filter((t) => used / ledger.task.granted >= t && !ledger.task.announced[String(t)]);
         // 首次越线给全文（含该做什么），此后只报位置——与探索熔断同一口径。
-        if (crossed.length > 0) text = warningText(used, ledger.task.granted, crossed, !ledger.task.noticeFullSent);
+        if (crossed.length > 0) text = warningText(used, ledger.task.granted, crossed, !ledger.task.noticeFullSent, isSubagentAgent(agent), config.subagentWarnTarget);
     } else if (config.remindUnregistered && ledger.sessionTotal > 0 && !ledger.unregisteredNotified) {
         text = render(MESSAGES.statusUnregistered, { total: fmt(ledger.sessionTotal) });
     }
@@ -1269,22 +1382,22 @@ async function* meterStream(config, options, upstream) {
                     const w = weightedOf(config, split.mix, key);
                     const folded = w !== null ? w : null;
                     if (folded !== null && usesFallback(config, key)) ledger.ratesFallback += 1;
-                    if (split.isPlan) {
-                        // 折算不可用（套餐价未收录）时退回原始总量：宁可高估，不假装免费。
-                        ledger.cost.quota += folded !== null ? folded : split.quota;
-                    }
-                    else {
-                        ledger.cost.billed += split.billed;
-                        if (folded !== null) ledger.cost.weighted += folded;
-                        // 未知模型（价目表与 models.dev 都没有）：按总量计，不折算（Owner 2026-11-06）。
-                        else ledger.cost.quota += split.quota;
-                    }
+                    const quotaInc = split.isPlan ? (folded !== null ? folded : split.quota) : (folded === null ? split.quota : 0);
+                    const weightedInc = split.isPlan ? 0 : (folded !== null ? folded : 0);
+                    const billedInc = split.isPlan ? 0 : split.billed;
+                    ledger.cost.quota += quotaInc;
+                    ledger.cost.weighted += weightedInc;
+                    ledger.cost.billed += billedInc;
                     // 峰值感知：这一次调用花了多少预算单位（与预算比较同一单位）。
                     const spend = split.isPlan ? (folded !== null ? folded : split.quota) : split.billed;
                     if (!Array.isArray(ledger.burn)) ledger.burn = [];
                     ledger.burn.push(spend);
                     if (ledger.burn.length > 12) ledger.burn.shift();
                     saveLedger(config, ledger);
+                    passSpendToAncestors(config, ledger, {
+                        quotaInc, weightedInc, billedInc, spend, split, key,
+                        fallback: folded !== null && usesFallback(config, key),
+                    });
                 } catch {
                     // 记账失败不打断流
                 }
@@ -1293,5 +1406,42 @@ async function* meterStream(config, options, upstream) {
         }
     } catch (error) {
         throw error;
+    }
+}
+
+/** 子代理消耗透传给父会话（可沿父链上溯），并按直属子会话记账。 */
+function passSpendToAncestors(config, spendingLedger, delta) {
+    let current = spendingLedger;
+    const seen = new Set([current.sessionId]);
+    while (current && current.parentSession && !seen.has(current.parentSession)) {
+        const parentId = current.parentSession;
+        const parent = loadLedger(config, parentId);
+        if (!parent || parent === current) break;
+        parent.sessionTotal = (Number(parent.sessionTotal) || 0) + delta.split.total;
+        parent.cost.quota = (Number(parent.cost.quota) || 0) + delta.quotaInc;
+        parent.cost.weighted = (Number(parent.cost.weighted) || 0) + delta.weightedInc;
+        parent.cost.billed = (Number(parent.cost.billed) || 0) + delta.billedInc;
+        parent.models = parent.models && typeof parent.models === 'object' ? parent.models : {};
+        const acc = normalizeMix(parent.models[delta.key]);
+        acc.hit += delta.split.mix.hit;
+        acc.miss += delta.split.mix.miss;
+        acc.out += delta.split.mix.out;
+        acc.write += delta.split.mix.write;
+        parent.models[delta.key] = acc;
+        if (delta.fallback) parent.ratesFallback = (Number(parent.ratesFallback) || 0) + 1;
+        parent.subagents = parent.subagents && typeof parent.subagents === 'object' ? parent.subagents : {};
+        const prev = parent.subagents[current.sessionId] || { used: 0, tokens: 0, calls: 0 };
+        parent.subagents[current.sessionId] = {
+            used: Number(prev.used || 0) + delta.quotaInc + delta.weightedInc,
+            tokens: Number(prev.tokens || 0) + delta.split.total,
+            calls: Number(prev.calls || 0) + 1,
+            lastAt: new Date().toISOString(),
+        };
+        if (!Array.isArray(parent.burn)) parent.burn = [];
+        parent.burn.push(delta.spend);
+        if (parent.burn.length > 12) parent.burn.shift();
+        saveLedger(config, parent);
+        seen.add(parentId);
+        current = parent;
     }
 }

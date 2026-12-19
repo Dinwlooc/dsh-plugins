@@ -25,8 +25,12 @@ const DEFAULTS = Object.freeze({
     enabled: true,
     softSteps: 15,
     hardSteps: 25,
+    ptcSoftSteps: 15,
+    ptcHardSteps: 25,
+    hardAbortTolerance: 2,
+    resumeAfterAbort: true,
     progressTools: Object.freeze(['todo_write', 'create_goal', 'update_goal']),
-    allowAlways: Object.freeze(['todo_write', 'get_goal', 'create_goal', 'update_goal', 'ask_user_question', 'meta_route', 'meta_sign']),
+    allowAlways: Object.freeze(['todo_write', 'get_goal', 'create_goal', 'update_goal', 'ask_user_question', 'meta_route', 'meta_sign', 'run_code', 'send_message']),
     noTaskMode: 'count',
     resetOnIdle: true,
 });
@@ -34,12 +38,7 @@ const DEFAULTS = Object.freeze({
 const CONFIG_LOCATION = '$DSH_HOME/exploration-guard/config.json';
 
 
-// 传输工具：PTC 下 run_code 是唯一的模型直呼入口，否决它等于锁死整个会话
-// （连 allowAlways 里的 todo_write 也进不去）。它照常计一次工作量，但永远放行；
-// 受限只作用在程序内的嵌套调用上。
-const TRANSPORT_TOOLS = Object.freeze(['run_code']);
-
-// 文案集中在 messages.js：softBlock / hardBlock 管原生拦截，ptcSoftNotice / ptcHardBlock 管 PTC 档。
+// 文案集中在 messages.js：softBlock / hardBlock 管拦截，ultimatum 管软阈值前一步的注入提醒。
 
 function homeDir() {
     const env = process.env.DSH_HOME;
@@ -71,10 +70,15 @@ export function normalizeField(key, value) {
     switch (key) {
         case 'enabled':
         case 'resetOnIdle':
+        case 'resumeAfterAbort':
             return typeof value === 'boolean' ? value : undefined;
         case 'softSteps':
         case 'hardSteps':
+        case 'ptcSoftSteps':
+        case 'ptcHardSteps':
             return clampInt(value, 1, 500);
+        case 'hardAbortTolerance':
+            return clampInt(value, 0, 50);
         case 'noTaskMode':
             return value === 'count' || value === 'skip' ? value : undefined;
         // 提醒通道（Owner 2026-11-18）：只认 context 与 user。system 会改写系统提示，
@@ -99,6 +103,10 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'enabled', type: 'boolean', label: '总开关', hint: '关掉后不再计步、不再提醒。' },
     { key: 'softSteps', type: 'number', min: 1, max: 200, label: '软阈值步数', hint: '到达即提醒合并调用。' },
     { key: 'hardSteps', type: 'number', min: 1, max: 500, label: '硬阈值步数', hint: '到达即要求换策略。' },
+    { key: 'ptcSoftSteps', type: 'number', min: 1, max: 200, label: 'PTC 软阈值（run_code 调用次数）', hint: 'PTC 模式按 run_code 调用次数单独计数。' },
+    { key: 'ptcHardSteps', type: 'number', min: 1, max: 500, label: 'PTC 硬阈值（run_code 调用次数）', hint: '低于 PTC 软阈值时自动抬到软阈值。' },
+    { key: 'hardAbortTolerance', type: 'number', min: 0, max: 50, label: '异常防护容差', hint: '硬阈值后仍继续尝试调用工具的次数上限，超过才强制中止；默认 2，0 表示首次重试即中止。' },
+    { key: 'resumeAfterAbort', type: 'boolean', label: '强停后自动续跑', hint: '强制中止后以用户消息唤醒模型继续汇报；默认开。' },
     { key: 'resetOnIdle', type: 'boolean', label: '空闲重置', hint: '一轮结束即清零计数。' },
     { key: 'noTaskMode', type: 'enum', options: [{ value: 'count', label: '照常计数' }, { value: 'skip', label: '无任务时跳过' }], label: '无任务模式' },
     {
@@ -112,7 +120,7 @@ export const SETTINGS_FIELDS = Object.freeze([
         ],
     },
     { key: 'progressTools', type: 'stringList', label: '进度工具', hint: '命中即视为有进展的工具名。' },
-    { key: 'allowAlways', type: 'stringList', label: '始终放行', hint: '永不熔断的工具名。' },
+    { key: 'allowAlways', type: 'stringList', label: '永不熔断（始终放行）', hint: '软阈值时仍放行的工具名；建议保留 run_code 与 send_message。' },
 ]);
 
 export function apply(ctx, config = {}) {
@@ -120,6 +128,10 @@ export function apply(ctx, config = {}) {
         enabled: config.enabled !== false,
         softSteps: Number.isInteger(config.softSteps) && config.softSteps > 0 ? config.softSteps : DEFAULTS.softSteps,
         hardSteps: Number.isInteger(config.hardSteps) && config.hardSteps > 0 ? config.hardSteps : DEFAULTS.hardSteps,
+        ptcSoftSteps: Number.isInteger(config.ptcSoftSteps) && config.ptcSoftSteps > 0 ? config.ptcSoftSteps : DEFAULTS.ptcSoftSteps,
+        ptcHardSteps: Number.isInteger(config.ptcHardSteps) && config.ptcHardSteps > 0 ? config.ptcHardSteps : DEFAULTS.ptcHardSteps,
+        hardAbortTolerance: Number.isInteger(config.hardAbortTolerance) && config.hardAbortTolerance >= 0 ? config.hardAbortTolerance : DEFAULTS.hardAbortTolerance,
+        resumeAfterAbort: config.resumeAfterAbort !== false,
         progressTools: Array.isArray(config.progressTools) ? config.progressTools.map(String) : [...DEFAULTS.progressTools],
         allowAlways: Array.isArray(config.allowAlways) ? config.allowAlways.map(String) : [...DEFAULTS.allowAlways],
         noTaskMode: config.noTaskMode === 'skip' ? 'skip' : 'count',
@@ -139,6 +151,7 @@ export function apply(ctx, config = {}) {
         }
     }
     if (cfg.hardSteps < cfg.softSteps) cfg.hardSteps = cfg.softSteps;
+    if (cfg.ptcHardSteps < cfg.ptcSoftSteps) cfg.ptcHardSteps = cfg.ptcSoftSteps;
 
     const states = new WeakMap();
 
@@ -162,12 +175,18 @@ export function apply(ctx, config = {}) {
                     state.hasTaskList = false;
                     state.denied = 0;
                     state.completedKeys = new Set();
-                    state.notice = null;
-                    state.softWarned = false;
-                    state.noticeArmed = false;
+                    state.ultimatumSent = false;
+                    state.ptcCalls = 0;
+                    state.ptcRunBlocked = false;
+                    state.hardReached = false;
+                    state.hardAbortSent = false;
+                    state.hardStep = 0;
+                    state.loopSteps = 0;
+                    state.hardRetries = 0;
                 }
             }
-            state.steps += 1;
+            state.loopSteps += 1;
+            if (!isPtcMode(ctx, agent)) state.steps += 1;
         } catch {
             // 计数失败绝不影响主流程。
         }
@@ -184,7 +203,14 @@ export function apply(ctx, config = {}) {
             state.lastProgress = 0;
             state.calls = 0;
             state.lastProgressCall = 0;
-            state.noticeArmed = false;
+            state.ultimatumSent = false;
+            state.ptcCalls = 0;
+            state.ptcRunBlocked = false;
+            state.hardReached = false;
+            state.hardAbortSent = false;
+            state.hardStep = 0;
+            state.loopSteps = 0;
+            state.hardRetries = 0;
         } catch {
             // ignore
         }
@@ -199,17 +225,94 @@ export function apply(ctx, config = {}) {
             if (state === undefined) return undefined;
 
             state.calls += 1;
-            if (isProgress(state, toolName, exec?.arguments, cfg)) {
-                state.lastProgress = state.steps;
-                state.lastProgressCall = state.calls;
-                state.noticeArmed = false;
+            if (cfg.noTaskMode === 'skip' && !state.hasTaskList) return undefined;
+            // 异常保护：硬阈值后的下一步仍尝试调用工具（而不是回复收尾），判定 loops 无法停止并强制中止。
+            if (state.hardReached && !state.hardAbortSent && state.loopSteps > state.hardStep) {
+                state.hardRetries += 1;
+                if (state.hardRetries > cfg.hardAbortTolerance) {
+                    state.hardAbortSent = true;
+                    const abortedAgent = exec?.agent;
+                    try {
+                        if (typeof abortedAgent?.cancel === 'function') {
+                            abortedAgent.cancel({ kind: 'hook', reason: 'exploration-guard: hard threshold reached and the loop kept calling tools' }, { keepInbox: true });
+                        }
+                    } catch {
+                        // 中止失败不影响其余流程。
+                    }
+                    if (cfg.resumeAfterAbort && abortedAgent !== undefined && abortedAgent !== null) {
+                        try {
+                            const resumeMessage = {
+                                id: crypto.randomUUID(),
+                                role: 'user',
+                                content: [{ type: 'text', text: MESSAGES.abortResume }],
+                                source: { kind: 'user' },
+                            };
+                            if (typeof abortedAgent.followup === 'function') abortedAgent.followup(resumeMessage);
+                            else if (typeof abortedAgent.inject === 'function') abortedAgent.inject(resumeMessage);
+                        } catch {
+                            // 续跑唤醒失败不影响主流程。
+                        }
+                    }
+                }
+            }
+            const ptcMode = isPtcMode(ctx, exec?.agent);
+            const nested = exec?.parent !== undefined;
+            const subagent = isSubagentAgent(exec?.agent);
+
+            if (ptcMode) {
+                if (!nested && toolName === 'run_code') {
+                    state.ptcCalls += 1;
+                    state.ptcRunBlocked = false;
+                    const ptcValues = {
+                        steps: state.ptcCalls,
+                        calls: state.ptcCalls,
+                        soft: cfg.ptcSoftSteps,
+                        hard: cfg.ptcHardSteps,
+                        done: Math.max(0, state.completed),
+                    };
+                    if (!subagent && state.ptcCalls >= cfg.ptcHardSteps) {
+                        if (!state.hardReached) {
+                            state.hardReached = true;
+                            state.hardStep = state.loopSteps;
+                            state.hardRetries = 0;
+                        }
+                        state.denied += 1;
+                        return render(MESSAGES.hardBlockPtc, ptcValues);
+                    }
+                    const overSoft = state.ptcCalls >= cfg.ptcSoftSteps;
+                    if (overSoft && !cfg.allowAlways.includes('run_code')) {
+                        state.denied += 1;
+                        return render(MESSAGES.softBlockPtc, ptcValues);
+                    }
+                    // 一次 run_code 内统一裁决：被拦截工具全部失败或全部执行；allowAlways 永不拦截。
+                    state.ptcRunBlocked = overSoft;
+                    return undefined;
+                }
+                const advanced = isProgress(state, toolName, exec?.arguments, cfg);
+                if (state.ptcRunBlocked && !cfg.allowAlways.includes(toolName) && !advanced) {
+                    state.denied += 1;
+                    return render(MESSAGES.softBlockPtc, {
+                        steps: state.ptcCalls,
+                        calls: state.ptcCalls,
+                        soft: cfg.ptcSoftSteps,
+                        hard: cfg.ptcHardSteps,
+                        done: Math.max(0, state.completed),
+                    });
+                }
+                if (advanced) {
+                    state.lastProgress = state.steps;
+                    state.lastProgressCall = state.calls;
+                    state.ptcCalls = 0;
+                    state.ultimatumSent = false;
+                    state.hardReached = false;
+                    state.hardStep = 0;
+                    state.hardRetries = 0;
+                }
                 return undefined;
             }
-            if (cfg.noTaskMode === 'skip' && !state.hasTaskList) return undefined;
 
             // 计数按 **步**：一段程序算一步，程序内多少次嵌套调用都不推进熔断（Owner 2026-10-31）。
             const since = state.steps - state.lastProgress;
-            const nested = exec?.parent !== undefined;
             const values = {
                 steps: since,
                 soft: cfg.softSteps,
@@ -217,33 +320,35 @@ export function apply(ctx, config = {}) {
                 done: Math.max(0, state.completed),
             };
 
-            // PTC 程序内部（exec.parent 存在）：软阈值只挂"返回后告警"，绝不打断正在跑的批量程序。
-            if (nested) {
-                if (since >= cfg.softSteps && state.notice === null && !state.noticeArmed) { state.noticeArmed = true; state.notice = values; }
-                return undefined;
-            }
-            // 传输工具：软阈值照开（只武装告警），硬阈值才锁；文案与原生拦截不同。
-            if (TRANSPORT_TOOLS.includes(toolName)) {
-                if (since >= cfg.hardSteps) {
-                    state.denied += 1;
-                    return render(MESSAGES.ptcHardBlock, values);
+            // 硬阈值只对父模型停用全部工具；子模型不受硬阈值影响，仍保留通信与停止通道。
+            if (!subagent && since >= cfg.hardSteps) {
+                if (!state.hardReached) {
+                    state.hardReached = true;
+                    state.hardStep = state.loopSteps;
+                    state.hardRetries = 0;
                 }
-                if (since >= cfg.softSteps && state.notice === null && !state.noticeArmed) { state.noticeArmed = true; state.notice = values; }
+                state.denied += 1;
+                return render(MESSAGES.hardBlock, values);
+            }
+            if (isProgress(state, toolName, exec?.arguments, cfg)) {
+                state.lastProgress = state.steps;
+                state.lastProgressCall = state.calls;
+                state.ultimatumSent = false;
+                state.hardReached = false;
+                state.hardStep = 0;
+                state.hardRetries = 0;
                 return undefined;
             }
             if (since < cfg.softSteps) return undefined;
             if (cfg.allowAlways.includes(toolName)) return undefined;
-
             state.denied += 1;
-            return render(since >= cfg.hardSteps ? MESSAGES.hardBlock : MESSAGES.softBlock, values);
+            return render(MESSAGES.softBlock, values);
         } catch {
             return undefined;
         }
     });
 
-    // PTC 软阈值告警走**独立注入**，不追加在 run_code 结果末尾：
-    // 跟在工具输出后面的提醒会被当成输出的尾巴一并略过，写成 developer/message 才是模型下一步
-    // 请求前单独到达的一条内容（GUI 里是 inject 行，不占用户发言位）。
+    // 最后通牒：到达软阈值的前一步开头注入，不追加在工具输出末尾。
     // 写入时机是硬约束：必须是 agent/request——agent loop 在 step() 内触发，此刻 step/start 已落盘，
     // turn/step 坐标由 payload 给出。写在 agent/pre-step 或 post-execute 都排在 step/start 之前，
     // 运行时不校验、当场无感，重启加载历史时报「developer/message does not match an open turn and step」。
@@ -252,15 +357,34 @@ export function apply(ctx, config = {}) {
             if (cfg.enabled) {
                 const agent = payload?.agent;
                 const reqState = stateFor(states, agent);
-                const pending = reqState === undefined ? null : reqState.notice;
-                if (pending !== null) {
-                    // 会话内首次越软线：长告警一次（软加载插件提示词库）；之后每个越线节点只出一条短提醒。
-                    const values = pending;
-                    const template = reqState.softWarned ? MESSAGES.ptcSoftNotice : MESSAGES.ptcFirstSoftNotice;
-                    // 只有真的送出去才消费：坐标不合法或写入失败，告警留到下一次请求重试。
-                    if (emitNotice(agent, payload?.turn, payload?.step, render(template, values), cfg.noticeChannel)) {
-                        reqState.notice = null;
-                        reqState.softWarned = true;
+                if (reqState !== undefined && !reqState.ultimatumSent) {
+                    if (cfg.noTaskMode === 'skip' && !reqState.hasTaskList) return next();
+                    if (isPtcMode(ctx, agent)) {
+                        const nextCall = reqState.ptcCalls + 1;
+                        if (nextCall >= cfg.ptcSoftSteps - 1 && nextCall < cfg.ptcSoftSteps) {
+                            const values = {
+                                calls: reqState.ptcCalls,
+                                soft: cfg.ptcSoftSteps,
+                                hard: cfg.ptcHardSteps,
+                                done: Math.max(0, reqState.completed),
+                            };
+                            if (emitNotice(agent, payload?.turn, payload?.step, render(MESSAGES.ultimatumPtc, values), cfg.noticeChannel)) {
+                                reqState.ultimatumSent = true;
+                            }
+                        }
+                    } else {
+                        const since = reqState.steps - reqState.lastProgress;
+                        if (since >= cfg.softSteps - 1) {
+                            const values = {
+                                steps: since,
+                                soft: cfg.softSteps,
+                                hard: cfg.hardSteps,
+                                done: Math.max(0, reqState.completed),
+                            };
+                            if (emitNotice(agent, payload?.turn, payload?.step, render(MESSAGES.ultimatum, values), cfg.noticeChannel)) {
+                                reqState.ultimatumSent = true;
+                            }
+                        }
                     }
                 }
             }
@@ -304,6 +428,11 @@ export function apply(ctx, config = {}) {
                         persisted.hardSteps = cfg.hardSteps;
                         applied.hardSteps = cfg.hardSteps;
                     }
+                    if (cfg.ptcHardSteps < cfg.ptcSoftSteps) {
+                        cfg.ptcHardSteps = cfg.ptcSoftSteps;
+                        persisted.ptcHardSteps = cfg.ptcHardSteps;
+                        applied.ptcHardSteps = cfg.ptcHardSteps;
+                    }
                     writePersisted(persisted);
                     sendJson(res, 200, { ok: true, applied, config: snapshot(cfg), file: CONFIG_LOCATION });
                     return;
@@ -327,6 +456,10 @@ function snapshot(cfg) {
         enabled: cfg.enabled,
         softSteps: cfg.softSteps,
         hardSteps: cfg.hardSteps,
+        ptcSoftSteps: cfg.ptcSoftSteps,
+        ptcHardSteps: cfg.ptcHardSteps,
+        hardAbortTolerance: cfg.hardAbortTolerance,
+        resumeAfterAbort: cfg.resumeAfterAbort !== false,
         noTaskMode: cfg.noTaskMode,
         resetOnIdle: cfg.resetOnIdle,
     };
@@ -341,7 +474,12 @@ function stateFor(states, agent) {
     if (agent === undefined || agent === null) return undefined;
     let state = states.get(agent);
     if (state === undefined) {
-        state = { sessionId: undefined, steps: 0, lastProgress: 0, calls: 0, lastProgressCall: 0, completed: -1, completedKeys: new Set(), hasTaskList: false, denied: 0, edits: new Map(), notice: null, softWarned: false, noticeArmed: false };
+        state = {
+            sessionId: undefined, steps: 0, lastProgress: 0, calls: 0, lastProgressCall: 0, completed: -1,
+            completedKeys: new Set(), hasTaskList: false, denied: 0, edits: new Map(), ultimatumSent: false,
+            ptcCalls: 0, ptcRunBlocked: false, hardReached: false, hardAbortSent: false,
+            hardStep: 0, loopSteps: 0, hardRetries: 0,
+        };
         states.set(agent, state);
     }
     return state;
@@ -403,6 +541,27 @@ function completedCount(todos) {
         if (item && typeof item === 'object' && item.status === 'completed') completed += 1;
     }
     return completed;
+}
+
+/** 子代理判定：会话头 origin=subagent 或 delegationDepth>0。 */
+function isSubagentAgent(agent) {
+    const header = agent?.session?.header;
+    if (!header || typeof header !== 'object') return false;
+    if (header.origin === 'subagent') return true;
+    const depth = Number(header.delegationDepth);
+    return Number.isFinite(depth) && depth > 0;
+}
+
+/** PTC 模式判定：该 agent 的根工具注册表只声明 run_code 入口。 */
+function isPtcMode(ctx, agent) {
+    try {
+        if (typeof ctx?.tools?.getAll !== 'function') return false;
+        const entries = ctx.tools.getAll(agent);
+        if (!Array.isArray(entries) || entries.length === 0) return false;
+        return entries.every((entry) => (typeof entry === 'string' ? entry : entry?.name) === 'run_code');
+    } catch {
+        return false;
+    }
 }
 
 /** 已完成项的身份集：重写清单会删掉旧完成项，只比计数会永远"没进展"。 */

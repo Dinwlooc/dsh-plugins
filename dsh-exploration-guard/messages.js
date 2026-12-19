@@ -7,28 +7,29 @@ export const MESSAGES = Object.freeze({
         + 'Rewriting the list does not count. Honest ways out: mark a genuinely finished item completed, '
         + 'update_goal blocked, or ask the Owner.',
     hardBlock:
-        'Blocked: {steps} step(s) since the last completed todo (hard={hard}, completed={done}). '
-        + 'Only honest progress passes: mark a genuinely finished item completed, update_goal blocked, or ask the Owner '
-        + '— never mark work complete just to unblock.',
-    // 会话内首次越过软阈值：一次性长告警，等于在软档"软加载"插件提示词库；
-    // 之后再越线只发短提醒（ptcSoftNotice），不为重复的长文案每步付费。
-    // 两条都由 index.js 以 developer/message 注入（v0.7.0），走同一通道；首次之后被忽略源于短提醒不带后果，
-    // 故两条统一 [Warning] 前缀与 "tools banned" 收尾，差别只在正文详略。
-    ptcFirstSoftNotice:
-        '[Warning] [exploration-guard] {steps} step(s) since the last completed todo.\n'
-        + 'Exploration that does not advance a todo is counted. At the hard limit ({hard} step(s)) the brake trips and run_code is disabled.\n'
-        + 'Ways to reset the count: 1) write a genuinely completed todo whose content signature has never appeared; '
-        + '2) update the goal to a terminal state (complete or blocked); 3) stop the current loop.\n'
-        + 'Act on this now to avoid tools being banned.',
-    // 短提醒只在该越过软线的**节点**出现一次，不按步重复（Owner 2026-11-12：忽略一次就会一直忽略，
-    // 而它最终总要撞硬阈值——重复只是白付上下文）。因此它只讲"现在该做什么"，具体约束指回首次长提醒。
-    ptcSoftNotice:
-        '[Warning] [exploration-guard] {steps} step(s) since the last completed todo. Update the todo list. Act on this now to avoid tools being banned.',
-    // 硬阈值：锁的是"开始新程序"，正在跑的程序不打断；下一步计数重置即解锁。
-    ptcHardBlock:
-        '[exploration-guard] The hard limit ({hard} step(s)) is reached. run_code is disabled: '
+        '[exploration-guard] The hard limit ({hard} step(s)) is reached. All tools are disabled: '
         + 'stop the loop and report to the Owner in a short message. '
         + 'The count resets on the next round and tool calls resume.',
+    softBlockPtc:
+        'Blocked: {calls} run_code call(s) since the last completed todo (ptcSoft={soft}, completed={done}). '
+        + 'Non-allowAlways tools in this program fail; allowAlways tools still pass. '
+        + 'Honest ways out: mark a genuinely finished item completed, update_goal blocked, or stop the loop.',
+    hardBlockPtc:
+        '[exploration-guard] The PTC hard limit ({hard} run_code call(s)) is reached. All tools are disabled: '
+        + 'stop the loop and report to the Owner in a short message. '
+        + 'The count resets on the next round and tool calls resume.',
+    // 最后通牒（Owner 2026-12-19）：在到达软阈值的前一步开头注入，提醒模型下一步将熔断。
+    ultimatum:
+        '[Warning] [exploration-guard] {steps} step(s) since the last completed todo; the soft limit is {soft}. '
+        + 'Without progress, the next step disables non-essential tools until progress is recorded. '
+        + 'Advance the task now: mark a genuinely completed todo, update_goal blocked, or stop the current loop.',
+    ultimatumPtc:
+        '[Warning] [exploration-guard] {calls} run_code call(s) since the last completed todo; the PTC soft limit is {soft}. '
+        + 'The next run_code call is the last before the limit; after it non-essential tools are disabled until progress is recorded. '
+        + 'Advance the task now: mark a genuinely completed todo, update_goal blocked, or stop the current loop.',
+    abortResume:
+        '[exploration-guard] The previous loop was force-aborted at the hard threshold after repeated tool retries. '
+        + 'Continue with a short status report to the Owner; do not retry blocked tools without recording progress first.',
 });
 
 /** 渲染一条模型面文案：单次替换全部占位符。 */

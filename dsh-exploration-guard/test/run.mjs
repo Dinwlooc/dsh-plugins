@@ -8,14 +8,17 @@ import path from 'node:path';
 // 否则夹具读的是真实 ~/.dsh，真配置（如 softSteps=12）会把夹具的 softSteps=3 覆盖掉。
 const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-test-'));
 process.env.DSH_HOME = TEST_HOME;
-const { apply } = await import('../index.js');
+const { apply, DEFAULTS } = await import('../index.js');
 
 function mount(config = {}, services = {}) {
     const guards = [];
     const listeners = new Map();
     const routes = [];
     const ctx = {
-        tools: { guard: (fn) => guards.push(fn) },
+        tools: {
+            guard: (fn) => guards.push(fn),
+            getAll: (scope) => (typeof services.toolsAll === 'function' ? services.toolsAll(scope) : undefined),
+        },
         on: (event, fn) => {
             if (!listeners.has(event)) listeners.set(event, []);
             listeners.get(event).push(fn);
@@ -120,14 +123,18 @@ const tick = async (h, n, agent = A) => {
     assert.equal(h.call('read', { p: 1 }, A), undefined);
 }
 
-// 5) hard 档：理由换成"需要 Owner"，allowAlways 仍放行
+// 5) hard 档：父模型全部工具停用（含 allowAlways 与进度工具）
 {
     const h = mount({ softSteps: 2, hardSteps: 4 });
     await tick(h, 4);
     const reason = h.call('read', { p: 1 }, A);
+    assert.match(reason, /The hard limit \(4 step\(s\)\) is reached\./);
+    assert.match(reason, /All tools are disabled/);
     assert.match(reason, /Owner/);
-    assert.match(reason, /never mark work complete just to unblock/, "hard stage forbids gaming");
-    assert.equal(h.call('update_goal', { action: 'complete' }, A), undefined);
+    assert.equal(typeof h.call('run_code', { code: 'x' }, A), 'string', 'parent hard disables run_code');
+    assert.equal(typeof h.call('send_message', { text: 'x' }, A), 'string', 'parent hard disables every tool');
+    assert.equal(typeof h.call('update_goal', { action: 'complete' }, A), 'string', 'parent hard disables progress tools too');
+    assert.equal(typeof h.call('read', { p: 1 }, A, { parent: { t: 1 } }), 'string', 'nested calls are disabled too');
 }
 
 // 6) idle 清零：等待 Owner 不算无进展
@@ -210,148 +217,99 @@ const tick = async (h, n, agent = A) => {
     assert.equal(got3.config.enabled, true);
 }
 
-// 10) PTC 批量：soft 不打断正在跑的程序；告警走**独立注入**，不改 run_code 结果
+// 10) PTC 与非 PTC 对齐：软阈值统一停用具体内部工具；run_code/send_message 默认永不熔断
 {
     // 夹具 9 把 softSteps/noTaskMode 落了盘，而落盘值优先于 patch：先清掉它。
     fs.rmSync(path.join(TEST_HOME, 'exploration-guard', 'config.json'), { force: true });
     const h = mount({ softSteps: 3, hardSteps: 9 });
     const ag = mkAgent();
     await tick(h, 3, ag);
-    for (let i = 0; i < 12; i++) {
-        assert.equal(h.call('read', { p: i }, ag, { parent: { token: 'p1' } }), undefined, 'nested call ' + i + ' must not be interrupted');
-    }
+    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'run_code stays open at soft');
+    assert.equal(h.call('send_message', { text: 'x' }, ag), undefined, 'send_message stays open at soft');
+    assert.equal(typeof h.call('read', { p: 1 }, ag, { parent: { token: 'p1' } }), 'string', 'nested internal tools are blocked at soft in PTC');
+    assert.equal(typeof h.call('read', { p: 1 }, ag), 'string', 'native internal tools are blocked at soft too');
+    assert.equal(h.call('todo_write', { todos: [] }, ag), undefined, 'progress tools stay open');
     const original = { kind: 'accept', content: [{ type: 'text', text: 'program output' }] };
     const decision = await h.post({ name: 'run_code', agent: ag }, original);
-    assert.deepEqual(decision, original, 'tool result is never rewritten: the warning is not a tail of the output');
-    assert.equal(ag.notices.length, 0, 'post-execute writes nothing by itself');
-    await h.request(ag, 1, 4);
-    assert.equal(ag.notices.length, 1, 'the warning arrives as its own injected content');
+    assert.deepEqual(decision, original, 'tool result is never rewritten');
+}
+
+// 10d) 最后通牒：软阈值前一步开头注入，每节点一次；进展后新节点重新给
+{
+    const h = mount({ softSteps: 3, hardSteps: 9 });
+    const ag = mkAgent();
+    await tick(h, 1, ag);
+    await h.request(ag, 1, 1);
+    assert.equal(ag.notices.length, 0, 'no ultimatum before the step just before soft');
+    await tick(h, 1, ag);
+    await h.request(ag, 1, 2);
+    assert.equal(ag.notices.length, 1, 'ultimatum arrives at the start of the step before soft');
     const sent = ag.notices[0];
     assert.equal(sent.type, 'developer/message');
     assert.equal(sent.opts.surfaceOp, 'append');
-    assert.equal(sent.data.turn, 1, 'written into the open turn');
-    assert.equal(sent.data.step, 4, 'written into the open step the coordinates name');
-    assert.equal(sent.data.message.role, 'developer', 'an inject row, never an Owner turn');
+    assert.equal(sent.data.turn, 1);
+    assert.equal(sent.data.step, 2);
+    assert.equal(sent.data.message.role, 'developer');
     const text = sent.data.message.content[0].text;
-    assert.match(text, /\[exploration-guard\] \d+ step\(s\) since the last completed todo/);
-    assert.match(text, /step\(s\)/);
-    assert.ok(!/Blocked:/.test(text), 'a warning is not a denial');
-    assert.ok(!/program output/.test(text), 'does not echo the program result');
+    assert.match(text, /^\[Warning\] \[exploration-guard\] 2 step\(s\) since the last completed todo; the soft limit is 3\./);
+    assert.match(text, /next step disables non-essential tools/);
+    assert.equal(h.call('read', { p: 1 }, ag), undefined, 'tools still open on the ultimatum step');
+    await tick(h, 1, ag);
+    await h.request(ag, 1, 3);
+    assert.equal(ag.notices.length, 1, 'ultimatum is not repeated on the braked step');
+    assert.equal(typeof h.call('read', { p: 1 }, ag), 'string', 'soft brake applies on the following step');
+    assert.equal(h.call('todo_write', { todos: [{ content: 'done-1', status: 'completed' }] }, ag), undefined);
+    await tick(h, 2, ag);
+    await h.request(ag, 1, 5);
+    assert.equal(ag.notices.length, 2, 'a fresh progress node fires a fresh ultimatum');
+    assert.match(ag.notices[1].data.message.content[0].text, /the soft limit is 3/);
 }
 
-// 10c) 坐标不可用就不写、不伪造：告警留在队列里，下一次请求重试
+// 10c) 坐标不可用就不写、不伪造：最后通牒在满足条件时重试
 {
-    const h = mount({ softSteps: 1, hardSteps: 9 });
+    fs.rmSync(path.join(TEST_HOME, 'exploration-guard', 'config.json'), { force: true });
+    const h = mount({ softSteps: 2, hardSteps: 9 });
     const ag = mkAgent();
-    await tick(h, 2, ag);
-    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'soft only arms the notice');
+    await tick(h, 1, ag);
     await h.request(ag, undefined, undefined);
     assert.equal(ag.notices.length, 0, 'no forged turn/step: nothing is written');
     await h.request(ag, 1, 2);
-    assert.equal(ag.notices.length, 1, 'the unsent warning is retried on the next request');
-    assert.match(ag.notices[0].data.message.content[0].text, /Ways to reset the count/, 'unsent warning keeps the one-shot long text');
+    assert.equal(ag.notices.length, 1, 'the unsent ultimatum is retried on the next request');
+    assert.match(ag.notices[0].data.message.content[0].text, /the soft limit is 2/, 'retry keeps the ultimatum text');
 }
 
 // 10e) 提醒通道开关：user 时写 user/message 且标记来源；system 不是可选值
 {
     fs.rmSync(path.join(TEST_HOME, 'exploration-guard', 'config.json'), { force: true });
-    const h = mount({ softSteps: 1, hardSteps: 9, noticeChannel: 'user' });
+    const h = mount({ softSteps: 2, hardSteps: 9, noticeChannel: 'user' });
     const ag = mkAgent();
-    await tick(h, 2, ag);
-    // 与 10c 同构：要先有一次工具调用把告警挂上，request 才有东西可注入。
-    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'soft only arms the notice');
+    await tick(h, 1, ag);
     await h.request(ag, 1, 2);
     assert.equal(ag.notices.length, 1);
     assert.equal(ag.notices[0].type, 'user/message', 'user channel writes user/message');
     assert.equal(ag.notices[0].data.role, 'user');
     assert.equal(ag.notices[0].data.source.kind, 'exploration-guard', 'the plugin is the source, not the Owner');
     assert.equal(ag.notices[0].opts.surfaceOp, 'append');
-    const text = ag.notices[0].data.content[0].text;
-    assert.match(text, /\[exploration-guard\] \d+ step\(s\)/);
+    assert.match(ag.notices[0].data.content[0].text, /the soft limit is 2/);
 }
 {
     fs.rmSync(path.join(TEST_HOME, 'exploration-guard', 'config.json'), { force: true });
-    const h = mount({ softSteps: 1, hardSteps: 9, noticeChannel: 'system' });
+    const h = mount({ softSteps: 2, hardSteps: 9, noticeChannel: 'system' });
     const ag = mkAgent();
-    await tick(h, 2, ag);
-    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'soft only arms the notice');
+    await tick(h, 1, ag);
     await h.request(ag, 1, 2);
     assert.equal(ag.notices.length, 1);
     assert.equal(ag.notices[0].type, 'developer/message', 'system is refused, falls back to developer');
 }
-// 10d) 每会话首次越软线 = 一次长注入；之后每个越线节点只注入一次短提醒，同节点内不重复
-{
-    const h = mount({ softSteps: 2, hardSteps: 9 });
-    const ag = mkAgent();
-    await tick(h, 2, ag);
-    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'soft only arms the notice');
-    await h.request(ag, 1, 3);
-    assert.equal(ag.notices.length, 1, 'the first crossing injects exactly once');
-    const first = ag.notices[0].data.message.content[0].text;
-    // 锚：Owner 2026-11-15 定稿文案——计数口径 + 硬阈值后果 + 三条重置路径，别无旁枝
-    assert.match(first, /^\[Warning\] \[exploration-guard\] 2 step\(s\) since the last completed todo\./);
-    assert.match(first, /run_code is disabled/);
-    assert.match(first, /Ways to reset the count: 1\)/);
-    assert.match(first, /content signature has never appeared/);
-    assert.match(first, /update the goal to a terminal state \(complete or blocked\)/);
-    assert.match(first, /stop the current loop/);
-    assert.ok(!/plan before you explore/i.test(first), 'no self-improvement lecture in the notice');
-    await tick(h, 1, ag);
-    assert.equal(h.call('run_code', { code: 'y' }, ag), undefined, 'second step above soft still opens');
-    await h.request(ag, 1, 4);
-    assert.equal(ag.notices.length, 1, 'no repeat on the next step: one reminder per crossing');
-    // 进展复位（节点移位）后重新越线：这次是短文案
-    h.call('todo_write', { todos: [{ content: 'done-1', status: 'completed' }] }, ag);
-    await tick(h, 2, ag);
-    assert.equal(h.call('run_code', { code: 'z' }, ag), undefined);
-    await h.request(ag, 1, 7);
-    assert.equal(ag.notices.length, 2, 'a fresh crossing fires again');
-    const third = ag.notices[1].data.message.content[0].text;
-    assert.match(third, /^\[Warning\] \[exploration-guard\] \d+ step\(s\) since the last completed todo\. Update the todo list\. Act on this now to avoid tools being banned\.$/);
-    assert.ok(!/Ways to reset the count/.test(third), 'long text appears once per session');
-    assert.ok(third.length < first.length, 'later reminder is the short one');
-    assert.equal(ag.notices[1].type, ag.notices[0].type, 'later reminder uses the same channel as the first');
-    assert.match(third, /to avoid tools being banned/, 'the consequence rides on every reminder');
-}
 
 
 
-// 10e) 每个越线节点只注入一次；短提醒点名"把接下来要跑的步骤写成 todo"，具体约束指回首次长提醒
-{
-    const h = mount({ softSteps: 1, hardSteps: 9 });
-    const ag = mkAgent();
-    await tick(h, 2, ag);
-    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined);
-    await h.request(ag, 1, 2); // 消费掉首次长文案
-    assert.equal(ag.notices.length, 1);
-    for (let i = 0; i < 3; i++) {
-        await tick(h, 1, ag);
-        assert.equal(h.call('run_code', { code: 'x' }, ag), undefined, 'run_code stays open');
-        await h.request(ag, 1, 3 + i);
-        assert.equal(ag.notices.length, 1, 'no repeated reminder inside one crossing (' + i + ')');
-    }
-    // 节点移位（真进展）后再越线：一次短提醒
-    h.call('todo_write', { todos: [{ content: 'p1', status: 'completed' }] }, ag);
-    await tick(h, 1, ag);
-    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined);
-    await h.request(ag, 1, 8);
-    assert.equal(ag.notices.length, 2, 'one reminder at the new node');
-    const short = ag.notices[1].data.message.content[0].text;
-    assert.match(short, /^\[Warning\] \[exploration-guard\] \d+ step\(s\) since the last completed todo\. Update the todo list\. Act on this now to avoid tools being banned\.$/, 'short reminder keeps the same warning marker and consequence');
-    await tick(h, 1, ag);
-    assert.equal(h.call('run_code', { code: 'x' }, ag), undefined);
-    await h.request(ag, 1, 9);
-    assert.equal(ag.notices.length, 2, 'silent until the next node');
-}
-
-
-
-// 10b) 软档下 run_code 照常开跑（它是唯一的模型直呼入口）
+// 10b) 软档下 run_code 照常开跑，但程序内具体内部工具与原生一样被停用
 {
     const h = mount({ softSteps: 2, hardSteps: 4 });
     await tick(h, 3);
     assert.equal(h.call('run_code', { code: 'x' }, A), undefined, 'run_code opens at soft');
-    assert.equal(h.call('read', { p: 1 }, A, { parent: { token: 'q' } }), undefined, 'and its nested calls still run');
+    assert.equal(typeof h.call('read', { p: 1 }, A, { parent: { token: 'q' } }), 'string', 'nested internal tools are disabled at soft');
 }
 
 // 11) 单步内多次调用不推进熔断（按步计）；程序内的 todo_write 完成项照样清零
@@ -365,20 +323,17 @@ const tick = async (h, n, agent = A) => {
     assert.equal(h.call('read', { p: 10 }, A), undefined, 'progress resets the step counter');
 }
 
-// 12) hard 档只锁 run_code 本身；文案与原生拦截不同（不冒充嵌套拦截图）
+// 12) hard 档对父模型停用所有工具
 {
     const h = mount({ softSteps: 2, hardSteps: 4 });
     await tick(h, 6);
     const reason = h.call('run_code', { code: 'x' }, A);
     assert.equal(typeof reason, 'string', 'run_code is closed at hard');
-    // 锚：Owner 2026-11-15 定稿——硬阈值文案只管「已禁用 + 停止 loops + 短回报」，
-    // 不再复述"别为解封而假完成"（软档长文案已讲过），也不冒充嵌套拦截图。
     assert.match(reason, /^\[exploration-guard\] The hard limit \(4 step\(s\)\) is reached\./);
-    assert.match(reason, /run_code is disabled/);
+    assert.match(reason, /All tools are disabled/);
     assert.match(reason, /report to the Owner in a short message/);
     assert.match(reason, /count resets on the next round and tool calls resume/);
-    assert.ok(!/Nested calls are refused/.test(reason), 'PTC 文案不复用原生拦截措辞');
-    assert.equal(h.call('todo_write', { todos: [] }, A), undefined, 'progress tools stay open');
+    assert.equal(typeof h.call('todo_write', { todos: [] }, A), 'string', 'progress tools are disabled too at parent hard');
 }
 
 // 13) 计数按步：同一 step 内连开多段程序、上百次嵌套调用都不推进熔断
@@ -413,6 +368,231 @@ const tick = async (h, n, agent = A) => {
     assert.equal(typeof h.call('read', { p: 2 }, A), 'string', 'rewriting the same list does not count');
 }
 
+// 16) 子代理不受硬阈值影响：保留 run_code 与 send_message，软阈值仍停用其他具体工具
+{
+    const h = mount({ softSteps: 2, hardSteps: 4 });
+    const child = { session: { id: 'child1', header: { origin: 'subagent', parentSession: 'p1', delegationDepth: 1 }, append() {} } };
+    await tick(h, 6, child);
+    assert.equal(h.call('run_code', { code: 'x' }, child), undefined, 'subagent keeps run_code past hard');
+    assert.equal(h.call('send_message', { text: 'done' }, child), undefined, 'subagent keeps send_message past hard');
+    assert.equal(typeof h.call('read', { p: 1 }, child), 'string', 'other internal tools stay blocked at soft for the subagent');
+    const parent = { session: { id: 'p1' } };
+    await tick(h, 4, parent);
+    assert.equal(typeof h.call('read', { p: 1 }, parent), 'string', 'parent hard still disables all tools');
+}
+
+// 17) 客户端：永不熔断列表缺少 run_code/send_message 时显示风险警告与修复按钮
+// 18) PTC 独立阈值：只按顶层 run_code 调用次数计数，程序内统一裁决
+{
+    const h = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 2, ptcHardSteps: 5 }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc1');
+    await tick(h, 10, ag);
+    assert.equal(h.call('run_code', { code: '1' }, ag), undefined, 'first run_code allowed; steps do not trip PTC');
+    assert.equal(h.call('read', { p: 1 }, ag, { parent: {} }), undefined, 'below PTC soft all nested tools execute');
+    assert.equal(h.call('run_code', { code: '2' }, ag), undefined, 'second run_code reaches soft; transport stays open');
+    assert.equal(typeof h.call('read', { p: 1 }, ag, { parent: {} }), 'string', 'blocked program fails intercepted tool 1');
+    assert.equal(typeof h.call('grep', { q: 'x' }, ag, { parent: {} }), 'string', 'blocked program fails intercepted tool 2 uniformly');
+    assert.equal(h.call('send_message', { text: 'x' }, ag, { parent: {} }), undefined, 'allowAlways tool still passes in a blocked program');
+    assert.equal(h.call('todo_write', { todos: [{ content: 'ptc-done', status: 'completed' }] }, ag, { parent: {} }), undefined, 'progress tool allowed');
+    assert.equal(typeof h.call('read', { p: 2 }, ag, { parent: {} }), 'string', 'the current program stays uniformly blocked after progress');
+    assert.equal(h.call('run_code', { code: '3' }, ag), undefined, 'next run_code sees the reset count');
+    assert.equal(h.call('read', { p: 3 }, ag, { parent: {} }), undefined, 'next program executes without partial blocking');
+}
+
+// 19) PTC 最后通牒按 run_code 调用次数在前一调用开头给出
+{
+    const h = mount({ ptcSoftSteps: 3, ptcHardSteps: 5, softSteps: 99, hardSteps: 99 }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc-u');
+    await tick(h, 1, ag);
+    await h.request(ag, 1, 1);
+    assert.equal(ag.notices.length, 0, 'no PTC ultimatum before the call-before-limit');
+    assert.equal(h.call('run_code', { code: '1' }, ag), undefined);
+    await h.request(ag, 1, 2);
+    assert.equal(ag.notices.length, 1, 'PTC ultimatum arrives before the last allowed call');
+    const text = ag.notices[0].data.message.content[0].text;
+    assert.match(text, /1 run_code call\(s\) since the last completed todo; the PTC soft limit is 3\./);
+    assert.match(text, /last before the limit/);
+    await h.request(ag, 1, 3);
+    assert.equal(ag.notices.length, 1, 'PTC ultimatum is not repeated');
+}
+
+// 21) PTC 软阈值下进度工具始终放行（即使不在 allowAlways），且不改变当前程序的统一裁决
+{
+    const h = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 2, ptcHardSteps: 5, allowAlways: ['run_code', 'send_message'] }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc-progress');
+    assert.equal(h.call('run_code', { code: '0' }, ag), undefined, 'first run_code below soft');
+    assert.equal(h.call('read', { p: 0 }, ag, { parent: {} }), undefined, 'below soft nested tool passes');
+    assert.equal(h.call('run_code', { code: '1' }, ag), undefined, 'second run_code reaches soft; transport still executes');
+    assert.equal(typeof h.call('read', { p: 1 }, ag, { parent: {} }), 'string', 'non-allowAlways tool blocked');
+    assert.equal(h.call('todo_write', { todos: [{ content: 'explicit-progress', status: 'completed' }] }, ag, { parent: {} }), undefined, 'progress tool passes even when absent from allowAlways');
+    assert.equal(typeof h.call('read', { p: 2 }, ag, { parent: {} }), 'string', 'current program stays uniformly blocked after progress');
+    assert.equal(h.call('run_code', { code: '2' }, ag), undefined, 'next program sees the reset count');
+    assert.equal(h.call('read', { p: 3 }, ag, { parent: {} }), undefined, 'next program executes below soft');
+}
+
+// 20) 异常保护：父模型硬阈值后推进到下一步即强制中止；子代理不受硬阈值与中止影响
+{
+    let canceled = null;
+    const h = mount({ ptcSoftSteps: 2, ptcHardSteps: 3, softSteps: 99, hardSteps: 99, hardAbortTolerance: 0 }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc-abort');
+    ag.cancel = (cause, opts) => { canceled = { cause, opts }; };
+    assert.equal(h.call('run_code', { code: '1' }, ag), undefined);
+    assert.equal(h.call('run_code', { code: '2' }, ag), undefined);
+    assert.equal(typeof h.call('run_code', { code: '3' }, ag), 'string', 'PTC hard blocks run_code for parent');
+    assert.equal(canceled, null, 'no cancel at the hard block itself');
+    await tick(h, 1, ag);
+    assert.equal(canceled, null, 'the next step is still open so the model can reply and stop');
+    assert.equal(typeof h.call('run_code', { code: '4' }, ag), 'string', 'calling a tool again is blocked');
+    assert.ok(canceled !== null, 'trying a tool in the next step after hard threshold cancels the loop');
+    assert.equal(canceled.cause.kind, 'hook');
+    assert.match(canceled.cause.reason, /hard threshold reached/);
+    assert.equal(canceled.opts.keepInbox, true);
+    const callsAfter = canceled;
+    assert.equal(typeof h.call('run_code', { code: '5' }, ag), 'string');
+    assert.equal(canceled, callsAfter, 'cancel is sent only once per hard trip');
+
+    let nativeCanceled = null;
+    const nh = mount({ softSteps: 2, hardSteps: 3, hardAbortTolerance: 0 }, {});
+    const na = mkAgent('native-abort');
+    na.cancel = (cause, opts) => { nativeCanceled = { cause, opts }; };
+    await tick(nh, 3, na);
+    assert.equal(typeof nh.call('read', { p: 1 }, na), 'string');
+    assert.equal(nativeCanceled, null, 'native model may still reply on the next step');
+    await tick(nh, 1, na);
+    assert.equal(nativeCanceled, null, 'native does not cancel merely by entering the next step');
+    assert.equal(typeof nh.call('read', { p: 2 }, na), 'string');
+    assert.ok(nativeCanceled !== null, 'native parent cancels when it calls a tool again after hard threshold');
+
+    const pc = mount({ ptcSoftSteps: 2, ptcHardSteps: 3 }, { toolsAll: () => [{ name: 'run_code' }] });
+    const child = mkAgent('ptc-child');
+    child.session.header = { origin: 'subagent', parentSession: 'p', delegationDepth: 1 };
+    let childCanceled = false;
+    child.cancel = () => { childCanceled = true; };
+    for (let i = 0; i < 4; i++) {
+        assert.equal(pc.call('run_code', { code: String(i) }, child), undefined, 'subagent keeps run_code past PTC hard');
+    }
+    assert.equal(typeof pc.call('read', { p: 1 }, child, { parent: {} }), 'string', 'subagent still has intercepted tools blocked at soft');
+    assert.equal(pc.call('send_message', { text: 'done' }, child, { parent: {} }), undefined, 'subagent keeps send_message');
+    await tick(pc, 1, child);
+    assert.equal(childCanceled, false, 'subagent is never force-cancelled by hard threshold');
+}
+
+// 22) 异常防护容差：硬阈值后允许若干次工具重试才强制中止
+{
+    assert.equal(DEFAULTS.hardAbortTolerance, 2, 'default tolerance is 2 tool retries');
+    const h = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 1, ptcHardSteps: 1, hardAbortTolerance: 2 }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc-tol');
+    let canceled = null;
+    ag.cancel = (cause, opts) => { canceled = { cause, opts }; };
+    const followups = [];
+    ag.followup = (message) => followups.push(message);
+    assert.equal(typeof h.call('run_code', { code: '1' }, ag), 'string', 'hard threshold hits at first call');
+    await tick(h, 1, ag);
+    assert.equal(typeof h.call('run_code', { code: '2' }, ag), 'string');
+    assert.equal(canceled, null, 'first retry is within tolerance');
+    await tick(h, 1, ag);
+    assert.equal(typeof h.call('run_code', { code: '3' }, ag), 'string');
+    assert.equal(canceled, null, 'second retry is within tolerance');
+    await tick(h, 1, ag);
+    assert.equal(typeof h.call('run_code', { code: '4' }, ag), 'string');
+    assert.ok(canceled !== null, 'third retry exceeds tolerance and cancels');
+    assert.equal(canceled.cause.kind, 'hook');
+    assert.equal(followups.length, 1, 'resume followup is queued after force cancel');
+    assert.equal(followups[0].role, 'user');
+    assert.equal(followups[0].source.kind, 'user');
+    assert.match(followups[0].content[0].text, /force-aborted at the hard threshold/);
+}
+
+// 23) 强停后自动续跑可关闭
+{
+    const h = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 1, ptcHardSteps: 1, hardAbortTolerance: 0, resumeAfterAbort: false }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc-noresume');
+    let canceled = null;
+    const followups = [];
+    ag.cancel = (cause, opts) => { canceled = { cause, opts }; };
+    ag.followup = (message) => followups.push(message);
+    assert.equal(typeof h.call('run_code', { code: '1' }, ag), 'string');
+    await tick(h, 1, ag);
+    assert.equal(typeof h.call('run_code', { code: '2' }, ag), 'string');
+    assert.ok(canceled !== null);
+    assert.equal(followups.length, 0, 'resumeAfterAbort=false sends no wake message');
+}
+
+// 17) 客户端：永不熔断列表缺少 run_code/send_message 时显示风险警告与修复按钮
+async function loadGuardClient(payload) {
+    const source = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+    let hookIndex = 0;
+    const hookValues = [payload, null, false];
+    const react = {
+        createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+        useState: () => [hookValues[hookIndex++], () => {}],
+        useEffect: () => {},
+    };
+    const registrations = [];
+    const ctx = {
+        effect: (fn) => fn(),
+        slots: { inject: (name, fn) => fn(), register: (entry, render) => { registrations.push({ entry, render }); } },
+    };
+    let mod = null;
+    const doc = { getElementById: () => null, createElement: () => ({ set id(v) {}, set textContent(v) {}, style: {}, appendChild() {} }), head: { appendChild() {} } };
+    globalThis.window = { __ModuleLoader__: { load: (def) => { mod = def.factory(() => react); } } };
+    globalThis.document = doc;
+    try {
+        new Function('window', 'document', source)(globalThis.window, doc);
+    } finally {
+        delete globalThis.window;
+        delete globalThis.document;
+    }
+    mod.apply(ctx);
+    const element = registrations[0].render({});
+    return element.type(element.props);
+}
+function collectNodes(node, out = []) {
+    if (node === null || node === undefined || node === false) return out;
+    if (typeof node === 'string' || typeof node === 'number') return out;
+    if (Array.isArray(node)) { for (const one of node) collectNodes(one, out); return out; }
+    out.push(node);
+    for (const child of node.children || []) collectNodes(child, out);
+    return out;
+}
+function textOf(node) {
+    if (node === null || node === undefined || node === false) return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    return (node.children || []).map(textOf).join('');
+}
+{
+    const allowField = { key: 'allowAlways', type: 'stringList', label: '永不熔断（始终放行）', hint: '软阈值时仍放行的工具名；建议保留 run_code 与 send_message。' };
+    const dirty = await loadGuardClient({ ok: true, values: { allowAlways: ['todo_write'] }, fields: [allowField] });
+    const nodes = collectNodes(dirty);
+    const allText = nodes.map(textOf).join('\n');
+    assert.match(allText, /风险警告/);
+    assert.match(allText, /run_code/);
+    assert.match(allText, /send_message/);
+    const warnNode = nodes.find((n) => n.props && n.props.className === 'st-warn');
+    assert.ok(warnNode, 'warning uses the red st-warn box');
+    const allowRowIndex = nodes.findIndex((n) => n.props && n.props.field && n.props.field.key === 'allowAlways');
+    assert.ok(allowRowIndex >= 0 && nodes.indexOf(warnNode) > allowRowIndex, 'warning is rendered right under the allowAlways row');
+    const fix = nodes.find((n) => n.type === 'button' && textOf(n) === '修复');
+    assert.ok(fix, 'repair button is rendered');
+    let posted = null;
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = (url, opts) => {
+        posted = { url, body: JSON.parse(opts.body) };
+        return Promise.resolve({ json: () => Promise.resolve({ ok: true, values: {}, fields: [] }) });
+    };
+    try {
+        fix.props.onClick();
+        await new Promise((r) => setTimeout(r, 0));
+    } finally {
+        if (oldFetch === undefined) delete globalThis.fetch; else globalThis.fetch = oldFetch;
+    }
+    assert.ok(posted && posted.url === '/api/exploration-guard/config', 'repair posts to the settings endpoint');
+    assert.deepEqual(posted.body.allowAlways, ['todo_write', 'run_code', 'send_message'], 'repair restores the safe pair');
+    const clean = await loadGuardClient({ ok: true, values: { allowAlways: ['todo_write', 'run_code', 'send_message'] }, fields: [allowField] });
+    assert.ok(!/风险警告/.test(collectNodes(clean).map(textOf).join('\n')), 'no warning when both tools are present');
+}
+
 // ---------- v0.4.0：read shaping ----------
 const WS = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-ws-'));
 const SA = { session: { id: 's-shape', header: { cwd: WS } } };
@@ -437,5 +617,5 @@ const fakeResult = (rel, lines) => ({
 // 收尾链（check/checks.py --op plugins）读末行 RESULT 判绿，缺行即判红——本文件必须自报计数。
 // read/grep 整形（.md 大纲、.gd 成员表、编辑后验窗、grep 索引）已迁至 dsh-file-ops：
 // 本插件只剩熔断，整形用例与开关都在那边的夹具里。
-console.log('PASS dsh-exploration-guard: 15 guard fixtures');
-console.log('RESULT run.mjs: pass=15 fail=0');
+console.log('PASS dsh-exploration-guard: 23 guard fixtures');
+console.log('RESULT run.mjs: pass=23 fail=0');

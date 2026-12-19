@@ -120,6 +120,8 @@ export function normalizeConfig(raw) {
         root: typeof c.root === "string" && c.root !== "" ? resolve(c.root) : undefined,
         // v1.0.0: transport provider for meta_seat dispatch (OWLE dispatch workflow).
         seatProvider: typeof c.seatProvider === "string" && c.seatProvider.trim() !== "" ? c.seatProvider.trim() : "spawn",
+        // Business skill root for seat skill presets; relative paths resolve under `.dsh`.
+        seatSkillsDir: typeof c.seatSkillsDir === "string" && c.seatSkillsDir.trim() !== "" ? c.seatSkillsDir.trim() : "business-skills",
     };
 }
 

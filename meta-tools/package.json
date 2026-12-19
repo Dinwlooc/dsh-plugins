@@ -21,7 +21,7 @@
     "type": "module",
     "main": "lib/index.js",
     "scripts": {
-        "test": "node --import ./test/host-hooks.mjs test/peer.test.mjs && node test/sdk-trim.test.mjs && node --import ./test/host-hooks.mjs test/run.mjs && node test/seat-tool.test.mjs && node --import ./test/host-hooks.mjs test/tool-search.test.mjs && node --import ./test/host-hooks.mjs test/tool-lib.test.mjs && node --import ./test/host-hooks.mjs test/kb.test.mjs && node test/seat.test.mjs && node test/seat-presets.mjs && node test/describe-augment.test.mjs"
+        "test": "node --import ./test/host-hooks.mjs test/peer.test.mjs && node test/sdk-trim.test.mjs && node --import ./test/host-hooks.mjs test/run.mjs && node test/seat-tool.test.mjs && node --import ./test/host-hooks.mjs test/tool-search.test.mjs && node --import ./test/host-hooks.mjs test/tool-lib.test.mjs && node --import ./test/host-hooks.mjs test/kb.test.mjs && node test/seat.test.mjs && node test/seat-presets.mjs && node test/seat-skills.mjs && node test/describe-augment.test.mjs"
     },
     "dependencies": {
         "@deepseek-ai/schemastery": "3.18.5",
@@ -34,6 +34,7 @@
     },
     "exports": {
         ".": "./lib/index.js",
+        "./seat-policy": "./lib/seat-policy.js",
         "./client": "./lib/client.js",
         "./locale/*.json": "./locale/*.json",
         "./icon": "./icon.svg",

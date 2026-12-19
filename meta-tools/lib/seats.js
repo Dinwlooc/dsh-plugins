@@ -18,6 +18,7 @@ const ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const TEMPLATE_RE = /^[\w.-]+\.md$/i;
 const ROLE_RE = /^(leader|worker|expert)$/;
 const TOOL_NAME_RE = /^[a-z][a-z0-9_-]{0,40}$/;
+const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EFFORT_RE = /^[\w.-]{1,32}$/;
 
 function isFile(abs) {
@@ -100,6 +101,27 @@ export function normalizeCandidateInput(input, fallbackProvider = "") {
     return out;
 }
 
+/** Normalize a seat skill allowlist: names or comma/space separated text, deduplicated. */
+function normalizeSkillList(value) {
+    const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[\s,，、]+/u) : [];
+    return [...new Set(list.map((name) => String(name).trim()).filter((name) => SKILL_NAME_RE.test(name)))];
+}
+
+/** Normalize skill -> unlockable tool names; invalid names and empty entries are dropped. */
+function normalizeSkillUnlocks(value, allowed = null) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+    const out = {};
+    for (const [skill, raw] of Object.entries(value)) {
+        const key = String(skill).trim();
+        if (!SKILL_NAME_RE.test(key)) continue;
+        if (allowed !== null && !allowed.has(key)) continue;
+        const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[\s,，、]+/u) : [];
+        const tools = [...new Set(list.map((tool) => String(tool).trim()).filter((tool) => TOOL_NAME_RE.test(tool)))];
+        if (tools.length > 0) out[key] = tools;
+    }
+    return out;
+}
+
 /**
  * List registered seats, live from disk.
  * @param {string} libRootAbs absolute .dsh root
@@ -149,6 +171,10 @@ export function listSeats(libRootAbs) {
             const tools = meta.tools.filter((t) => typeof t === "string" && TOOL_NAME_RE.test(t));
             if (tools.length > 0) seat.tools = tools;
         }
+        const skills = normalizeSkillList(meta.skills);
+        if (skills.length > 0) seat.skills = skills;
+        const skillUnlocks = normalizeSkillUnlocks(meta.skillUnlocks, new Set(skills));
+        if (Object.keys(skillUnlocks).length > 0) seat.skillUnlocks = skillUnlocks;
         seats.push(seat);
     }
     return seats;
@@ -224,6 +250,16 @@ export function saveSeat(libRootAbs, id, input = {}) {
         if (typeof input.role === "string" && ROLE_RE.test(input.role)) next.role = input.role;
         else delete next.role;
     }
+    if (input.skills !== undefined) {
+        const skills = normalizeSkillList(input.skills);
+        if (skills.length > 0) next.skills = skills;
+        else delete next.skills;
+    }
+    if (input.skillUnlocks !== undefined) {
+        const unlocks = normalizeSkillUnlocks(input.skillUnlocks, new Set(Array.isArray(next.skills) ? next.skills : []));
+        if (Object.keys(unlocks).length > 0) next.skillUnlocks = unlocks;
+        else delete next.skillUnlocks;
+    }
     if (typeof input.think === "boolean" && input.models === undefined && input.model === undefined) next.think = input.think;
     if (typeof input.template === "string" && TEMPLATE_RE.test(input.template)) next.template = input.template;
     const template = typeof next.template === "string" && TEMPLATE_RE.test(next.template) ? next.template : "SEAT.md";
@@ -270,3 +306,4 @@ export const SEAT_ID_RE = ID_RE;
 export const SEAT_TEMPLATE_RE = TEMPLATE_RE;
 export const SEAT_ROLE_RE = ROLE_RE;
 export const SEAT_TOOL_NAME_RE = TOOL_NAME_RE;
+export const SEAT_SKILL_NAME_RE = SKILL_NAME_RE;

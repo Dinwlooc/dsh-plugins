@@ -24,7 +24,8 @@ function seatLines(seats) {
     if (!seats || seats.length === 0) return "(no seats registered)";
     return seats.map((s) => {
         const cs = (s.candidates ?? []).map((c, i) => candidateLine({ ...c, index: i })).join("; ");
-        return s.id + (s.present === false ? " (body missing)" : "") + " — " + (s.description || "(no description)") + " | candidates: " + cs + (s.tools?.length ? " | tools: " + s.tools.join(",") : "");
+        const unlocks = s.skillUnlocks ? Object.entries(s.skillUnlocks).map(([skill, list]) => skill + "→" + list.join(",")).join("; ") : "";
+        return s.id + (s.present === false ? " (body missing)" : "") + " — " + (s.description || "(no description)") + " | candidates: " + cs + (s.tools?.length ? " | tools: " + s.tools.join(",") : "") + (s.skills?.length ? " | skills: " + s.skills.join(",") : "") + (unlocks ? " | unlocks: " + unlocks : "");
     }).join("\n");
 }
 
@@ -73,7 +74,7 @@ export function createMetaSeatTool(ctx, cfg) {
         description:
             "Browse, customize and dispatch registered seats (.dsh/meta/seats/<id>/). " +
             "action=list (default) lists seats with ordered model candidates; action=show returns one seat and its prompt file; " +
-            "action=save creates/updates a custom seat (description, provider, models[{model,reasoning_effort,provider?}], tools whitelist, role, promptText); " +
+            "action=save creates/updates a custom seat (description, provider, models[{model,reasoning_effort,provider?}], tools whitelist, role, skills allowlist, skillUnlocks map, promptText); " +
             "action=remove deletes a seat directory; " +
             "action=dispatch sends a self-contained task to a seat worker under its seat-<id> preset and returns a reusable agentId (name/childId). " +
             "Pass agentId on a later dispatch to continue that same seat session through sendMessage (OWLE same-Expert reuse) without starting a new activation. " +
@@ -94,7 +95,9 @@ export function createMetaSeatTool(ctx, cfg) {
                 },
                 model: { type: "string", description: "save: legacy single default model (equivalent to models[0].model)." },
                 reasoning_effort: { type: "string", description: "save: legacy reasoning effort for model or models[0]." },
-                tools: { type: "array", items: { type: "string" }, description: "save: tool whitelist exposed to the seat child via its seat-<id> preset." },
+                tools: { type: "array", items: { type: "string" }, description: "save: base tool whitelist exposed to the seat child via its seat-<id> preset." },
+                skills: { type: "array", items: { type: "string" }, description: "save: visible business-skill allowlist for this seat (kebab-case names under the configured seat skill root)." },
+                skillUnlocks: { type: "object", additionalProperties: { type: "array", items: { type: "string" } }, description: "save: map of business skill -> extra tool names it unlocks; only skills in skills are honored." },
                 role: { type: "string", enum: ["leader", "worker", "expert"], description: "save: optional OWLE role." },
                 think: { type: "boolean", description: "save: false closes thinking (reasoning effort off)." },
                 promptText: { type: "string", description: "save: replace the seat prompt file (SEAT.md) with this text." },
@@ -111,7 +114,7 @@ export function createMetaSeatTool(ctx, cfg) {
             const rcfg = await resolveRootCfg(ctx, exec, cfg);
             const base = libRoot(rcfg);
             const refreshPresets = async () => {
-                try { await installSeatPresets(ctx, base); } catch { /* reported by lastSeatPresetReport */ }
+                try { await installSeatPresets(ctx, base, { seatSkillsDir: cfg.seatSkillsDir }); } catch { /* reported by lastSeatPresetReport */ }
             };
 
             if (action === "list") return { code: "OK", action, seats: listSeats(base) };
@@ -134,6 +137,8 @@ export function createMetaSeatTool(ctx, cfg) {
                         model: args.model,
                         reasoning_effort: args.reasoning_effort,
                         tools: args.tools,
+                        skills: args.skills,
+                        skillUnlocks: args.skillUnlocks,
                         role: args.role,
                         think: args.think,
                         promptText: args.promptText,

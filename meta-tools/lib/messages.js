@@ -32,6 +32,7 @@ export const MESSAGES = Object.freeze({
     seatRemove: 'meta_seat remove: {id} removed={removed}',
     seatReuse: 'meta_seat dispatch reuse: {seat} agentId={agentId} (requested {requested}) messageId={messageId}',
     seatDispatch: 'meta_seat dispatch: {seat} candidate={candidate} {provider}/{model} mode={mode} agentId={agentId} child={childId} | attempts: {attempts}{out}',
+    seatToolLocked: 'skill gate: tool {tool} is locked until one of these skills loads: {skills}',
 
     // custom_tool：工作区工具库（按任务类型的树 / 文档页 / 执行）
     customToolList: 'custom_tool: {n} tools (cache hit {cached}) at {root}\n{rows}',
