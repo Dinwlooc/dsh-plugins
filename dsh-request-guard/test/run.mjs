@@ -15,7 +15,7 @@ function check(name, fn) {
 }
 
 const assistant = (blocks) => ({ role: 'assistant', content: blocks });
-const call = (id, name, args = {}) => ({ type: 'tool-call', id, name, arguments: args });
+const call = (id, name, args = {}) => ({ type: 'tool-call', id, name, arguments: JSON.stringify(args) });
 const result = (callId) => ({ role: 'toolResult', content: [{ type: 'tool-result', toolCallId: callId, content: [] }] });
 
 await check('clean history is returned untouched (same identity)', () => {
@@ -75,12 +75,43 @@ await check('R4: result stranded after a later assistant message is dropped', ()
     assert.deepEqual(out.messages.flatMap((m) => resultIds(m)), ['a', 'b']);
 });
 
-await check('R5: non-object arguments normalized to {}', () => {
-    const messages = [assistant([{ type: 'tool-call', id: 'c1', name: 'read', arguments: '{"path":"x"}' }]), result('c1')];
+await check('R5: all-string host-shaped history is unchanged (same identity, zero normalization)', () => {
+    const messages = [
+        assistant([{ type: 'tool-call', id: 'c1', name: 'run_code', arguments: '{"code":"inspect(1)","description":"x"}' }]),
+        result('c1'),
+        assistant([{ type: 'tool-call', id: 'c2', name: 'read', arguments: '' }]),
+        result('c2'),
+        assistant([{ type: 'tool-call', id: 'c3', name: 'read', arguments: '{not json' }]),
+        result('c3'),
+    ];
     const out = repairMessages(messages);
-    assert.equal(out.report.normalizedArguments, 1);
-    assert.deepEqual(out.messages[0].content[0].arguments, {});
-    assert.equal(out.messages[0].content[0].name, 'read', 'name preserved');
+    assert.equal(out.changed, false);
+    assert.equal(out.messages, messages);
+    assert.equal(out.report.normalizedArguments, 0);
+    assert.equal(out.messages[0].content[0].arguments, '{"code":"inspect(1)","description":"x"}');
+    assert.equal(out.messages[2].content[0].arguments, '', 'empty raw string kept');
+    assert.equal(out.messages[4].content[0].arguments, '{not json', 'malformed raw string kept conservatively');
+});
+
+await check('R5: invalid non-string arguments normalized to legal JSON strings', () => {
+    const cases = [
+        [{ path: 'x' }, '{"path":"x"}'],
+        [null, '{}'],
+        [undefined, '{}'],
+        [42, '{}'],
+        [true, '{}'],
+        [[1, 2], '{}'],
+    ];
+    const messages = [];
+    cases.forEach(([value], index) => {
+        messages.push(assistant([{ type: 'tool-call', id: 'c' + index, name: 'read', arguments: value }]));
+        messages.push(result('c' + index));
+    });
+    const out = repairMessages(messages);
+    assert.equal(out.report.normalizedArguments, cases.length);
+    cases.forEach(([, expected], index) => {
+        assert.equal(out.messages[index * 2].content[0].arguments, expected);
+    });
 });
 
 await check('assistant whose only block was a nameless call is removed entirely', () => {

@@ -67,6 +67,13 @@ window.__ModuleLoader__.load({
                     onBlur: (event) => commit(Number(event.target.value)),
                     onKeyDown: (event) => { if (event.key === "Enter") event.target.blur(); },
                 });
+            } else if (Array.isArray(field.enum)) {
+                control = h("select", {
+                    className: "rg-input",
+                    defaultValue: value === null || value === undefined ? "" : String(value),
+                    disabled: busy,
+                    onChange: (event) => commit(String(event.target.value)),
+                }, field.enum.map((option) => h("option", { key: option, value: option }, option)));
             } else {
                 control = h("input", {
                     className: "rg-input",

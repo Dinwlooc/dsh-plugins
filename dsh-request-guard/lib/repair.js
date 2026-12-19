@@ -1,25 +1,7 @@
 /**
  * Pure message-repair rules for `dsh-request-guard` (stage B).
- *
- * Operates on DSH-native messages (before any provider adapter converts them):
- *   assistant:  { role: 'assistant', content: [ { type: 'tool-call', id, name, arguments } ] }
- *   results:    { role: 'toolResult', content: [ { type: 'tool-result', toolCallId, ... } ] }
- *
- * Why this layer exists at all: `@deepseek-ai/dsh-agent-loop` deep-freezes the
- * derived messages, so the public `llm/stream` waterfall cannot edit them. The
- * caller of `stream()` still can — a wrapped `stream` hands the adapter a NEW
- * options object, which is how upstream dsh-healer does it too (we use the
- * service instance instead of resolving the module, so no version pinning).
- *
- * Rules (all conservative — when in doubt, keep the message):
- *   R1 tool-call with an empty/blank `name`  -> drop the block (nothing can execute it)
- *   R2 tool-result with no matching tool-call -> drop the message
- *   R3 assistant tool-call without a matching result in the messages that
- *      immediately follow -> synthesize one, so providers that require strict
- *      adjacency (Anthropic-style) never see an orphaned `tool_use`
- *   R4 results separated from their call by another assistant message -> drop
- *   R5 tool-call `arguments` that is not a plain object -> {}
  */
+import { MESSAGES, render } from '../messages.js';
 
 const EMPTY = '';
 
@@ -70,8 +52,15 @@ function repairAssistant(message, report) {
         }
         let out = block;
         const args = block.arguments;
-        if (args === null || typeof args !== 'object' || Array.isArray(args)) {
-            out = { ...out, arguments: {} };
+        // DSH-native Assistant tool-call blocks store raw JSON strings
+        // (dsh-llm ToolCallBlock.arguments: string). Only non-string values
+        // are malformed; preserve valid raw JSON strings byte-for-byte.
+        if (typeof args !== 'string') {
+            let normalized = '{}';
+            if (args !== null && typeof args === 'object' && !Array.isArray(args)) {
+                try { normalized = JSON.stringify(args); } catch { normalized = '{}'; }
+            }
+            out = { ...out, arguments: normalized };
             report.normalizedArguments += 1;
             changed = true;
         }
@@ -88,7 +77,7 @@ function syntheticResultMessage(callId, toolName) {
         content: [{
             type: 'tool-result',
             toolCallId: callId,
-            content: [{ type: 'text', text: `No result was recorded for tool "${toolName ?? 'unknown'}" (repaired by dsh-request-guard).` }],
+            content: [{ type: 'text', text: render(MESSAGES.syntheticResult, { tool: toolName ?? 'unknown' }) }],
             isError: true,
         }],
     };

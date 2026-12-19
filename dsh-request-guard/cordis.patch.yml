@@ -15,3 +15,10 @@
         repairRequests: true
         healOnRetry: true
         maxHealsPerTurn: 1
+        rollbackOnError: true
+        maxConsecutiveRollbacks: 2
+        noticeChannel: context
+        includeToolCallSnippet: true
+        toolCallSnippetMaxChars: 800
+        failureMessageMaxChars: 400
+        sessionRepair: true

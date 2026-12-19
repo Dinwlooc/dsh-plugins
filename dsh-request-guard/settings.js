@@ -52,9 +52,9 @@ export function coerce(field, value) {
     if (field.type === 'string') {
         if (typeof value !== 'string') throw new Error(field.key + ': expected string');
         if (field.maxLength !== undefined && value.length > field.maxLength) throw new Error(field.key + ': too long');
+        if (Array.isArray(field.enum) && !field.enum.includes(value)) throw new Error(field.key + ': must be one of ' + field.enum.join(', '));
         return value;
     }
-    throw new Error(field.key + ': unsupported type ' + String(field.type));
 }
 
 /** Overlay stored values onto a live config object (in place). */
