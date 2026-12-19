@@ -253,10 +253,31 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
         // tool stay discoverable through the bridge without being listed up front.
         const seatTools = seatDeclaredTools(agent);
         const seatFace = seatTools === undefined ? undefined : { eager: seatTools, manifest: false };
+        if (agent !== undefined && !engine.isMounted(agent)) {
+            try { await engine.mountAgent(agent); } catch (error) { warn("dsh-meta-tools: could not mount agent tools: " + (error instanceof Error ? error.message : String(error))); }
+        }
         const assembled = trimManifestForSeat(await engine.assemble(settled, agent, seatFace), agent);
         // Name-only listing runs BEFORE the freeze so the frozen text is the slim one.
-        return freezeManifest(applyNamesOnly(assembled), freezeScopeOf(context), frozen);
+        const freezeScope = freezeScopeOf(context);
+        const freezeKey = scopeKey(freezeScope);
+        const wasFrozen = frozen.has(freezeKey);
+        const result = freezeManifest(applyNamesOnly(assembled), freezeScope, frozen);
+        if (!wasFrozen && frozen.has(freezeKey)) engine.lockAgent(agent);
+        return result;
     }), "dsh-meta-tools: tool-search disclosure");
+
+    const warn = (message) => { try { ctx.logger?.warn?.(message); } catch { /* logging is best-effort */ } };
+    // Host 0.3.0+: declarations come from the per-agent provider, so deferred
+    // tools are hidden by restricting each agent's own scope.
+    const mount = (agent) => {
+        void engine.mountAgent(agent).catch((error) => {
+            warn("dsh-meta-tools: could not mount agent tools: " + (error instanceof Error ? error.message : String(error)));
+        });
+    };
+    ctx.on("agent/created", ({ agent }) => { mount(agent); return undefined; }, { global: true });
+    ctx.on("agent/disposed", ({ agent }) => { engine.unmountAgent(agent); }, { global: true });
+    ctx.effect(() => () => { engine.dispose(); }, "dsh-meta-tools: tool-search restrictions");
+    ctx.on("tools/change", () => { void engine.refreshAgents().catch(() => undefined); });
 
     // Read-only live view for the settings panel (lib/client.js "工具检索"). Optional
     // `?cwd=<workspace>` resolves the project layer; without it the view is global.
@@ -297,17 +318,20 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
     const deps = {
         search: (query, limit, agent) => engine.search(query, limit, agent),
         describe: (name, agent) => engine.describe(name, agent), // Promise (shadow lookup is async)
-        warm: (names, agent) => engine.warmTools(agent, names),
+        warm: (names, agent, mode) => engine.warmTools(agent, names, mode),
         canCall: async (name, agent) => {
             if (BLOCKED_FROM_BRIDGE.has(name)) return false;
-            return ctx.tools.get(name, agent) !== undefined;
+            if (engine.hasTool(name, agent)) return true;
+            try { return ctx.tools.get(name, agent) !== undefined; } catch { return false; }
         },
         // Workspace shadow set (Owner 2026-11-06): a shadowed tool answers exactly like
         // an unknown one, so the model cannot probe for the hidden list.
         isShadowed: (name, agent) => engine.isShadowed(name, agent),
         exists: (name, agent) => {
+            if (engine.hasTool(name, agent)) return true;
             try { return ctx.tools.get(name, agent) !== undefined; } catch { return false; }
         },
+        expose: (agent, run) => engine.withDeferredVisible(agent, run),
     };
     ctx.effect(() => registerBridgeTools(ctx, deps), "dsh-meta-tools: tool-search bridge");
     ctx.effect(() => registerManagementTools(ctx, engine), "dsh-meta-tools: tool-search management");

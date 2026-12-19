@@ -7,8 +7,8 @@
 // place: it keeps the declared core plus the bridge, and drops every other member from
 // the two generated interfaces. Text surgery, not re-rendering - re-rendering needs the
 // schemas the host withholds.
-/** A top-level member inside a generated interface: two-space indent plus `name:`. */
-const MEMBER = /^ {2}("?)([A-Za-z_$][\w$-]*)\1\s*:/;
+/** A top-level member: two-space indent, optional `?`, quoted names allowed. */
+const MEMBER = /^ {2}(?:"([^"]+)"|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))\??\s*:/;
 const ARGS_HEADER = "interface ToolArgsMap {";
 const OUTPUT_HEADER = "interface ToolOutputMap {";
 /** Count opening minus closing braces on one line (comments are not expected here). */
@@ -47,10 +47,15 @@ function membersOf(lines, headerIndex, closeAt) {
         if (match === null) continue;
         const to = blockEnd(lines, i, closeAt);
         if (to < 0) return undefined;
-        // A doc comment directly above the member belongs to it.
+        // A doc comment (single- or multi-line) directly above belongs to it.
         let from = i;
-        while (from - 1 > headerIndex && /^ {2}\/\*/.test(lines[from - 1])) from -= 1;
-        members.push({ name: match[2], from, to });
+        const previous = lines[i - 1];
+        if (previous !== undefined && previous.trimEnd().endsWith("*/")) {
+            let start = i - 1;
+            while (start > headerIndex && !lines[start].includes("/*")) start -= 1;
+            if (start > headerIndex && lines[start].includes("/*")) from = start;
+        }
+        members.push({ name: match[1] ?? match[2] ?? match[3], from, to, declLine: i });
         i = to;
     }
     return members;
@@ -109,9 +114,10 @@ export function parseSdkDeclarations(text) {
     const members = membersOf(lines, headerIndex, closeAt);
     if (members === undefined || members.length === 0) return undefined;
     return members.map((member) => {
-        const docLine = member.from < member.to ? lines[member.from] : "";
-        const doc = /^ {2}\/\*\*?\s*(.*)$/.exec(docLine);
-        const description = doc === null ? "" : doc[1].replace(/\*\/\s*$/, "").trim();
+        const docLines = member.declLine > member.from ? lines.slice(member.from, member.declLine) : [];
+        const description = docLines
+            .map(line => line.replace(/^\s*\/\*\*?/, "").replace(/\*\/\s*$/, "").replace(/^\s*\*\s?/, ""))
+            .join(" ").replace(/\s+/g, " ").trim();
         const block = lines.slice(member.from, member.to + 1).join("\n");
         return { name: member.name, description, declaration: block };
     });

@@ -15,8 +15,8 @@ import "./tool-search.test.mjs";
 import "./names-only.test.mjs";
 import { createMetaRouteTool } from "../lib/route.js";
 import { BOOTSTRAP_SECTION, SUBAGENT_SECTION, installBootstrap, loadMetaBootstrap, loadSubagentPrompt } from "../lib/bootstrap.js";
-import { createMetaTaskTypeTool } from "../lib/tasktype.js";
-import { createMetaAliasTool } from "../lib/alias.js";
+import { createMetaConfigTool } from "../lib/config-tool.js";
+import { createMetaSeatTool } from "../lib/seat-tool.js";
 import { modelMapProjection } from "../lib/model-map.js";
 import {
     composeTaskTypes, configTaskTypes, confine, metaSettingsState, modelLibraryPath, rememberWorkspace,
@@ -158,19 +158,20 @@ await check("public/ folders never become task types (Owner 2026-11-20)", async 
     await registerTaskType(cfg, "评审2");
     assert.ok((await composeTaskTypes(cfg)).includes("评审2"), "the registry is the only source");
 });
-await check("meta_tasktype tool: list/register/remove", async () => {
-    const tool = createMetaTaskTypeTool(ctx, cfg);
-    const l1 = await tool.execute({}, exec);
+await check("meta_config tool: taskType list/register/remove", async () => {
+    const tool = createMetaConfigTool(ctx, cfg);
+    const l1 = await tool.execute({ domain: "taskType" }, exec);
     assert.equal(l1.code, "OK");
     assert.ok(Array.isArray(l1.active));
-    const r1 = await tool.execute({ action: "register", taskType: "测试型" }, exec);
+    const r1 = await tool.execute({ domain: "taskType", action: "register", taskType: "测试型" }, exec);
     assert.equal(r1.code, "OK");
     assert.ok(r1.active.includes("测试型"));
-    const r2 = await tool.execute({ action: "remove", taskType: "测试型" }, exec);
+    const r2 = await tool.execute({ domain: "taskType", action: "remove", taskType: "测试型" }, exec);
     assert.equal(r2.code, "OK");
     assert.ok(r2.removed.includes("测试型"));
-    const bad = await tool.execute({ action: "register", taskType: "bad type!" }, exec);
+    const bad = await tool.execute({ domain: "taskType", action: "register", taskType: "bad type!" }, exec);
     assert.equal(bad.code, "USAGE");
+    assert.equal((await tool.execute({ action: "list" }, exec)).code, "USAGE", "domain is required");
 });
 
 await check("readProjectConfig: missing/invalid falls back with warning, never throws", async () => {
@@ -255,7 +256,7 @@ await check("meta_route inventory with no task types returns setup steps", async
     const inv = await emptyTool.execute({}, exec);
     assert.equal(inv.code, "OK");
     assert.equal(inv.taskTypes.length, 0);
-    assert.ok(inv.setup && inv.setup.steps.join(" ").includes("meta_tasktype"));
+    assert.ok(inv.setup && inv.setup.steps.join(" ").includes("meta_config"));
     assert.ok(inv.setup.steps.join(" ").includes("meta_route"));
     const rendered = emptyTool.output.render({}, inv)[0].text;
     assert.ok(rendered.includes("setup"), "render must surface the setup path");
@@ -284,6 +285,30 @@ await check("meta_route routing returns PATHS ONLY, .dsh-prefixed, no bodies", a
     const unknown = await tool.execute({ taskType: "协作" }, exec);
     assert.equal(unknown.code, "USAGE");
     assert.ok(unknown.hint.includes("tombstoned"));
+});
+
+await check("meta_route opportunities: once per session, inventory and rejected routes ignored", async () => {
+    const ws = join(tmp, "opp");
+    await mkdir(join(ws, ".dsh", "public"), { recursive: true });
+    const ocfg = normalizeConfig({ root: ws, presets: [{ theme: "t", taskTypes: ["business", "plugin"] }] });
+    const tool = createMetaRouteTool({ sessionProjections: ctx.sessionProjections, get: () => undefined }, ocfg);
+    const e1 = { agent: { session: { id: "opp-s1" } } };
+    const inv = await tool.execute({}, e1);
+    const attentionPath = join(ws, inv.modelDir, "memory", "attention.json");
+    await tool.execute({ taskType: "business" }, e1);
+    await tool.execute({ taskType: "business" }, e1);
+    await tool.execute({ taskType: "plugin" }, e1);
+    const layer1 = JSON.parse(await readFile(attentionPath, "utf8"));
+    assert.equal(layer1.opportunities?.business?.count, 1, "repeat route and other type in the same session are not double-counted");
+    assert.equal(layer1.opportunities?.plugin, undefined);
+    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(layer1.opportunities.business.firstSeen) && layer1.opportunities.business.firstSeen === layer1.opportunities.business.lastSeen);
+    const e2 = { agent: { session: { id: "opp-s2" } } };
+    await tool.execute({}, e2);
+    await tool.execute({ taskType: "business" }, e2);
+    const e3 = { agent: { session: { id: "opp-s3" } } };
+    await tool.execute({ taskType: "does-not-exist" }, e3);
+    const layer2 = JSON.parse(await readFile(attentionPath, "utf8"));
+    assert.equal(layer2.opportunities.business.count, 2, "a new session adds one opportunity; inventory and rejected route add none");
 });
 
 await check("projection folds request/context", () => {
@@ -392,17 +417,18 @@ await check("meta_route: alias routes to the TARGET library, model stays factual
 });
 
 
-await check("meta_alias: set/list/remove preserves other keys, allows cross-family, rejects cycle", async () => {
+await check("meta_config alias: set/list/remove preserves other keys, allows cross-family, rejects cycle", async () => {
     const configFile = join(workspace, ".dsh", "meta", "config.json");
     await mkdir(join(workspace, ".dsh", "meta"), { recursive: true });
     await writeFile(configFile, JSON.stringify({ version: 1 }), "utf8");
-    const tool = createMetaAliasTool(ctx, cfg);
+    const tool = createMetaConfigTool(ctx, cfg);
+    const alias = (args) => tool.execute({ domain: "alias", ...args }, exec);
 
-    let r = await tool.execute({ action: "set", from: "deepseek-reasoner", to: "deepseek-flash" }, exec);
+    let r = await alias({ action: "set", from: "deepseek-reasoner", to: "deepseek-flash" });
     assert.equal(r.code, "OK");
     assert.equal(r.warning, undefined, "same family has no warning");
 
-    r = await tool.execute({ action: "set", from: "glm-4.6v", to: "deepseek-flash" }, exec);
+    r = await alias({ action: "set", from: "glm-4.6v", to: "deepseek-flash" });
     assert.equal(r.code, "OK");
     assert.ok(typeof r.warning === "string", "cross-family is allowed but warned");
 
@@ -410,15 +436,15 @@ await check("meta_alias: set/list/remove preserves other keys, allows cross-fami
     assert.equal(onDisk.version, 1, "unrelated keys survive");
     assert.deepEqual(onDisk.modelAliases, { "deepseek-reasoner": "deepseek-flash", "glm-4.6v": "deepseek-flash" });
 
-    const list = await tool.execute({ action: "list" }, exec);
+    const list = await alias({ action: "list" });
     assert.deepEqual(list.modelAliases, onDisk.modelAliases);
 
-    assert.equal((await tool.execute({ action: "set", from: "solo", to: "solo" }, exec)).code, "USAGE", "self alias rejected");
-    assert.equal((await tool.execute({ action: "set", from: "deepseek-flash", to: "deepseek-reasoner" }, exec)).code, "USAGE", "cycle rejected");
-    assert.equal((await tool.execute({ action: "set", from: "a" }, exec)).code, "USAGE", "to required");
-    assert.equal((await tool.execute({ action: "remove", from: "nope" }, exec)).code, "USAGE", "unknown alias");
+    assert.equal((await alias({ action: "set", from: "solo", to: "solo" })).code, "USAGE", "self alias rejected");
+    assert.equal((await alias({ action: "set", from: "deepseek-flash", to: "deepseek-reasoner" })).code, "USAGE", "cycle rejected");
+    assert.equal((await alias({ action: "set", from: "a" })).code, "USAGE", "to required");
+    assert.equal((await alias({ action: "remove", from: "nope" })).code, "USAGE", "unknown alias");
 
-    r = await tool.execute({ action: "remove", from: "glm-4.6v" }, exec);
+    r = await alias({ action: "remove", from: "glm-4.6v" });
     assert.equal(r.code, "OK");
     assert.equal(r.modelAliases["glm-4.6v"], undefined);
 

@@ -48,6 +48,12 @@ try {
 
     const report = await tool.execute({ action: "report" }, exec);
     ok("report answers without the caller counting", report.code === "OK" && typeof report.verdict === "string" && Array.isArray(report.reasons));
+    const typed = await tool.execute({ action: "record", id: "typed-lapse", title: "Typed", signature: "s", calibration: "c", standard: "S 1.1", type: "plugin", ref: "t1" }, exec);
+    ok("record exposes byType with unknown denominator", typed.code === "OK" && typed.byType.plugin.failures === 1 && typed.byType.plugin.opportunities === "unknown" && typed.byType.plugin.rate === "unknown", JSON.stringify(typed.byType));
+    const listed = await tool.execute({ action: "list" }, exec);
+    ok("list carries byType rates", listed.byType && listed.byType.plugin.rate === "unknown");
+    const listedText = tool.output.render({ action: "list" }, listed)[0].text;
+    ok("list rendering shows failures/opportunities/rate", listedText.includes("byType: plugin 1/unknown/unknown"), listedText);
 } finally {
     await rm(workspace, { recursive: true, force: true });
 }

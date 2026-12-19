@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-    ATTENTION_REL, MAX_EVENTS, archiveLapse, distribute, emptyLayer, ensureLayer, loadLayer, parseLayer, recordLapse, saveLayer, summarize, weightOf,
+    ATTENTION_REL, MAX_EVENTS, archiveLapse, distribute, emptyLayer, ensureLayer, loadLayer, parseLayer, recordLapse, recordOpportunity, saveLayer, summarize, weightOf,
 } from "../lib/memory.js";
 
 const out = [];
@@ -94,5 +94,47 @@ let clause = emptyLayer("m");
 for (let i = 0; i < 6; i += 1) clause = recordLapse(clause, { id: "persist", title: "P", signature: "s", calibration: "c", standard: "S 1.1", date: "2026-12-01", ref: "x" });
 const clauseVerdict = distribute(clause, "2026-12-13");
 ok("six repeats reach clause weight and read anomalous", clauseVerdict.verdict === "anomalous" && clauseVerdict.candidates[0] === "persist");
+
+// --- opportunities (denominator) and per-type failure rates ---
+{
+    let opp = emptyLayer("m");
+    opp = recordOpportunity(opp, { type: "plugin", date: "2026-12-01" });
+    opp = recordOpportunity(opp, { type: "plugin", date: "2026-12-02" });
+    ok("opportunity counts and keeps first/last seen", opp.opportunities.plugin.count === 2 && opp.opportunities.plugin.firstSeen === "2026-12-01" && opp.opportunities.plugin.lastSeen === "2026-12-02");
+    parseLayer(JSON.stringify(opp));
+    ok("opportunities validate", true);
+    rejects("negative opportunity count rejected", () => parseLayer(JSON.stringify({ ...opp, opportunities: { plugin: { ...opp.opportunities.plugin, count: -1 } } })));
+    let rated = recordLapse(opp, { id: "p1", title: "P", signature: "s", calibration: "c", standard: "S 1.1", type: "plugin", date: "2026-12-01", ref: "x" });
+    rated = recordLapse(rated, { id: "p2", title: "P2", signature: "s", calibration: "c", standard: "S 1.1", type: "plugin", date: "2026-12-01", ref: "x" });
+    const r = distribute(rated, "2026-12-03");
+    ok("byType rate is failures / opportunities", r.byType.plugin.failures === 2 && r.byType.plugin.opportunities === 2 && r.byType.plugin.rate === 1, JSON.stringify(r.byType));
+    const missing = distribute(recordLapse(emptyLayer("m"), { id: "m1", title: "M", signature: "s", calibration: "c", standard: "S 1.1", type: "business", date: "2026-12-01", ref: "x" }), "2026-12-03");
+    ok("missing denominator reports unknown", missing.byType.business.failures === 1 && missing.byType.business.opportunities === "unknown" && missing.byType.business.rate === "unknown");
+    const zero = distribute({ ...rated, opportunities: { plugin: { count: 0, firstSeen: "2026-12-01", lastSeen: "2026-12-01" } } }, "2026-12-03");
+    ok("zero denominator reports unknown", zero.byType.plugin.opportunities === 0 && zero.byType.plugin.rate === "unknown");
+    const retired = archiveLapse(rated, { id: "p2", reason: "basis-invalidated", ref: "S017", date: "2026-12-03" });
+    const afterArchive = distribute(retired, "2026-12-03");
+    ok("archived lapse leaves numerator, denominator unchanged", afterArchive.byType.plugin.failures === 1 && afterArchive.byType.plugin.opportunities === 2 && afterArchive.byType.plugin.rate === 0.5, JSON.stringify(afterArchive.byType.plugin));
+    const onlyArchived = archiveLapse(recordLapse(emptyLayer("m"), { id: "gone", title: "G", signature: "s", calibration: "c", standard: "S 1.1", type: "architecture", date: "2026-12-01", ref: "x" }), { id: "gone", reason: "merged", ref: "S017", date: "2026-12-03" });
+    ok("archived-only type creates no numerator row", distribute(onlyArchived, "2026-12-03").byType.architecture === undefined);
+    const legacyDir = await mkdtemp(join(tmpdir(), "attention-legacy-"));
+    try {
+        const legacy = { version: 1, model: "m", updated: "2026-01-01", lapses: [
+            { id: "old", title: "Old", count: 2, state: "watch", firstSeen: "2026-01-01", lastSeen: "2026-01-02", signature: "s", calibration: "c", standard: "S 1.1", type: "plugin", events: [] },
+        ] };
+        await mkdir(join(legacyDir, "memory"), { recursive: true });
+        const legacyPath = join(legacyDir, ATTENTION_REL);
+        await writeFile(legacyPath, JSON.stringify(legacy), "utf8");
+        const loaded = loadLayer(legacyDir, "m").layer;
+        ok("legacy layer without opportunities migrates without inventing history", Object.keys(loaded.opportunities ?? {}).length === 0 && loaded.lapses.length === 1);
+        const legacyReport = distribute(loaded, "2026-01-03");
+        ok("legacy denominator reports unknown", legacyReport.byType.plugin.failures === 2 && legacyReport.byType.plugin.opportunities === "unknown" && legacyReport.byType.plugin.rate === "unknown");
+        saveLayer(legacyDir, loaded);
+        const saved = JSON.parse(await readFile(legacyPath, "utf8"));
+        ok("saved migrated layer carries empty opportunities, not fabricated counts", Object.keys(saved.opportunities ?? {}).length === 0 && saved.lapses[0].count === 2);
+    } finally {
+        await rm(legacyDir, { recursive: true, force: true });
+    }
+}
 console.log(out.join("\n"));
 console.log("RESULT attention-memory: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length);

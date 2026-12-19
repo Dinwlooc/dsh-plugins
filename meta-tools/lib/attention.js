@@ -45,7 +45,7 @@ export function createMetaAttentionTool(ctx, cfg) {
     return {
         name: "meta_attention",
         description:
-            "Read and maintain THIS model's attention statistics layer (.dsh/<family>/<model>/memory/attention.json). list/show: consult lapses (weight, state, last sighting) without opening the JSON. record: register one occurrence and get the distribution verdict back. archive: retire a lapse whose basis no longer exists (tool refactored, clause withdrawn, duplicate merged, scope retired) in one call — the count and events are kept as evidence and leave the live distribution. report: the verdict alone (anomalous when a lapse reaches clause weight or one shape holds >=40% of live events; emerging on a burst of fresh shapes or any emphasis-weight lapse). check: validate the layer.",
+            "Read and maintain THIS model's attention statistics layer (.dsh/<family>/<model>/memory/attention.json). list/show: consult lapses (weight, state, last sighting) and per-type failures/opportunities/rate without opening the JSON; the rate is unknown when the denominator is missing or zero. record: register one occurrence (typed by `type`) and get the distribution verdict back. archive: retire a lapse whose basis no longer exists (tool refactored, clause withdrawn, duplicate merged, scope retired) in one call — the count and events are kept as evidence and leave the live distribution. report: the verdict alone (anomalous when a lapse reaches clause weight or one shape holds >=40% of live events; emerging on a burst of fresh shapes or any emphasis-weight lapse). check: validate the layer.",
         parameters: {
             type: "object",
             additionalProperties: false,
@@ -82,7 +82,7 @@ export function createMetaAttentionTool(ctx, cfg) {
                 if (action === "check") {
                     const { layer } = loadLayer(modelDir, identity);
                     const summary = summarize(layer);
-                    return { code: "OK", model: identity, path, lapses: layer.lapses.length, live: summary.total, archived: summary.archived };
+                    return { code: "OK", model: identity, path, lapses: layer.lapses.length, live: summary.total, archived: summary.archived, byType: summary.byType };
                 }
                 if (action === "report") {
                     const { layer } = loadLayer(modelDir, identity);
@@ -94,14 +94,14 @@ export function createMetaAttentionTool(ctx, cfg) {
                     const { layer } = loadLayer(modelDir, identity);
                     const summary = summarize(layer);
                     const rows = layer.lapses.filter((lapse) => scope === "all" || (scope === "archived" ? lapse.state === "archived" : lapse.state !== "archived"));
-                    return { code: "OK", model: identity, path, scope, live: summary.total, archived: summary.archived, lapses: rows.map(shape) };
+                    return { code: "OK", model: identity, path, scope, live: summary.total, archived: summary.archived, byType: summary.byType, lapses: rows.map(shape) };
                 }
                 if (action === "show") {
                     const id = String(args?.id ?? "");
                     const { layer } = loadLayer(modelDir, identity);
                     const lapse = layer.lapses.find((entry) => entry.id === id);
                     if (lapse === undefined) return { code: "NOT_FOUND", hint: "no lapse " + id + " in " + identity };
-                    return { code: "OK", model: identity, path, lapse };
+                    return { code: "OK", model: identity, path, lapse, byType: summarize(layer).byType };
                 }
                 if (action === "record") {
                     const id = String(args?.id ?? "");
@@ -142,16 +142,18 @@ export function createMetaAttentionTool(ctx, cfg) {
 function renderAttention(args, value) {
     if (value.code !== "OK") return [{ type: "text", text: "meta_attention " + value.code + ": " + (value.hint ?? "") }];
     const head = "attention " + value.model + "  " + value.path;
-    if (args?.action === "show") return [{ type: "text", text: head + "\n" + JSON.stringify(value.lapse, null, 2) }];
+    const types = Object.entries(value.byType ?? {});
+    const typeLine = types.length === 0 ? "" : "\nbyType: " + types.map(([type, row]) => type + " " + row.failures + "/" + row.opportunities + "/" + row.rate).join("  ");
+    if (args?.action === "show") return [{ type: "text", text: head + "\n" + JSON.stringify(value.lapse, null, 2) + typeLine }];
     if (args?.action === "check") {
-        return [{ type: "text", text: head + "\nlapses=" + value.lapses + " live=" + value.live + " archived=" + value.archived }];
+        return [{ type: "text", text: head + "\nlapses=" + value.lapses + " live=" + value.live + " archived=" + value.archived + typeLine }];
     }
     if (args?.action === "report") return [{ type: "text", text: head + "\n" + JSON.stringify(value, null, 2) }];
     const verdict = value.verdict === undefined ? "" : "\nverdict=" + value.verdict + (value.reasons.length === 0 ? "" : "  " + value.reasons.join("; "));
     if (args?.action === "record" || args?.action === "archive") {
         const lapse = value.lapse ?? value.record;
-        return [{ type: "text", text: head + "\n" + lapse.id + "  x" + lapse.count + "  " + lapse.weight + "  " + lapse.state + (value.reopened ? "  (reopened episode)" : "") + verdict }];
+        return [{ type: "text", text: head + "\n" + lapse.id + "  x" + lapse.count + "  " + lapse.weight + "  " + lapse.state + (value.reopened ? "  (reopened episode)" : "") + verdict + typeLine }];
     }
     const rows = value.lapses.map((lapse) => [lapse.id, "x" + lapse.count, lapse.weight, lapse.state, lapse.lastSeen, lapse.archiveReason ?? lapse.title].join("  ")).join("\n");
-    return [{ type: "text", text: head + "\nscope=" + value.scope + " live=" + value.live + " archived=" + value.archived + (rows === "" ? "" : "\n" + rows) }];
+    return [{ type: "text", text: head + "\nscope=" + value.scope + " live=" + value.live + " archived=" + value.archived + typeLine + (rows === "" ? "" : "\n" + rows) }];
 }

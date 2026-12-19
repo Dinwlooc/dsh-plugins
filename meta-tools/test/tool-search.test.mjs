@@ -103,7 +103,7 @@ const fakeCtx = {
     effect: (fn, label) => { effects.push(label); return fn(); },
 };
 installToolSearch(fakeCtx);
-ok("registrations are effect-scoped", effects.length === 3, effects.join(","));
+ok("registrations are effect-scoped", effects.length === 4 && effects.includes("dsh-meta-tools: tool-search restrictions"), effects.join(","));
 ok("all five tools registered", ["tool_search", "tool_describe", "tool_call", "tool_slimmer_catalog", "tool_slimmer_update_config"].every((n) => registered.includes(n)), registered.join(","));
 
 // 6. another engine already owns the bridge names -> skip, never take meta-tools down
@@ -118,7 +118,7 @@ const clashCtx = {
 };
 let clashThrew = false;
 try { installToolSearch(clashCtx); } catch { clashThrew = true; }
-ok("name clash skips tools but keeps the freeze hook", !clashThrew && registeredOnClash === 0 && clashHooks === 1 && clashEffects === 1);
+ok("name clash skips tools but keeps the freeze hook", !clashThrew && registeredOnClash === 0 && clashHooks === 4 && clashEffects === 2, "hooks=" + clashHooks + " effects=" + clashEffects);
 
 // 7. strict ptc: tool_call is not declared (nested dispatch cannot work there)
 {
@@ -286,4 +286,77 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
     ok("without run_code tool_call stays declared", nout.tools.some((t) => t.name === "tool_call"));
 }
 // 10. skill gate: a packaged group leaves the catalog until its skill loads; the unlock
+// 13. warm fill: search fills free slots without evicting or reordering; lru still evicts
+{
+    const t = makeTools();
+    const b = createToolSearch(t.ctx);
+    const agent = { session: { id: "warm-fill", header: { cwd: process.cwd() } } };
+    b.engine.warmTools(agent, ["a", "b"]);
+    b.engine.warmTools(agent, ["c", "d", "e", "f", "g", "h", "i", "j"], "fill");
+    ok("fill keeps existing warm tools and fills free slots in order", JSON.stringify(b.engine.warmNamesFor(agent)) === JSON.stringify(["a", "b", "c", "d", "e", "f", "g", "h"]), String(b.engine.warmNamesFor(agent)));
+    b.engine.warmTools(agent, ["z"], "fill");
+    ok("fill does not evict when full", b.engine.warmNamesFor(agent).includes("a") && !b.engine.warmNamesFor(agent).includes("z"));
+    b.engine.warmTools(agent, ["z"]);
+    ok("lru still evicts the oldest", !b.engine.warmNamesFor(agent).includes("a") && b.engine.warmNamesFor(agent).includes("z"), String(b.engine.warmNamesFor(agent)));
+}
+// 14. agent-scoped restriction (dsh 0.3.0+): mounted agent gets denied deferred tools,
+//     workspace-less assembly keeps no synthetic tool table, tool_call lifts/restores it
+{
+    const { mkdtemp, rm, mkdir } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const tmp = await mkdtemp(join(tmpdir(), "mt-restrict-"));
+    try {
+        const names = ["tool_search", "tool_describe", "tool_call", "tool_slimmer_catalog", "tool_slimmer_update_config", "skill", "todo_write", "read", "glob"];
+        for (let i = 0; i < 20; i++) names.push("deferred_" + i);
+        const root = names.map((n) => ({ name: n, description: "d " + n, parameters: { type: "object", properties: {} } }));
+        const state = { deny: new Set() };
+        const agent = { session: { id: "restrict-1", header: { cwd: tmp } }, ctx: { tools: { restrict: ({ deny }) => { state.deny = new Set(deny); return () => { state.deny = new Set(); }; } } } };
+        const live = (scope) => root.filter((t) => !(scope === agent && state.deny.has(t.name)));
+        const ctx = { tools: { getAll: (scope) => live(scope).map((t) => ({ ...t })), get: (n, scope) => live(scope).find((t) => t.name === n), execute: async () => ({}) }, logger: { warn() {} }, on() {} };
+        const b = createToolSearch(ctx);
+        await b.engine.mountAgent(agent);
+        ok("mount denies deferred tools on the agent scope", state.deny.has("deferred_0") && state.deny.has("read"), [...state.deny].join(","));
+        ok("mount keeps core/bridge tools allowed", !state.deny.has("tool_search") && !state.deny.has("todo_write") && !state.deny.has("skill"));
+        const assembled = await b.engine.assemble({ sections: [], contexts: [] }, agent);
+        ok("no-table assembly gets the catalog but no synthetic tool table", !("tools" in assembled) && assembled.contexts.some((c) => c.name === "tool-search:catalog"));
+        ok("restricted agent catalog still lists deferred tools", await b.engine.hasTool("deferred_0", agent));
+        let seen;
+        const value = await b.engine.withDeferredVisible(agent, async () => { seen = [...state.deny]; return 7; });
+        ok("tool_call lifts the restriction only for the dispatch", value === 7 && seen.length === 0 && state.deny.has("deferred_0"));
+        b.engine.lockAgent(agent);
+        root.push({ name: "deferred_late", description: "late", parameters: { type: "object", properties: {} } });
+        await b.engine.refreshAgents();
+        ok("a frozen face still denies a newly registered tool", state.deny.has("deferred_late") && state.deny.has("deferred_0"), [...state.deny].filter((n) => n.startsWith("deferred_late")).join(","));
+        b.engine.unmountAgent(agent);
+        ok("unmount lifts the restriction", state.deny.size === 0);
+    } finally { await rm(tmp, { recursive: true, force: true }); }
+}
+// 15. bridge: batch execute shape, expose hook, and search warms in fill mode
+{
+    const { registerBridgeTools } = await import("../lib/tools/bridge.js");
+    const registered = [];
+    const calls = [];
+    const warmCalls = [];
+    let lifted = 0;
+    const ctx = { tools: { register(tool) { registered.push(tool); return () => {}; }, get: (n) => ({ name: n }), execute: async (input) => { calls.push(input); return { results: [{ callId: input.calls[0].id, result: { isError: false, value: { ok: 1 } } }] }; } } };
+    registerBridgeTools(ctx, {
+        search: async () => ({ matches: [{ name: "glob" }], mode: "keyword" }),
+        describe: async () => ({ name: "glob" }),
+        warm: (names, agent, mode) => { warmCalls.push({ names, mode }); },
+        canCall: async () => true,
+        isShadowed: async () => false,
+        exists: () => true,
+        expose: async (agent, run) => { lifted++; return run(); },
+    });
+    const search = registered.find((t) => t.name === "tool_search");
+    await search.execute({ query: "glob" }, { callId: "s1", agent: undefined });
+    ok("tool_search warms matches in fill mode", warmCalls.length > 0 && warmCalls.every((w) => w.mode === "fill"), JSON.stringify(warmCalls));
+    const call = registered.find((t) => t.name === "tool_call");
+    const value = await call.execute({ name: "glob", arguments: { p: 1 } }, { callId: "c9", agent: undefined });
+    const parsed = JSON.parse(value);
+    ok("tool_call dispatches through a batch input inside expose", parsed.ok === true && parsed.value.ok === 1 && lifted === 1 && Array.isArray(calls[0].calls) && calls[0].calls[0].name === "glob" && calls[0].calls[0].arguments === '{"p":1}', value);
+}
+console.log(out.join("\n"));
 console.log("RESULT tool-search-fixtures: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length + (real ? " (host modules)" : " (stubs)"));
+if (out.some((l) => l.startsWith("FAIL"))) process.exitCode = 1;

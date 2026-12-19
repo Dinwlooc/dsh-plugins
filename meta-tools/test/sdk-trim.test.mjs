@@ -66,6 +66,30 @@ const SAMPLE = [
   ok("sibling members still removed", r !== undefined && !r.text.includes("keep_me"));
 }
 
+// 4b. optional properties, quoted names, and multi-line JSDoc are recognized
+{
+  const { parseSdkDeclarations } = await import("../lib/tools/sdk-trim.js");
+  const EDGE = [
+    "interface ToolArgsMap {",
+    "  /**",
+    "   * Multi-line summary.",
+    "   */",
+    "  plain?: JsonValue;",
+    "  \"mcp__srv__click-x\"?: { id: string };",
+    "  drop_me: JsonValue;",
+    "}",
+    "interface ToolOutputMap {",
+    "  plain?: JsonValue;",
+    "  \"mcp__srv__click-x\"?: JsonValue;",
+    "  drop_me: JsonValue;",
+    "}",
+  ].join("\n");
+  const r = trimSdkDeclarations(EDGE, new Set(["plain", "mcp__srv__click-x"]));
+  ok("optional and quoted members are trimmed", r !== undefined && r.text.includes("plain?:") && r.text.includes("\"mcp__srv__click-x\"?:") && !r.text.includes("drop_me"), r && r.text);
+  const rows = parseSdkDeclarations(EDGE);
+  ok("multiline doc becomes a one-line description", rows !== undefined && rows.length === 3 && rows[0].description === "Multi-line summary.", rows && JSON.stringify(rows.map((x) => x.description)));
+  ok("quoted member name keeps its declaration", rows !== undefined && rows[1].name === "mcp__srv__click-x" && rows[1].declaration.includes("id: string"));
+}
 // 5. the parser behind the `ptc` catalog: name, one-line description, raw block
 {
   const { parseSdkDeclarations } = await import("../lib/tools/sdk-trim.js");

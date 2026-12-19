@@ -64,9 +64,34 @@ window.__ModuleLoader__.load({
                 tsNoNotes: "无",
                 tsEnv: "环境变量",
                 seatsTitle: "注册席位",
-                seatsHint: "席位注册在 .dsh/meta/seats/<id>/：seat.json 写模型与用途，SEAT.md 写正文；派单时正文随提示词下发，不在此处编辑。",
+                seatsHint: "席位注册在 .dsh/meta/seats/<id>/：这里可直接编辑模型候选（名称与推理强度）、工具面与用途；点「跳转到提示词文件」打开并保存对应的 SEAT.md。候选按顺序滚动，第 0 项为默认模型。",
                 noSeats: "（尚未注册席位）",
                 seatMissing: "正文缺失",
+                seatEdit: "编辑",
+                seatDescription: "用途",
+                seatRole: "角色",
+                seatRoleNone: "（未指定）",
+                seatCandidates: "模型候选（顺序即滚动顺序）",
+                seatCandidate: "候选",
+                seatProvider: "提供方",
+                seatModel: "模型名",
+                seatEffort: "推理强度",
+                seatEffortNone: "（默认）",
+                seatAddCandidate: "新增候选",
+                seatRemoveCandidate: "移除",
+                seatTools: "工具面（白名单，逗号分隔；留空=不挂预设）",
+                seatSave: "保存席位",
+                seatDelete: "删除席位",
+                seatDeleteConfirm: "确认删除该席位？",
+                seatPromptJump: "跳转到提示词文件",
+                seatPromptPath: "提示词文件",
+                seatPromptMissing: "提示词文件尚未创建，保存后将生成",
+                seatPromptSave: "保存提示词",
+                seatPromptLoadFailed: "提示词读取失败",
+                seatPromptSaved: "提示词已保存",
+                newSeat: "新建席位",
+                newSeatId: "席位 id（小写字母/数字/-）",
+                newSeatPrompt: "# 新席位\n\n在这里写席位正文。",
                 subagentInjectOff: "注入关闭：子代理只收任务提示词，席位正文随派单下发",
                 knobOn: "已开",
                 knobOff: "已关",
@@ -134,9 +159,34 @@ window.__ModuleLoader__.load({
                 tsNoNotes: "none",
                 tsEnv: "Environment",
                 seatsTitle: "Registered seats",
-                seatsHint: "Seats live in .dsh/meta/seats/<id>/: seat.json holds model and purpose, SEAT.md holds the body. The body travels in the dispatch prompt and is edited as a file, not here.",
+                seatsHint: "Seats live in .dsh/meta/seats/<id>/: edit ordered model candidates (model name and reasoning effort), tool face and purpose here; click \"Open prompt file\" to view and save the seat's SEAT.md. Candidates roll in order; index 0 is the default model.",
                 noSeats: "(no seats registered)",
                 seatMissing: "body missing",
+                seatEdit: "Edit",
+                seatDescription: "Purpose",
+                seatRole: "Role",
+                seatRoleNone: "(unset)",
+                seatCandidates: "Model candidates (roll order)",
+                seatCandidate: "Candidate",
+                seatProvider: "Provider",
+                seatModel: "Model",
+                seatEffort: "Reasoning effort",
+                seatEffortNone: "(default)",
+                seatAddCandidate: "Add candidate",
+                seatRemoveCandidate: "Remove",
+                seatTools: "Tool face (whitelist, comma separated; empty = no preset)",
+                seatSave: "Save seat",
+                seatDelete: "Delete seat",
+                seatDeleteConfirm: "Delete this seat?",
+                seatPromptJump: "Open prompt file",
+                seatPromptPath: "Prompt file",
+                seatPromptMissing: "Prompt file missing; saving creates it",
+                seatPromptSave: "Save prompt",
+                seatPromptLoadFailed: "Prompt read failed",
+                seatPromptSaved: "Prompt saved",
+                newSeat: "New seat",
+                newSeatId: "Seat id (lowercase/digits/-)",
+                newSeatPrompt: "# New seat\n\nWrite the seat body here.",
                 subagentInjectOff: "Injection off: children receive only the task prompt; the seat body travels with the dispatch",
                 knobOn: "ON",
                 knobOff: "OFF",
@@ -191,6 +241,14 @@ window.__ModuleLoader__.load({
 .dmt-seat-id{font-weight:650;flex:none}
 .dmt-seat-model{flex:1;min-width:0;color:#e6ebf1;overflow-wrap:anywhere}
 .dmt-seat-state{flex:none;font-size:11px;color:#e6ebf1}
+.dmt-seat-edit{display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.10));border-radius:8px}
+.dmt-seat-edit summary{cursor:pointer;display:flex;align-items:center;gap:10px;font-size:12px}
+.dmt-seat-grid{display:flex;flex-direction:column;gap:8px}
+.dmt-seat-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dmt-seat-candidate{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18));border-radius:7px}
+.dmt-seat-candidate-index{font-size:11px;color:#e6ebf1;min-width:54px}
+.dmt-seat-prompt{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid rgba(71,140,191,.45);border-radius:8px}
+.dmt-textarea{min-height:180px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:7px;font:inherit;font-size:12px;padding:8px;background:transparent;color:inherit;font-family:ui-monospace,Consolas,monospace;width:100%;box-sizing:border-box}
 .dmt-label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--dsw-alias-label-primary,#1c2430)}
 .dmt-hint{font-size:11px;line-height:1.6;color:#e6ebf1;max-width:72ch}
 .dmt-toggle{flex:none;min-width:64px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
@@ -268,9 +326,11 @@ window.__ModuleLoader__.load({
                     setState(body);
                     setError(undefined);
                     setStatus(t.saved);
+                    return body;
                 } catch (cause) {
                     setError(cause instanceof Error ? cause.message : String(cause));
                     setStatus(t.saveFailed);
+                    return null;
                 } finally {
                     setBusy(false);
                 }
@@ -350,6 +410,145 @@ window.__ModuleLoader__.load({
                     row(t.tsNotes, state.notes.length === 0 ? t.tsNoNotes : state.notes.join(" | "))));
         }
 
+        const EFFORTS = ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+        function draftFromSeat(seat) {
+            const rawCandidates = Array.isArray(seat.candidates) && seat.candidates.length > 0
+                ? seat.candidates
+                : [{ provider: seat.provider, model: seat.model, reasoning_effort: seat.reasoning_effort }];
+            return {
+                id: seat.id ?? "",
+                description: seat.description ?? "",
+                provider: seat.provider ?? "",
+                candidates: rawCandidates.map((c) => ({
+                    provider: c.provider ?? seat.provider ?? "",
+                    model: c.model ?? "",
+                    reasoning_effort: c.think === false ? "off" : (c.reasoning_effort ?? ""),
+                })),
+                tools: (seat.tools ?? []).join(", "),
+                role: seat.role ?? "",
+                template: seat.template ?? (".dsh/meta/seats/" + (seat.id ?? "") + "/SEAT.md"),
+            };
+        }
+
+        function SeatEditor({ t, seat, busy, post, reload, isNew, onSaved }) {
+            const [draftState, setDraftState] = react.useState(null);
+            const draft = draftState ?? draftFromSeat(seat);
+            const [fileState, setFileState] = react.useState(null);
+            const [fileStatus, setFileStatus] = react.useState("");
+
+            const update = (patch) => setDraftState({ ...draft, ...patch });
+            const updateCandidate = (index, patch) => {
+                const candidates = draft.candidates.map((c, i) => (i === index ? { ...c, ...patch } : c));
+                setDraftState({ ...draft, candidates });
+            };
+            const addCandidate = () => update({ candidates: [...draft.candidates, { provider: draft.provider, model: "", reasoning_effort: "" }] });
+            const removeCandidate = (index) => {
+                if (draft.candidates.length <= 1) return;
+                update({ candidates: draft.candidates.filter((_, i) => i !== index) });
+            };
+
+            const saveSeat = async () => {
+                const payload = {
+                    id: draft.id.trim(),
+                    description: draft.description,
+                    provider: draft.provider.trim(),
+                    models: draft.candidates.map((c) => ({
+                        provider: (c.provider || draft.provider).trim(),
+                        model: c.model.trim(),
+                        ...(c.reasoning_effort ? { reasoning_effort: c.reasoning_effort } : {}),
+                    })),
+                    tools: draft.tools.split(/[\s,，、]+/u).map((s) => s.trim()).filter(Boolean),
+                    role: draft.role,
+                };
+                const res = await post({ seat: payload });
+                if (res) {
+                    setDraftState(null);
+                    if (typeof onSaved === "function") onSaved();
+                }
+            };
+            const removeSeat = async () => {
+                if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(t.seatDeleteConfirm)) return;
+                await post({ removeSeat: seat.id });
+            };
+            const openPrompt = async () => {
+                setFileStatus("");
+                setFileState({ loading: true, path: draft.template, text: "", present: seat.present !== false });
+                try {
+                    const response = await fetch("/api/meta-tools/seat-file?id=" + encodeURIComponent(seat.id), { headers: { accept: "application/json" } });
+                    const body = await response.json();
+                    if (!response.ok || body.ok !== true) throw new Error(body?.error ?? ("HTTP " + response.status));
+                    setFileState({ loading: false, path: body.path, text: body.text ?? "", present: body.present === true });
+                    if (typeof document !== "undefined") {
+                        const el = document.getElementById("dmt-seat-prompt-" + seat.id);
+                        if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                    }
+                } catch (error) {
+                    setFileState({ loading: false, path: draft.template, text: "", present: false, error: t.seatPromptLoadFailed + ": " + (error instanceof Error ? error.message : String(error)) });
+                }
+            };
+            const savePrompt = async () => {
+                if (!fileState) return;
+                setFileStatus(t.saving);
+                try {
+                    const response = await fetch("/api/meta-tools/seat-file", {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({ id: seat.id, text: fileState.text }),
+                    });
+                    const body = await response.json();
+                    if (!response.ok || body.ok !== true) throw new Error(body?.error ?? ("HTTP " + response.status));
+                    setFileState({ ...fileState, present: true, path: body.path ?? fileState.path });
+                    setFileStatus(t.seatPromptSaved);
+                    if (typeof reload === "function") await reload();
+                } catch (error) {
+                    setFileStatus(t.saveFailed + ": " + (error instanceof Error ? error.message : String(error)));
+                }
+            };
+
+            const summary = (isNew ? t.newSeat : seat.id) + " — " + (seat.description || "") + " | " + (seat.candidates ?? []).map((c, i) => i + ": " + c.provider + "/" + c.model + (c.reasoning_effort ? " [" + c.reasoning_effort + "]" : "")).join("; ") + (seat.present === false ? " | " + t.seatMissing : "");
+            return h("details", { className: "dmt-seat-edit", open: isNew ? true : undefined },
+                h("summary", null, summary),
+                h("div", { className: "dmt-seat-grid" },
+                    h("div", { className: "dmt-seat-line" },
+                        h("span", { className: "dmt-seat-id" }, draft.id),
+                        h("input", { className: "dmt-input", style: { flex: "1 1 240px" }, placeholder: t.seatDescription, value: draft.description, onChange: (ev) => update({ description: ev.target.value }) }),
+                        h("select", { className: "dmt-input", value: draft.role, onChange: (ev) => update({ role: ev.target.value }) },
+                            h("option", { value: "" }, t.seatRoleNone),
+                            h("option", { value: "leader" }, "leader"),
+                            h("option", { value: "worker" }, "worker"),
+                            h("option", { value: "expert" }, "expert"))),
+                    h("div", { className: "dmt-label" }, h("span", null, t.seatCandidates)),
+                    draft.candidates.map((c, index) => h("div", { className: "dmt-seat-candidate", key: index },
+                        h("span", { className: "dmt-seat-candidate-index" }, t.seatCandidate + " " + index),
+                        h("input", { className: "dmt-input", style: { flex: "0 0 130px" }, placeholder: t.seatProvider, value: c.provider, onChange: (ev) => updateCandidate(index, { provider: ev.target.value }) }),
+                        h("input", { className: "dmt-input", style: { flex: "1 1 180px" }, placeholder: t.seatModel, value: c.model, onChange: (ev) => updateCandidate(index, { model: ev.target.value }) }),
+                        h("select", { className: "dmt-input", value: c.reasoning_effort ?? "", onChange: (ev) => updateCandidate(index, { reasoning_effort: ev.target.value }) },
+                            EFFORTS.map((eff) => h("option", { key: eff, value: eff }, eff === "" ? t.seatEffortNone : eff))),
+                        h("button", { type: "button", className: "dmt-btn", disabled: draft.candidates.length <= 1, onClick: () => removeCandidate(index) }, t.seatRemoveCandidate))),
+                    h("div", { className: "dmt-seat-line" },
+                        h("button", { type: "button", className: "dmt-btn", onClick: addCandidate }, t.seatAddCandidate)),
+                    h("div", { className: "dmt-seat-line" },
+                        h("span", { className: "dmt-hint" }, t.seatTools),
+                        h("input", { className: "dmt-input", style: { flex: "1 1 240px" }, value: draft.tools, onChange: (ev) => update({ tools: ev.target.value }) })),
+                    h("div", { className: "dmt-seat-line" },
+                        h("button", { type: "button", className: "dmt-btn", disabled: busy, onClick: () => void saveSeat() }, t.seatSave),
+                        isNew ? null : h("button", { type: "button", className: "dmt-btn", disabled: busy, onClick: () => void openPrompt() }, t.seatPromptJump),
+                        isNew ? null : h("button", { type: "button", className: "dmt-btn", disabled: busy, onClick: () => void removeSeat() }, t.seatDelete),
+                        h("span", { className: "dmt-hint" }, draft.template)),
+                    fileState === null ? null : h("div", { className: "dmt-seat-prompt", id: "dmt-seat-prompt-" + seat.id },
+                        h("div", { className: "dmt-seat-line" },
+                            h("span", { className: "dmt-seat-id" }, t.seatPromptPath + ": " + (fileState.path ?? draft.template)),
+                            h("span", { className: "dmt-hint" }, fileState.present ? "" : t.seatPromptMissing)),
+                        fileState.error ? h("div", { className: "dmt-error" }, fileState.error) : null,
+                        fileState.loading
+                            ? h("div", { className: "dmt-hint" }, t.loading)
+                            : h("textarea", { className: "dmt-textarea", value: fileState.text, onChange: (ev) => setFileState({ ...fileState, text: ev.target.value }) }),
+                        h("div", { className: "dmt-seat-line" },
+                            h("button", { type: "button", className: "dmt-btn", disabled: fileState.loading || busy, onClick: () => void savePrompt() }, t.seatPromptSave),
+                            h("span", { className: "dmt-hint" }, fileStatus)))));
+        }
+
         function Panel() {
             const t = STR[pickLocale()];
             const { state, error, busy, status, reload, post } = useSettings();
@@ -358,6 +557,8 @@ window.__ModuleLoader__.load({
             const names = Object.keys(themes);
             const [newName, setNewName] = react.useState("");
             const [newTypes, setNewTypes] = react.useState("");
+            const [newSeatId, setNewSeatId] = react.useState("");
+            const [creatingSeat, setCreatingSeat] = react.useState(false);
 
 const subOn = state?.bootstrapSubagents === true;
             const subPromptOn = state?.subagentPrompt !== false;
@@ -442,11 +643,19 @@ const subOn = state?.bootstrapSubagents === true;
                 h("div", { className: "dmt-hint" }, t.seatsHint),
                 (state?.seats?.length ?? 0) === 0
                     ? h("div", { className: "dmt-hint" }, t.noSeats)
-                    : h("ul", { className: "dmt-seats" },
-                        state.seats.map((seat) => h("li", { className: "dmt-seat", key: seat.id },
-                            h("span", { className: "dmt-seat-id" }, seat.id),
-                            h("span", { className: "dmt-seat-model" }, seat.provider + "/" + seat.model),
-                            h("span", { className: "dmt-seat-state" }, seat.present === false ? t.seatMissing : "")))),
+                    : h("div", { className: "dmt-seats" },
+                        state.seats.map((seat) => h(SeatEditor, { t, seat, busy, post, reload, key: seat.id }))),
+                h("div", { className: "dmt-seat-line" },
+                    h("input", { className: "dmt-input", style: { flex: "0 0 200px" }, placeholder: t.newSeatId, value: newSeatId, onChange: (ev) => { setNewSeatId(ev.target.value); setCreatingSeat(false); } }),
+                    h("button", { type: "button", className: "dmt-btn", disabled: !/^[a-z][a-z0-9-]{0,31}$/.test(newSeatId), onClick: () => setCreatingSeat(true) }, t.newSeat)),
+                creatingSeat && /^[a-z][a-z0-9-]{0,31}$/.test(newSeatId)
+                    ? h(SeatEditor, {
+                        t, busy, post, reload, isNew: true,
+                        key: "new-" + newSeatId,
+                        seat: { id: newSeatId, description: "", provider: "", candidates: [{ provider: "", model: "", reasoning_effort: "" }], tools: [], role: "", present: false, template: ".dsh/meta/seats/" + newSeatId + "/SEAT.md" },
+                        onSaved: () => { setCreatingSeat(false); setNewSeatId(""); },
+                    })
+                    : null,
 
                 h("div", { className: "dmt-label" },
                     h("span", { className: "dmt-section-title" }, t.themesTitle),

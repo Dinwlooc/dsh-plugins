@@ -1,4 +1,4 @@
-// Vendored verbatim from dsh-tool-search 0.1.8 (MIT, author Letter2025).
+// Vendored from dsh-tool-search 0.1.8 with updates absorbed from upstream main 0.1.20 (MIT, author Letter2025).
 // Upstream: https://github.com/Letter2025/dsh-tool-search — see ../LICENSE.upstream.
 // Local divergence: the session-frozen manifest lives in ../tool-search.js; the
 // run_code/tool_call assembly rule and the live status view are kept in this file.
@@ -53,6 +53,13 @@ function agentOf(scope) {
 function cwdOf(agent) {
     return agent?.session.header.cwd;
 }
+/** Whether an installed deny list already matches a freshly computed one. */
+function sameNames(current, next) {
+    if (current === undefined || current.length !== next.length)
+        return false;
+    const installed = new Set(current);
+    return next.every(name => installed.has(name));
+}
 /**
  * Local rule: an assembly that declares `run_code` must not carry `tool_call`.
  * The PTC executor owns dispatch as a batch, so a nested call can never succeed;
@@ -93,6 +100,28 @@ export class ToolSearchEngine {
     /** Sessions whose preload already ran. */
     preloadedSessions = new Set();
     warmSeq = 0;
+    /**
+     * Agent-scoped restrictions (dsh 0.3.0+): tool declarations come from the
+     * host's per-agent provider, so deferred tools are hidden by restricting
+     * the agent's own scope rather than by rewriting an assembly table.
+     */
+    mounts = new Map();
+    /** Raw catalog rows per mounted agent, captured before its restriction lands. */
+    mountedRows = new Map();
+    /** Agents whose catalog is served from a strict `ptc` SDK section. */
+    ptcAgents = new Set();
+    /** Last disclosed surface per mounted agent (names kept callable). */
+    lastAllowed = new Map();
+    /** Agent-scoped frozen allow sets (session-frozen face, see ../tool-search.js). */
+    locks = new Map();
+    /** Last disclosed face per agent (seat eager override). */
+    faces = new Map();
+    /** Assembly mode per agent (runCode, bridges, transport). */
+    modes = new Map();
+    /** In-flight mount promises per agent. */
+    mounting = new Map();
+    /** Nesting depth of the engine's own restrict()/dispose calls. */
+    quiet = 0;
     constructor(ctx, config, store) {
         this.ctx = ctx;
         this.config = config;
@@ -104,6 +133,66 @@ export class ToolSearchEngine {
             catch { /* logging is best-effort */ }
         });
     }
+    /** Mount one agent: capture its full catalog and install its restriction. */
+    async mountAgent(agent) {
+        if (agent === undefined) return;
+        const pending = this.mounting.get(agent);
+        if (pending !== undefined) return pending;
+        const task = this.remount(agent).finally(() => {
+            if (this.mounting.get(agent) === task) this.mounting.delete(agent);
+        });
+        this.mounting.set(agent, task);
+        return task;
+    }
+    /** Whether an agent is already mounted (restriction or catalog snapshot). */
+    isMounted(agent) {
+        return agent !== undefined && (this.mounts.has(agent) || this.mountedRows.has(agent) || this.ptcAgents.has(agent));
+    }
+    /** Lift one agent's restriction and forget its state. */
+    unmountAgent(agent) {
+        this.clearRestriction(agent);
+        this.mountedRows.delete(agent);
+        this.ptcAgents.delete(agent);
+        this.lastAllowed.delete(agent);
+        this.locks.delete(agent);
+        this.faces.delete(agent);
+        this.modes.delete(agent);
+        this.mounting.delete(agent);
+    }
+    /** Re-read every mounted agent's catalog and reinstall its restriction. */
+    async refreshAgents() {
+        if (this.quiet > 0)
+            return;
+        const agents = new Set([...this.mountedRows.keys(), ...this.mounts.keys()]);
+        for (const agent of agents) {
+            if (!this.ptcAgents.has(agent))
+                await this.remount(agent);
+        }
+    }
+    /** Re-read one agent's catalog and reinstall its restriction. */
+    async remount(agent) {
+        if (agent === undefined || this.ptcAgents.has(agent))
+            return;
+        this.clearRestriction(agent);
+        const runtime = await this.store.resolve(this.config.configScope, cwdOf(agent));
+        const groups = runtime.config.groups ?? [];
+        this.mountedRows.set(agent, this.catalogSnapshot(agent, groups));
+        const rows = this.mountedRows.get(agent) ?? [];
+        if (this.locks.has(agent)) {
+            this.installRestriction(agent, rows, this.locks.get(agent));
+            return;
+        }
+        const entries = await this.visibleEntries(agent, rows);
+        const face = this.faces.get(agent);
+        const mode = this.modes.get(agent);
+        const decision = await this.decide(agent, entries, runtime.config, face, mode?.bridges ?? new Set(BRIDGE_NAMES), mode?.transport ?? []);
+        if (decision === undefined) {
+            this.clearRestriction(agent);
+            return;
+        }
+        this.lastAllowed.set(agent, decision.allowed);
+        this.installRestriction(agent, rows, decision.allowed);
+    }
     /**
      * The catalog entries visible to a workspace: the live registry minus the
      * workspace's shadow set. Every discovery path (manifest, search, describe,
@@ -114,13 +203,15 @@ export class ToolSearchEngine {
      * @returns the filtered catalog entries.
      */
     async entriesFor(agent, groups) {
-        const live = this.ctx.tools.getAll(agent ?? undefined);
-        // A strict `ptc` scope answers [run_code] for every listing call, so the parsed
-        // declarations stand in for the registry there (see recordPtcCatalog).
-        const parsed = Array.isArray(live) && live.length > 1 ? undefined : this.ptcEntriesFor(agent);
-        const entries = parsed !== undefined
-            ? parsed.map((entry) => ({ name: entry.name, description: entry.description, parameters: entry.parameters, declaration: entry.declaration, group: groupFor(entry.name, groups) }))
-            : snapshotCatalog(Array.isArray(live) ? live : [], groups);
+        return this.visibleEntries(agent, this.catalogFor(agent, groups));
+    }
+    /**
+     * Apply the workspace shadow set and the skill gate to raw catalog rows.
+     * @param agent - the calling agent.
+     * @param entries - raw catalog rows.
+     * @returns the discoverable rows.
+     */
+    async visibleEntries(agent, entries) {
         const shadow = await this.shadowStore.resolve(cwdOf(agent));
         const gate = this.skillGate;
         return entries.filter((entry) => {
@@ -128,6 +219,47 @@ export class ToolSearchEngine {
             if (gate !== undefined && gate.isHidden(entry.name, agent)) return false;
             return true;
         });
+    }
+    /**
+     * Raw catalog rows for one agent: the parsed SDK declarations of a strict
+     * `ptc` scope, else the mounted snapshot, else the live registry.
+     */
+    catalogFor(agent, groups) {
+        if (agent !== undefined) {
+            const parsed = this.ptcEntriesFor(agent);
+            if (parsed !== undefined)
+                return parsed.map(entry => ({ name: entry.name, description: entry.description, parameters: entry.parameters, declaration: entry.declaration, group: groupFor(entry.name, groups) }));
+            const cached = this.mountedRows.get(agent);
+            if (cached !== undefined)
+                return cached;
+        }
+        return this.catalogSnapshot(agent, groups);
+    }
+    /** Snapshot one scope's live catalog, leaving the PTC transport out. */
+    catalogSnapshot(agent, groups) {
+        const live = this.ctx.tools.getAll(agent ?? undefined);
+        // A strict `ptc` scope answers [run_code] for every listing call, so the parsed
+        // declarations stand in for the registry there (see recordPtcCatalog).
+        if (Array.isArray(live) && live.length <= 1) {
+            const parsed = this.ptcEntriesFor(agent);
+            if (parsed !== undefined)
+                return parsed.map(entry => ({ name: entry.name, description: entry.description, parameters: entry.parameters, declaration: entry.declaration, group: groupFor(entry.name, groups) }));
+        }
+        return snapshotCatalog(Array.isArray(live) ? live : [], groups).filter(row => row.name !== PTC_TRANSPORT_TOOL);
+    }
+    /** Whether a tool belongs to the catalog (raw rows, so restricted names still count). */
+    hasTool(name, scope) {
+        const agent = agentOf(scope);
+        try {
+            return this.catalogFor(agent, []).some(entry => entry.name === name);
+        }
+        catch {
+            return false;
+        }
+    }
+    /** Whether this agent's scope is strict `ptc`. */
+    isPtcAgent(agent) {
+        return agent !== undefined && this.ptcAgents.has(agent);
     }
     /**
      * Whether a tool is shadowed for this agent's workspace.
@@ -165,28 +297,73 @@ export class ToolSearchEngine {
         const base = runCode ? withoutToolCall(assembly) : assembly;
         const bridges = runCode ? new Set([...BRIDGE_NAMES].filter(name => name !== 'tool_call')) : new Set(BRIDGE_NAMES);
         const agent = agentOf(scope);
+        if (ptc && agent !== undefined) {
+            this.ptcAgents.add(agent);
+            this.clearRestriction(agent);
+            this.mountedRows.delete(agent);
+        }
         const runtime = await this.store.resolve(this.config.configScope, cwdOf(agent));
         const groups = runtime.config.groups ?? [];
         if (ptc) {
             try { this.recordPtcCatalog(agent, base); } catch { /* a broken catalog must not fail the turn */ }
         }
+        if (agent !== undefined) {
+            this.faces.set(agent, face);
+            this.modes.set(agent, { runCode, bridges, transport: transportNamesIn(base) });
+        }
         const catalog = await this.entriesFor(agent, groups);
         const entries = runCode ? catalog.filter(entry => entry.name !== 'tool_call') : catalog;
+        const transport = transportNamesIn(base);
         const eager = face !== undefined && face.eager !== undefined
             ? new Set([...face.eager, ...this.warmNamesFor(agent)])
-            : await this.eagerNames(agent, entries, runtime.config, transportNamesIn(base));
+            : await this.eagerNames(agent, entries, runtime.config, transport);
         // A `ptc` scope hides the rest of the surface from every listing call, so the
         // generated declarations are the only place the deferred set can be trimmed.
         if (ptc && entries.length <= 1) {
             const trimmed = this.trimPtcDeclarations(base, eager);
             if (trimmed !== undefined) return trimmed;
         }
+        const decision = await this.decide(agent, entries, runtime.config, face, bridges, transport, eager, ptc ? PTC_MANIFEST_HEADER : undefined);
+        if (decision === undefined) {
+            if (agent !== undefined && !ptc) this.clearRestriction(agent);
+            return base;
+        }
+        const { disclosure } = decision;
+        const declared = sdkSchemas(disclosure.tools, name => this.ctx.tools.get(name, agent ?? undefined)?.output?.schema);
+        if (ptc) {
+            // The declarations ARE the surface here: trim them in place, then keep the
+            // deferred set discoverable through the tiered manifest, exactly as the
+            // native path does with the tool table.
+            return withManifest(this.trimPtcDeclarations(base, eager) ?? base, face !== undefined && face.manifest === false ? "" : disclosure.manifest);
+        }
+        if (agent !== undefined) {
+            this.lastAllowed.set(agent, decision.allowed);
+            if (this.isPtcAgent(agent))
+                this.clearRestriction(agent);
+            else if (this.mountedRows.has(agent))
+                this.installRestriction(agent, this.mountedRows.get(agent), this.locks.get(agent) ?? decision.allowed);
+            else
+                this.clearRestriction(agent);
+        }
+        const ownsTable = Array.isArray(base.tools);
+        const next = ownsTable ? applyDisclosure(base, disclosure) : withManifest(base, disclosure.manifest);
+        return applySdkSection(next, declared);
+    }
+    /**
+     * Decide one agent's disclosed surface, or undefined when the surface stays whole.
+     */
+    async decide(agent, entries, runtime, face, bridges = new Set(BRIDGE_NAMES), transport = [], eagerOverride = undefined, header = undefined) {
+        if (this.config.enabled === 'off')
+            return undefined;
+        const eager = eagerOverride ?? (face !== undefined && face.eager !== undefined
+            ? new Set([...face.eager, ...this.warmNamesFor(agent)])
+            : await this.eagerNames(agent, entries, runtime, transport));
         const deferred = entries.filter(entry => !eager.has(entry.name));
         if (deferred.length === 0)
-            return base;
+            return undefined;
         const forced = this.config.enabled === 'on';
         if (!forced && entries.length <= this.config.minCatalogSize)
-            return base;
+            return undefined;
         const budget = budgetFor(this.config.thresholdPct, this.config.contextWindow, this.config.listingMaxTokens);
         const computedTier = computeTier({
             catalogSize: entries.length,
@@ -202,15 +379,76 @@ export class ToolSearchEngine {
         // Schemas come back on demand through tool_describe; the face itself is frozen
         // per session by ../tool-search.js.
         const tier = Math.min(computedTier, 2);
-        const disclosure = computeDisclosure(entries, eager, bridges, tier, runCode ? PTC_MANIFEST_HEADER : undefined);
-        const declared = sdkSchemas(disclosure.tools, name => this.ctx.tools.get(name, agent ?? undefined)?.output?.schema);
-        if (ptc) {
-            // The declarations ARE the surface here: trim them in place, then keep the
-            // deferred set discoverable through the tiered manifest, exactly as the
-            // native path does with the tool table.
-            return withManifest(this.trimPtcDeclarations(base, eager) ?? base, face !== undefined && face.manifest === false ? "" : disclosure.manifest);
+        if (tier === 0)
+            return undefined;
+        const disclosure = computeDisclosure(entries, eager, bridges, tier, header);
+        return { tier, disclosure, allowed: new Set(disclosure.tools.map(tool => tool.name)) };
+    }
+    /** Lock the current disclosed allow set for one agent (session-frozen face). */
+    lockAgent(agent) {
+        if (agent === undefined) return;
+        const allowed = this.lastAllowed.get(agent);
+        if (allowed === undefined) return;
+        this.locks.set(agent, new Set(allowed));
+    }
+    /** Deny this agent's deferred tools on its own scope. */
+    installRestriction(agent, rows, allowed) {
+        if (agent === undefined || !this.mountedRows.has(agent) || this.isPtcAgent(agent)) return;
+        const restrict = agent?.ctx?.tools?.restrict;
+        if (typeof restrict !== 'function') return;
+        let global;
+        try { global = new Set(this.ctx.tools.getAll().map(tool => tool.name)); } catch { global = undefined; }
+        const deny = rows
+            .filter(entry => !allowed.has(entry.name) && entry.name !== PTC_TRANSPORT_TOOL && (global === undefined || global.has(entry.name)))
+            .map(entry => entry.name);
+        if (sameNames(this.mounts.get(agent)?.deny, deny))
+            return;
+        this.clearRestriction(agent);
+        if (deny.length === 0)
+            return;
+        this.restoreRestriction(agent, deny);
+    }
+    /** Install one deny restriction for an agent, replacing any prior one. */
+    restoreRestriction(agent, deny) {
+        this.clearRestriction(agent);
+        this.quiet += 1;
+        try {
+            this.mounts.set(agent, { dispose: agent.ctx.tools.restrict({ deny: [...deny] }), deny: [...deny] });
         }
-        return applySdkSection(applyDisclosure(base, disclosure), declared);
+        finally {
+            this.quiet -= 1;
+        }
+    }
+    /** Lift this agent's restriction, if one is installed. */
+    clearRestriction(agent) {
+        if (agent === undefined) return;
+        const mount = this.mounts.get(agent);
+        if (mount === undefined) return;
+        this.mounts.delete(agent);
+        this.quiet += 1;
+        try { mount.dispose(); }
+        finally { this.quiet -= 1; }
+    }
+    /** Run a deferred dispatch with the agent's restriction lifted. */
+    async withDeferredVisible(agent, run) {
+        const mount = agent === undefined ? undefined : this.mounts.get(agent);
+        if (agent === undefined || mount === undefined) return run();
+        this.clearRestriction(agent);
+        try { return await run(); }
+        finally { this.restoreRestriction(agent, mount.deny); }
+    }
+    /** Lift every restriction and forget all per-agent state. */
+    dispose() {
+        for (const agent of [...this.mounts.keys()]) this.clearRestriction(agent);
+        this.mountedRows.clear();
+        this.ptcAgents.clear();
+        this.lastAllowed.clear();
+        this.locks.clear();
+        this.faces.clear();
+        this.modes.clear();
+        this.mounting.clear();
+        this.warm.clear();
+        this.preloadedSessions.clear();
     }
     /** Parse and remember the `ptc` declarations: the only catalog a strict scope exposes. */
     recordPtcCatalog(agent, assembly) {
@@ -270,7 +508,7 @@ export class ToolSearchEngine {
         const matcher = runtime.config.matcher;
         if (matcher === undefined) {
             const matches = keywordSearch(query, deferred, bounded);
-            this.warmTools(agent, matches.map(match => match.name));
+            this.warm(agent, matches.map(match => match.name), 'fill');
             return {
                 matches,
                 mode: 'keyword',
@@ -279,13 +517,13 @@ export class ToolSearchEngine {
         }
         try {
             const matches = await searchCatalog(matcher, query, deferred, bounded, this.config.matcherTimeoutMs);
-            this.warmTools(agent, matches.map(match => match.name));
+            this.warm(agent, matches.map(match => match.name), 'fill');
             return { matches, mode: 'rerank' };
         }
         catch (error) {
             this.ctx.logger.warn(`dsh-tool-search: rerank failed, falling back to keyword matching: ${errorMessage(error)}`);
             const matches = keywordSearch(query, deferred, bounded);
-            this.warmTools(agent, matches.map(match => match.name));
+            this.warm(agent, matches.map(match => match.name), 'fill');
             return {
                 matches,
                 mode: 'keyword',
@@ -347,6 +585,7 @@ export class ToolSearchEngine {
         const path = await this.store.write(target, cwdOf(agent), next);
         this.warm.clear();
         this.preloadedSessions.clear();
+        await this.refreshAgents();
         return {
             path,
             scope: target,
@@ -359,12 +598,11 @@ export class ToolSearchEngine {
         };
     }
     /**
-     * Add tools to a session's warm set, LRU-bounded by `maxWarmTools`. Warm
-     * tools are injected into the visible context on subsequent assemblies.
-     * @param agent - the owning agent (warmth is per session).
-     * @param names - tool names to warm.
+     * Add tools to a session's warm set, bounded by `maxWarmTools`. `lru` evicts
+     * the least-recently-warmed entries; `fill` only fills free slots in result
+     * order without evicting or reordering existing entries.
      */
-    warmTools(agent, names) {
+    warmTools(agent, names, mode = 'lru') {
         const session = agent?.session;
         if (session === undefined || names.length === 0)
             return;
@@ -373,9 +611,16 @@ export class ToolSearchEngine {
             set = new Map();
             this.warm.set(session.id, set);
         }
-        for (const name of names) {
-            set.set(name, ++this.warmSeq);
+        if (mode === 'fill') {
+            if (set.size >= this.config.maxWarmTools) return;
+            for (const name of names) {
+                if (set.has(name)) continue;
+                if (set.size >= this.config.maxWarmTools) break;
+                set.set(name, ++this.warmSeq);
+            }
+            return;
         }
+        for (const name of names) set.set(name, ++this.warmSeq);
         while (set.size > this.config.maxWarmTools) {
             let oldest;
             let oldestSeq = Number.POSITIVE_INFINITY;

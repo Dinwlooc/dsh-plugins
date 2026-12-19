@@ -21,6 +21,18 @@ export const MESSAGES = Object.freeze({
     tasktypeState: 'meta_tasktype: active=[{active}] removed=[{removed}]',
     tasktypeChange: 'meta_tasktype {action}: {changed} | active=[{active}] removed=[{removed}]',
 
+    // meta_config（v1.0.0：tasktype/alias/theme 合并；错误文案）
+    configError: 'meta_config {code}: {hint}',
+
+    // meta_seat（v1.0.0：浏览、自定义、调遣席位）
+    seatError: 'meta_seat {code}{hint}',
+    seatList: 'meta_seat: {body}',
+    seatShow: 'meta_seat show: {body}',
+    seatSave: 'meta_seat save: {id} | {path}\n{body}',
+    seatRemove: 'meta_seat remove: {id} removed={removed}',
+    seatReuse: 'meta_seat dispatch reuse: {seat} agentId={agentId} (requested {requested}) messageId={messageId}',
+    seatDispatch: 'meta_seat dispatch: {seat} candidate={candidate} {provider}/{model} mode={mode} agentId={agentId} child={childId} | attempts: {attempts}{out}',
+
     // custom_tool：工作区工具库（按任务类型的树 / 文档页 / 执行）
     customToolList: 'custom_tool: {n} tools (cache hit {cached}) at {root}\n{rows}',
     customToolTypes: 'custom_tool: {n} task types ({m} tools) at {root}\n{rows}\n{hint}',

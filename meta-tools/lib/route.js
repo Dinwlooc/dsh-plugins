@@ -29,6 +29,7 @@ import {
 import { MESSAGES, render } from "./messages.js";
 import { modelOfSession } from "./model-map.js";
 import { listSeats } from "./seats.js";
+import { ensureLayer, loadLayer, recordOpportunity, saveLayer } from "./memory.js";
 
 function agentSessionOf(exec) {
     const a = exec?.agent;
@@ -39,6 +40,32 @@ function agentSessionOf(exec) {
 
 /** KB entry returned to the model as a search hint; the route never scans it — the KB owns papers. */
 const KNOWLEDGE_BASE = ".dsh/public";
+
+/** Session identities that already contributed an opportunity in this process. */
+const countedOpportunitySessions = new Set();
+const countedOpportunityObjects = new WeakSet();
+
+function sessionIdentityOf(exec) {
+    const agent = exec?.agent;
+    if (agent === null || agent === undefined) return undefined;
+    if (typeof agent === "object" && agent.session !== undefined && agent.session !== null) return agent.session;
+    return typeof agent === "object" ? agent : undefined;
+}
+
+/** Whether this session has already been counted for this model library. */
+function countedAlready(modelRoot, session) {
+    if (session === undefined) return false;
+    const id = session.id;
+    if (typeof id === "string" && id !== "") {
+        const key = modelRoot + "\0" + id;
+        if (countedOpportunitySessions.has(key)) return true;
+        countedOpportunitySessions.add(key);
+        return false;
+    }
+    if (countedOpportunityObjects.has(session)) return true;
+    countedOpportunityObjects.add(session);
+    return false;
+}
 
 /** GUI rendering of a route result: content-parts array (harness calls .some on it). */
 function renderRoute(_args, value) {
@@ -133,7 +160,7 @@ export function createMetaRouteTool(ctx, cfg) {
     return {
         name: "meta_route",
         description:
-            "Meta-layer routing for this workspace's prompt & knowledge library (.dsh). When the session model is aliased (meta_alias / .dsh/meta/config.json modelAliases) routing uses the IDENTITY library and the result reports model -> identity (alias). Call once with no arguments to list the routable task types, this model's library dir, and the knowledge-base entry (articles are NOT listed; search them after routing). If the project has no task types, the inventory returns setup steps for meta_tasktype. The inventory also returns the must-read path plan (plan.shared plus plan.perType[yourType], workspace-relative) and skills[] mapping each type to its SKILL file with a found flag: a type's manual is a SKILL, load it with the skill tool by name instead of reading the file. Call again with taskType only when you need line counts or a re-checked route; knowledge papers are excluded and should be found with grep/godot-files find.",
+            "Meta-layer routing for this workspace's prompt & knowledge library (.dsh). When the session model is aliased (meta_config domain=alias / .dsh/meta/config.json modelAliases) routing uses the IDENTITY library and the result reports model -> identity (alias). Call once with no arguments to list the routable task types, this model's library dir, the knowledge-base entry and registered seats. If the project has no task types, the inventory returns setup steps for meta_config domain=taskType. The inventory also returns the must-read path plan (plan.shared plus plan.perType[yourType], workspace-relative) and skills[] mapping each type to its SKILL file with a found flag: a type's manual is a SKILL, load it with the skill tool by name instead of reading the file. Call again with taskType only when you need line counts or a re-checked route; knowledge papers are excluded and should be found with grep/godot-files find.",
         parameters: {
             type: "object",
             additionalProperties: false,
@@ -196,7 +223,7 @@ export function createMetaRouteTool(ctx, cfg) {
                      // no model field - so pass model=<seat.model> and
                      // reasoning_effort=<seat.think === false ? "off" : seat.reasoning_effort>
                      // (omit when neither applies).
-                     seatHint: "dispatch one seat per subagent call: subagent(name=<seat.id>, agent_preset=seat-<seat.id>, provider=<seat.provider>, model=<seat.model>, prompt='SEAT: <seat.id>' as the FIRST line, then the task). The preset seat-<seat.id> already mounts the seat body as its persona prefix and mounts exactly seat.tools as its tool face (see TOOLING 6.4), so agent_preset is what makes the whitelist real. provider/model/effort are not carried by the preset (the host PresetDefinition has no model field): pass model=<seat.model> and reasoning_effort=<seat.think === false ? 'off' : seat.reasoning_effort> yourself (omit when neither applies). Or assemble the prompt with shared/ptc/seat_prompt.",
+                    seatHint: "browse seats with meta_seat {action:'list'|'show'}; dispatch a seat worker with meta_seat {action:'dispatch', id, task, candidate?}. Candidate 0 is the default model; pass candidate=<index> to roll to a fallback candidate when the default fails (a failed route auto-rolls forward). The seat-<id> preset mounts the seat body and its tools whitelist; OWLE dispatch uses meta_seat and accepts by OWLE criteria.",
                     knowledgeBase: KNOWLEDGE_BASE,
                     knowledgeHint: "knowledge articles are not listed here; after choosing a taskType, find them with grep or godot-files find",
                     ...(Object.keys(pcfg.taskTypeAliases ?? {}).length > 0 ? { taskTypeAliases: pcfg.taskTypeAliases } : {}),
@@ -209,7 +236,7 @@ export function createMetaRouteTool(ctx, cfg) {
                         setup: {
                             hint: "No task types registered for this project.",
                             steps: [
-                                'meta_tasktype {"action":"register","taskType":"<type>"}',
+                                'meta_config {"domain":"taskType","action":"register","taskType":"<type>"}',
                                 `author .dsh/skills/<type>/SKILL.md (frontmatter name+description) and ${modelDir}/<type>/<model>.md`,
                                 'meta_route {"taskType":"<type>"}',
                             ],
@@ -254,9 +281,22 @@ export function createMetaRouteTool(ctx, cfg) {
                     code: "USAGE", model, ...aliasFields, ...aliasFields2, taskTypes: types, removed: reg.removed,
                     taskTypeAliases: pcfg.taskTypeAliases,
                     hint: reg.removed.includes(taskType)
-                        ? `"${taskType}" is tombstoned (folder kept, not routed) — registerTaskType it via meta_tasktype to re-enable`
+                        ? `"${taskType}" is tombstoned (folder kept, not routed) — register it via meta_config domain=taskType to re-enable`
                         : `unknown taskType "${taskType}"`,
                 };
+            }
+            // Denominator for the attention layer: one opportunity per session for
+            // the task type this route resolved. Inventory and rejected routes never
+            // reach here; a repeat call in the same session is ignored.
+            try {
+                const session = sessionIdentityOf(exec);
+                if (!countedAlready(modelRoot, session)) {
+                    ensureLayer(modelRoot, identity);
+                    const { layer } = loadLayer(modelRoot, identity);
+                    saveLayer(modelRoot, recordOpportunity(layer, { type: taskType }));
+                }
+            } catch (error) {
+                try { ctx.logger?.warn?.("dsh-meta-tools: could not record route opportunity: " + (error instanceof Error ? error.message : String(error))); } catch { /* logging is best-effort */ }
             }
 
             const paths = [];

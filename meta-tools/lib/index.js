@@ -32,16 +32,16 @@ import {
 import { modelMapProjection, modelOfSession } from "./model-map.js";
 import { dirFor, installBootstrap } from "./bootstrap.js";
 import { createMetaRouteTool } from "./route.js";
-import { createMetaTaskTypeTool } from "./tasktype.js";
-import { createMetaAliasTool } from "./alias.js";
+import { createMetaConfigTool } from "./config-tool.js";
+import { createMetaSeatTool } from "./seat-tool.js";
 import { createCustomToolTool } from "./tool-lib.js";
 import { createMetaKbTool } from "./kb.js";
 import { createMetaAttentionTool } from "./attention.js";
-import { createThemeTool } from "./theme-tool.js";
 import { join } from "node:path";
 import { installSeatPresets, lastSeatPresetReport } from "./seat-presets.js";
 import { ensureLayer } from "./memory.js";
 import { readFileSync } from "node:fs";
+import { deleteSeat, readSeatFile, saveSeat, writeSeatPrompt } from "./seats.js";
 import { createSkillGate, installSkillVisibility } from "./skill-visibility.js";
 
 export const name = "dsh-meta-tools";
@@ -113,16 +113,18 @@ export const Config = Schema.object({
     // Group → tool-name patterns, injected after a successful `skill` call (see lib/skill-visibility.js).
     skillVisibility: Schema.dict(Schema.array(Schema.string())).default({}),
     themes: Schema.dict(Schema.object({ taskTypes: Schema.array(Schema.string()) })).volatile(),
+    // v1.0.0: subagent transport provider used by meta_seat dispatch (OWLE dispatch, no preset mode).
+    seatProvider: Schema.string().default("spawn"),
 });
 
 const ROUTE_SECTION = {
     name: "dsh-meta-tools:route-pointer",
     order: 3150, // after MCP_SERVERS, before TOOLS_SDK — library guidance sits with tool guidance
-    // Only "what to do first". Signing, aliasing and type registration live in their own
-    // tool descriptions (read at call time); library upkeep uses native read/write/edit.
+    // Only "what to do first". Project routing declarations live in meta_config,
+    // seat browsing/dispatch/customization in meta_seat (read their descriptions at call time).
     text: [
         "## Meta library (this workspace)",
-        "`.dsh/` holds this workspace's per-model prompt and knowledge library. At the start of a task, call `meta_route` with no arguments for the task types, then once more with your type for the must-read paths and open them with the native read tool. Papers are not preloaded — find them with grep or godot-files find. The workspace's reusable scripts (`.dsh/custom_tools`) are reachable through `custom_tool` by task type; do not open their sources to find out what they do. Every other mechanism is described by its own tool. Expert seats are registered under `.dsh/meta/seats/<id>/`; `meta_route` lists them, and dispatching one means `subagent` with that seat's provider/model and a prompt that starts with `SEAT: <id>` (assemble it with `shared/ptc/seat_prompt`).",
+        "`.dsh/` holds this workspace's per-model prompt and knowledge library. At the start of a task, call `meta_route` with no arguments for the task types, then once more with your type for the must-read paths and open them with the native read tool. Papers are not preloaded — find them with grep or godot-files find. The workspace's reusable scripts (`.dsh/custom_tools`) are reachable through `custom_tool` by task type; do not open their sources to find out what they do. Every other mechanism is described by its own tool. Declare project routing form through `meta_config` (taskType | alias | theme). Browse, customize and dispatch seats through `meta_seat`; a seat dispatch starts at candidate 0 unless you pass `candidate` to roll to a fallback model.",
     ].join("\n"),
 };
 
@@ -163,9 +165,8 @@ export function apply(ctx, rawConfig) {
         handler: (req, res) => handleSettings('meta-tools', SETTINGS_FIELDS, cfg, req, res),
     }), 'dsh-meta-tools: knobs');
 
-ctx.effect(() => ctx.tools.register(createMetaTaskTypeTool(ctx, cfg)), "dsh-meta-tools: meta_tasktype");
-    ctx.effect(() => ctx.tools.register(createMetaAliasTool(ctx, cfg)), "dsh-meta-tools: meta_alias");
-    ctx.effect(() => ctx.tools.register(createThemeTool(cfg)), "dsh-meta-tools: meta_theme");
+ctx.effect(() => ctx.tools.register(createMetaConfigTool(ctx, cfg)), "dsh-meta-tools: meta_config");
+    ctx.effect(() => ctx.tools.register(createMetaSeatTool(ctx, cfg)), "dsh-meta-tools: meta_seat");
     ctx.effect(() => ctx.tools.register(createCustomToolTool(ctx, cfg)), "dsh-meta-tools: custom_tool");
     ctx.effect(() => ctx.tools.register(createMetaKbTool(ctx, cfg)), "dsh-meta-tools: meta_kb");
     ctx.effect(() => ctx.tools.register(createMetaAttentionTool(ctx, cfg)), "dsh-meta-tools: meta_attention");
@@ -254,6 +255,30 @@ ctx.effect(() => ctx.tools.register(createMetaTaskTypeTool(ctx, cfg)), "dsh-meta
                             sendJson(res, 200, await setSubagentPrompt(cfg, body.subagentPrompt));
                             return;
                         }
+                        if (body.seat !== undefined) {
+                            if (body.seat === null || typeof body.seat !== "object" || Array.isArray(body.seat)) {
+                                sendJson(res, 400, { error: "seat must be an object" });
+                                return;
+                            }
+                            const base = libRoot(workspaceScopedCfg(cfg));
+                            const seat = saveSeat(base, body.seat.id, body.seat);
+                            try { await installSeatPresets(ctx, base); } catch { /* report below */ }
+                            sendJson(res, 200, { ...(await metaSettingsState(cfg)), seatPresets: lastSeatPresetReport(), seat });
+                            return;
+                        }
+                        if (body.removeSeat !== undefined) {
+                            const base = libRoot(workspaceScopedCfg(cfg));
+                            const removed = deleteSeat(base, body.removeSeat);
+                            try { await installSeatPresets(ctx, base); } catch { /* report below */ }
+                            sendJson(res, 200, { ...(await metaSettingsState(cfg)), seatPresets: lastSeatPresetReport(), removed });
+                            return;
+                        }
+                        if (body.seatPrompt !== undefined) {
+                            const base = libRoot(workspaceScopedCfg(cfg));
+                            const saved = writeSeatPrompt(base, body.seatPrompt.id, body.seatPrompt.text);
+                            sendJson(res, 200, { ...(await metaSettingsState(cfg)), seatPresets: lastSeatPresetReport(), seatPrompt: saved });
+                            return;
+                        }
                         if (body.themes !== undefined) {
                             sendJson(res, 200, await setThemes(cfg, body.themes));
                             return;
@@ -269,6 +294,44 @@ ctx.effect(() => ctx.tools.register(createMetaTaskTypeTool(ctx, cfg)), "dsh-meta
         });
         return disposeRoute;
     }, "dsh-meta-tools: settings route");
+
+    // Seat prompt file channel: open/save the prompt file behind a seat row.
+    ctx.effect(() => ctx.webServer.register({
+        kind: "exact",
+        path: "/api/meta-tools/seat-file",
+        handler: async (req, res) => {
+            try {
+                assertTrustedRequest(req);
+                const url = new URL(req.url ?? "", "http://localhost");
+                const base = libRoot(workspaceScopedCfg(cfg));
+                if (req.method === "GET") {
+                    const file = readSeatFile(base, url.searchParams.get("id") ?? "");
+                    if (file === null) { sendJson(res, 404, { ok: false, error: "seat not found" }); return; }
+                    sendJson(res, 200, { ok: true, ...file });
+                    return;
+                }
+                if (req.method === "POST") {
+                    const chunks = [];
+                    for await (const chunk of req) chunks.push(chunk);
+                    let body = {};
+                    try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch {
+                        sendJson(res, 400, { ok: false, error: "invalid JSON body" });
+                        return;
+                    }
+                    if (typeof body.id !== "string" || typeof body.text !== "string") {
+                        sendJson(res, 400, { ok: false, error: "id and text are required" });
+                        return;
+                    }
+                    const saved = writeSeatPrompt(base, body.id, body.text);
+                    sendJson(res, 200, { ok: true, ...saved });
+                    return;
+                }
+                sendJson(res, 405, { ok: false, error: "method not allowed" });
+            } catch (error) {
+                sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+            }
+        },
+    }), "dsh-meta-tools: seat file route");
 }
 
 // resolveRootCfg is re-exported for tests; keep the import used.
@@ -290,4 +353,5 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'custToolTimeoutMs', type: 'number', min: 1000, max: 600000, label: '工具执行超时(ms)' },
     { key: 'custToolPython', type: 'string', label: 'python 解释器', hint: 'run 执行 .py 工具时用的可执行名。' },
     { key: 'custToolSharedDirs', type: 'string', label: '工具库公共区目录名', hint: '跨类型工具的目录名（逗号分隔）；顶层既不是注册任务类型也不是公共区的，会在列表里标为未归类。' },
+    { key: 'seatProvider', type: 'string', label: '席位调遣传输', hint: 'meta_seat dispatch 调用的 subagents.startActivation provider 名，默认 spawn。' },
 ]);

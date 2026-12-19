@@ -14,7 +14,7 @@
  *       events: [{ date, ref, note }],              // newest last, capped
  *       episodes?: [{ count, closedAt, closedBy }], // counts closed before a reopen
  *       archivedAt?, archiveReason?, archiveRef?, supersededBy?
- *   }] }
+ *   }], opportunities?: { <taskType>: { count, firstSeen, lastSeen } } }
  *
  * Lifecycle: state is watch | promoted-candidate | archived. A lapse whose basis
  * no longer exists (tool refactored, clause withdrawn, duplicate merged, scope
@@ -44,7 +44,7 @@ export const BURST_NEW = 3;
 
 /** An empty, valid layer for one model. */
 export function emptyLayer(model) {
-    return { version: 1, model, updated: "", lapses: [] };
+    return { version: 1, model, updated: "", lapses: [], opportunities: {} };
 }
 
 /** ISO calendar day of a Date (local time). */
@@ -109,7 +109,22 @@ export function parseLayer(text, path = "attention.json") {
             }
         }
     }
-    return raw;
+    const opportunities = raw.opportunities ?? {};
+    if (opportunities === null || typeof opportunities !== "object" || Array.isArray(opportunities))
+        throw new Error(path + ": opportunities must be an object");
+    for (const [type, entry] of Object.entries(opportunities)) {
+        const at = path + ": opportunities[" + JSON.stringify(type) + "]";
+        if (type === "") throw new Error(at + ": task type must be a non-empty string");
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry))
+            throw new Error(at + ": expected an object");
+        if (!Number.isInteger(entry.count) || entry.count < 0)
+            throw new Error(at + ": count must be a non-negative integer");
+        for (const key of ["firstSeen", "lastSeen"]) {
+            if (typeof entry[key] !== "string" || entry[key] === "")
+                throw new Error(at + ": " + key + " must be a non-empty string");
+        }
+    }
+    return { ...raw, opportunities };
 }
 
 /** Read the layer, or a fresh empty one when the file is absent. */
@@ -123,7 +138,7 @@ export function loadLayer(modelDir, model) {
 export function saveLayer(modelDir, layer) {
     const path = join(modelDir, ATTENTION_REL);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify({ ...layer, updated: dayOf() }, null, 2) + "\n", "utf8");
+    writeFileSync(path, JSON.stringify({ ...layer, opportunities: layer.opportunities ?? {}, updated: dayOf() }, null, 2) + "\n", "utf8");
     return path;
 }
 
@@ -218,13 +233,65 @@ export function recordLapse(layer, input) {
     return next;
 }
 
-/** Counts by weight and the most frequent LIVE lapses; archived ones stay evidence only. */
-export function summarize(layer) {
+/**
+ * Record one opportunity (denominator) for a task type: routed sessions only.
+ * Old layers without `opportunities` start from an empty table; no history is
+ * invented, so an untouched type keeps an unknown denominator.
+ */
+export function recordOpportunity(layer, input) {
+    const type = input?.type;
+    if (typeof type !== "string" || type === "") throw new Error("recordOpportunity: type must be a non-empty string");
+    const date = input.date ?? dayOf();
+    const opportunities = { ...(layer.opportunities ?? {}) };
+    const current = opportunities[type];
+    if (current === undefined) {
+        opportunities[type] = { count: 1, firstSeen: date, lastSeen: date };
+    } else {
+        opportunities[type] = { ...current, count: current.count + 1, lastSeen: date };
+    }
+    return { ...layer, opportunities };
+}
+
+/**
+ * Per-type failures / opportunities / rate over the LIVE set. Archived lapses
+ * contribute to neither numerator nor denominator. A missing or zero
+ * denominator yields `unknown`, never a share of live events.
+ */
+export function byTypeStats(layer, summary = summarizeBase(layer)) {
+    const opportunities = layer.opportunities ?? {};
+    const failures = new Map();
+    for (const lapse of summary.live) {
+        if (typeof lapse.type !== "string" || lapse.type === "") continue;
+        failures.set(lapse.type, (failures.get(lapse.type) ?? 0) + lapse.count);
+    }
+    const types = new Set([...failures.keys(), ...Object.keys(opportunities)]);
+    const byType = {};
+    for (const type of [...types].sort()) {
+        const count = failures.get(type) ?? 0;
+        const entry = Object.prototype.hasOwnProperty.call(opportunities, type) ? opportunities[type] : undefined;
+        const denominator = entry !== undefined && Number.isInteger(entry.count) ? entry.count : undefined;
+        byType[type] = {
+            failures: count,
+            opportunities: denominator === undefined ? "unknown" : denominator,
+            rate: denominator !== undefined && denominator > 0 ? count / denominator : "unknown",
+            ...(entry === undefined ? {} : { firstSeen: entry.firstSeen, lastSeen: entry.lastSeen }),
+        };
+    }
+    return byType;
+}
+
+function summarizeBase(layer) {
     const live = layer.lapses.filter((lapse) => lapse.state !== "archived");
     const byWeight = { observation: 0, emphasis: 0, clause: 0 };
     for (const lapse of live) byWeight[weightOf(lapse.count)] += 1;
     const ranked = [...live].sort((a, b) => b.count - a.count);
-    return { total: live.length, archived: layer.lapses.length - live.length, byWeight, ranked };
+    return { live, total: live.length, archived: layer.lapses.length - live.length, byWeight, ranked };
+}
+
+/** Counts by weight, the most frequent LIVE lapses, and per-type rates; archived ones stay evidence only. */
+export function summarize(layer) {
+    const base = summarizeBase(layer);
+    return { total: base.total, archived: base.archived, byWeight: base.byWeight, ranked: base.ranked, byType: byTypeStats(layer, base) };
 }
 
 /** Days between two ISO days; null when either side is missing or malformed. */
@@ -268,6 +335,7 @@ export function distribute(layer, at = dayOf()) {
         archived: summary.archived,
         events,
         byWeight: summary.byWeight,
+        byType: summary.byType,
         top,
         candidates,
         fresh: fresh.map((lapse) => lapse.id),

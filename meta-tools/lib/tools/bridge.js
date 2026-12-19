@@ -1,4 +1,4 @@
-// Vendored verbatim from dsh-tool-search 0.1.8 (MIT, author Letter2025).
+// Vendored from dsh-tool-search 0.1.8 with updates absorbed from upstream main 0.1.20 (MIT, author Letter2025).
 // Upstream: https://github.com/Letter2025/dsh-tool-search — see ../LICENSE.upstream.
 // Local divergence lives in ../tool-search.js (session-frozen manifest), not here.
 // dsh-llm 0.1.2 renamed the call-id brand `CallId` -> `ToolCallId`.
@@ -38,7 +38,7 @@ export function registerBridgeTools(ctx, deps) {
                 const { query, limit } = args;
                 try {
                     const outcome = await deps.search(query, limit, exec.agent);
-                    deps.warm(outcome.matches.map(match => match.name), exec.agent);
+                    await deps.warm(outcome.matches.map(match => match.name), exec.agent, 'fill');
                     const payload = { matches: outcome.matches, mode: outcome.mode };
                     if (outcome.hint !== undefined)
                         payload.hint = outcome.hint;
@@ -61,7 +61,7 @@ export function registerBridgeTools(ctx, deps) {
                 const schema = await deps.describe(name, exec.agent);
                 if (schema === undefined)
                     return JSON.stringify({ error: `unknown tool "${name}"` });
-                deps.warm([name], exec.agent);
+                await deps.warm([name], exec.agent);
                 return JSON.stringify(schema);
             },
         })),
@@ -96,15 +96,22 @@ export function registerBridgeTools(ctx, deps) {
                     return JSON.stringify({ ok: false, error: `tool "${name}" is not callable through tool_call` });
                 }
                 try {
+                    const callId = ToolCallId(`${String(exec.callId)}:tool:${name}`);
+                    const toolArguments = toolArgs ?? {};
                     const input = {
-                        callId: ToolCallId(`${String(exec.callId)}:tool:${name}`),
-                        name,
-                        arguments: toolArgs ?? {},
+                        calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(toolArguments) }],
                         signal: exec.signal,
+                        maxParallelToolCalls: 1,
                         ...exec.agent !== undefined ? { agent: exec.agent } : {},
                     };
-                    const result = await ctx.tools.execute(input);
-                    deps.warm([name], exec.agent);
+                    const run = () => ctx.tools.execute(input);
+                    const executed = deps.expose !== undefined ? await deps.expose(exec.agent, run) : await run();
+                    const result = Array.isArray(executed?.results)
+                        ? executed.results.find(candidate => candidate.callId === callId)?.result
+                        : executed;
+                    await deps.warm([name], exec.agent);
+                    if (result === undefined)
+                        return JSON.stringify({ ok: false, error: 'tool call returned no result' });
                     if (result.isError) {
                         const failure = result.error;
                         const detail = failure?.message !== undefined ? String(failure.message) : 'tool call failed';

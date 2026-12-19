@@ -118,6 +118,8 @@ export function normalizeConfig(raw) {
         subagentPromptFile: normalizePromptFileName(c.subagentPromptFile),
         // Library root override; default = session working directory (resolveRootCfg).
         root: typeof c.root === "string" && c.root !== "" ? resolve(c.root) : undefined,
+        // v1.0.0: transport provider for meta_seat dispatch (OWLE dispatch workflow).
+        seatProvider: typeof c.seatProvider === "string" && c.seatProvider.trim() !== "" ? c.seatProvider.trim() : "spawn",
     };
 }
 

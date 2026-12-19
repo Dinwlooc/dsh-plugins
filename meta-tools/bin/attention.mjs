@@ -7,7 +7,7 @@
  *   node attention.mjs show    --model-dir <dir> --id <slug>
  *   node attention.mjs check   --model-dir <dir>
  *   node attention.mjs record  --model-dir <dir> --id <slug> [--title T] [--signature S]
- *                              [--calibration P] [--standard S] [--ref R] [--note N] [--date YYYY-MM-DD]
+ *                              [--calibration P] [--standard S] [--type T] [--ref R] [--note N] [--date YYYY-MM-DD]
  *   node attention.mjs archive --model-dir <dir> --id <slug> --reason <reason> --ref <basis>
  *                              [--superseded-by <slug>] [--date YYYY-MM-DD]
  *   node attention.mjs report  --model-dir <dir>
@@ -55,6 +55,9 @@ try {
         const summary = summarize(layer);
         const rows = layer.lapses.filter((lapse) => scope === "all" || (scope === "archived" ? lapse.state === "archived" : lapse.state !== "archived"));
         console.log("live=" + summary.total + " archived=" + summary.archived + " scope=" + scope);
+        for (const [type, row] of Object.entries(summary.byType)) {
+            console.log("type  " + type + "  failures=" + row.failures + "  opportunities=" + row.opportunities + "  rate=" + row.rate);
+        }
         if (rows.length === 0) console.log("(empty scope)");
         for (const lapse of rows) {
             console.log([lapse.id, "x" + lapse.count, lapse.state === "archived" ? "archived" : weightOf(lapse.count), lapse.state, lapse.lastSeen, lapse.archiveReason ?? lapse.title].join("  "));
@@ -78,7 +81,7 @@ try {
         const before = layer.lapses.find((entry) => entry.id === args.id);
         const next = recordLapse(layer, {
             id: args.id, title: args.title, signature: args.signature, calibration: args.calibration,
-            standard: args.standard, date: args.date, ref: args.ref, note: args.note,
+            standard: args.standard, type: args.type, date: args.date, ref: args.ref, note: args.note,
         });
         const path = saveLayer(modelDir, next);
         const lapse = next.lapses.find((entry) => entry.id === args.id);
