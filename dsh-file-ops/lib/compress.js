@@ -1,6 +1,8 @@
 // lib/compress.js — pure text-compression primitives for oversized tool results.
-// Ported from dsh-plugin-save-token 2.4.1 (MIT): TOON-style lossless tabular encoding,
-// structural JSON elision, tabular/plain line windows, and the never-worse double gate.
+// Ported from dsh-plugin-save-token 2.4.1 (MIT): https://github.com/vibe-any/dsh-plugin-save-token
+// Upstream package.json at commit eb85c421758e56d6a1ae8c87dd10f0d38e621559 reads version 2.4.1.
+// Ported parts: TOON-style lossless tabular encoding, structural JSON elision,
+// tabular/plain line windows, and the never-worse double gate.
 // Every function here is pure; wiring (spill, markers, thresholds) lives in lib/shaping/compress.js.
 /*!
  * dsh-plugin-save-token v2.4.1 — pure compression/format helpers (host half)

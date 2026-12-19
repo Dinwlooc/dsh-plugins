@@ -42,6 +42,7 @@
 - 重复结果按指针去重（`[same as ⟦k⟧ ...]`），被压缩的结果不进入引用集；`read` 与 `restore_tool_output` 不压缩，`restore_tool_output` 与 `find_messages` 不转为指针；PTC 程序内部调用的值与日志副本不改写。
 - `run_code` 最终输出另做输出内去重：连续重复整块折叠为一行说明，连续重复单行折叠为一行加计数；改写前先把未去重原文写入 spill 存储。
 
+- 来源：压缩原语移植自 [dsh-plugin-save-token](https://github.com/vibe-any/dsh-plugin-save-token) v2.4.1（MIT，commit `eb85c421758e56d6a1ae8c87dd10f0d38e621559`）。
 ### 接口与配置
 
 - `GET /api/file-ops/compression`：返回压缩统计快照（采用次数、节省字节、恢复次数、每工具表、最近采用与 `lastError`）；`POST` 支持 `{enabled, reset}` 热开关与清零。
@@ -122,6 +123,7 @@ Model-facing structured text operations, read/write shaping and tool-result comp
 - Repeated results become pointers (`[same as ⟦k⟧ ...]`), and compressed results are never cited; `read` and `restore_tool_output` are never compressed, `restore_tool_output` and `find_messages` never become pointers, and PTC nested values and log copies are untouched.
 - The top-level `run_code` output gets an intra-output dedupe pass: consecutive repeated blocks collapse to one line plus a count and consecutive repeated lines collapse similarly; the raw output is spilled before rewriting.
 
+- Provenance: the compression primitives are ported from [dsh-plugin-save-token](https://github.com/vibe-any/dsh-plugin-save-token) v2.4.1 (MIT, commit `eb85c421758e56d6a1ae8c87dd10f0d38e621559`).
 ### Interfaces and configuration
 
 - `GET /api/file-ops/compression`: returns the compression stats snapshot (adopted count, bytes saved, restores, per-tool table, recent adoptions and `lastError`); `POST` accepts `{enabled, reset}` for live switching and reset.
