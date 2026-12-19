@@ -12,10 +12,10 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
-| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 0.1.3 | 已发布 | 三层请求护栏：写入层补 id、请求层修消息数组、错误层重试配对 400 一次 |
-| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 0.9.2 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值） |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 0.9.2 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、工具检索与提示词注入 |
-| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.7.1 | 已发布 | 只提醒不中断的 token 预算看门狗 |
+| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.0.0 | 已发布 | 四层请求护栏：写入层补 id、请求层修消息、错误层自愈重试、无法修复时小步回退并注入警告；内置会话修复引擎 |
+| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值） |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、工具检索与提示词注入 |
+| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | 已发布 | 只提醒不中断的 token 预算看门狗 |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | 内部（`private`） | Web GUI 只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
@@ -50,9 +50,10 @@ dsh plugin --profile desktop add link:<插件目录绝对路径>
 在 `dsh-plugins/` 下运行：
 
 ```bash
-node dsh-request-guard/test/run.mjs        # RESULT run.mjs: pass=10 fail=0
-node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=15 fail=0
-node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=101 fail=0
+node dsh-request-guard/test/run.mjs        # RESULT run.mjs: pass=11 fail=0
+node dsh-request-guard/test/rollback.mjs   # RESULT rollback.mjs: pass=17 fail=0
+node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=23 fail=0
+node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=113 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
@@ -63,7 +64,7 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 node test/version-declarations.test.mjs     # RESULT version-declarations: pass=29 fail=0
 ```
 
-`meta-tools`：在 `meta-tools/` 下运行 `pnpm test`（或 `npm test`），各套件当前全部通过（peer 4/4、sdk-trim 19/19、run 30、tool-search 46/46、tool-lib 29、kb 8、seat 注册表、seat-presets 35、describe-augment 13）；附加套件 attention-tool 11、memory 40、names-only 5、skill-visibility 6 也全部通过。
+`meta-tools`：在 `meta-tools/` 下运行 `pnpm test`（或 `npm test`），各套件当前全部通过（peer 4/4、sdk-trim 19/19、run 31、tool-search 46/46、tool-lib 29、kb 8、seat 注册表、seat-presets 35、seat-skills 12、describe-augment 13）；附加套件 attention-tool 11、memory 40、names-only 5、skill-visibility 6 也全部通过。
 
 `godot-creator`：在 `godot-creator/` 下运行 `node plugin/test/audit.mjs`（81 passed, 0 failed）、`node plugin/test/godot-files.test.mjs`（pass=41）、`node plugin/test/godot-ops.test.mjs`（pass=59）、`node plugin/test/autotest.mjs`（PASS）、`node plugin/test/settings.mjs`（PASS）与 `node plugin/test/tool-cost.mjs`（成本报告）。
 
@@ -87,10 +88,10 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
-| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 0.1.3 | published | Three-layer request guard: write-side id fill, request-side message repair, one retry on pairing 400 |
-| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 0.9.2 | published | Progress-gated exploration brake (soft/hard thresholds) |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 0.9.2 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
-| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.7.1 | published | Warn-only token budget watchdog |
+| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.0.0 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine |
+| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | published | Progress-gated exploration brake (soft/hard thresholds) |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
+| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | published | Warn-only token budget watchdog |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | internal (`private`) | Read-only release-notes panel in the Web GUI |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
@@ -125,9 +126,10 @@ After code changes, follow the reload note in the package README (reinstall, or 
 Run from `dsh-plugins/`:
 
 ```bash
-node dsh-request-guard/test/run.mjs        # RESULT run.mjs: pass=10 fail=0
-node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=15 fail=0
-node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=101 fail=0
+node dsh-request-guard/test/run.mjs        # RESULT run.mjs: pass=11 fail=0
+node dsh-request-guard/test/rollback.mjs   # RESULT rollback.mjs: pass=17 fail=0
+node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=23 fail=0
+node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=113 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
@@ -138,7 +140,7 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 node test/version-declarations.test.mjs     # RESULT version-declarations: pass=29 fail=0
 ```
 
-`meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 19/19, run 30, tool-search 46/46, tool-lib 29, kb 8, seat registry, seat-presets 35, describe-augment 13); extra suites attention-tool 11, memory 40, names-only 5 and skill-visibility 6 also pass.
+`meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 19/19, run 31, tool-search 46/46, tool-lib 29, kb 8, seat registry, seat-presets 35, seat-skills 12, describe-augment 13); extra suites attention-tool 11, memory 40, names-only 5 and skill-visibility 6 also pass.
 
 `godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (81 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=59), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
 
