@@ -379,7 +379,7 @@ window.__ModuleLoader__.load({
       'updates.error': '错误：{message}',
       'footer.updated': '数据时间 {time}',
       'footer.mode': '能力面 · 供应链 · 运行状态',
-      'footer.ack': '鸣谢：dsh-xray 0.11.0 [能力审计与运行态健康思路来源]',
+      'footer.ack': '鸣谢：dsh-xray 0.11.0 [能力审计与运行态健康思路来源] · dsh-context [前端侧边栏/主面板样式与布局参考]',
     };
     const en = {
       'view.label': 'Security Officer',
@@ -559,7 +559,7 @@ window.__ModuleLoader__.load({
       'updates.error': 'Error: {message}',
       'footer.updated': 'Data time {time}',
       'footer.mode': 'Capability · supply chain · runtime',
-      'footer.ack': 'Acknowledgments: dsh-xray 0.11.0 [source for capability-audit and runtime-health ideas]',
+      'footer.ack': 'Acknowledgments: dsh-xray 0.11.0 [source for capability-audit and runtime-health ideas] · dsh-context [reference for sidebar/main-panel frontend styles and layout]',
     };
 
     const CATEGORIES = [
