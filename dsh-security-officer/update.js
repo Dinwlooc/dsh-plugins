@@ -6,7 +6,7 @@ import path from 'node:path';
 import { collectAudit, resolveProfile, resolvePackageDir, scanPrivacy } from './audit.js';
 import { MESSAGES } from './messages.js';
 import { computeRisk, riskLevelForCategory } from './risk.js';
-import { describeIntegration } from './integrations.js';
+import { describeIntegration, collectIntegrationSignals } from './integrations.js';
 
 export const UPDATE_TOOL_SCHEMA = 'dsh-security-officer/security-update@1';
 
@@ -306,25 +306,9 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
             profileDir: resolvedProfile ? resolvedProfile.dir : null,
         }));
     }
-    const decisions = [];
-    const anomalies = [];
-    const airlockIntegration = integrations.find((item) => item.name === 'dsh-plugin-airlock');
-    const airlockReports = airlockIntegration && airlockIntegration.data && Array.isArray(airlockIntegration.data.reports) ? airlockIntegration.data.reports : [];
-    for (const report of airlockReports) {
-        const installed = inventory.find((item) => item.name === report.packageName);
-        if (!installed || !installed.installed) continue;
-        const entry = {
-            packageName: report.packageName,
-            version: report.version || installed.version || null,
-            score: report.score,
-            level: report.level,
-            checkedAt: report.checkedAt,
-            reasons: Array.isArray(report.reasons) ? report.reasons : [],
-            enabled: installed.enabled === true,
-        };
-        if (installed.enabled !== true) decisions.push(entry);
-        else if (report.level !== 'pass') anomalies.push(entry);
-    }
+    const signals = collectIntegrationSignals({ integrations, inventory, capturedAt });
+    const decisions = signals.decisions;
+    const anomalies = signals.anomalies;
     for (const item of inventory) {
         if (item.sourceKind !== 'local' || item.installed !== true) continue;
         const bundle = bundleList.find((entry) => entry && entry.name === item.name);

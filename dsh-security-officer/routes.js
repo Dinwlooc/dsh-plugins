@@ -33,12 +33,38 @@ function readJsonBody(request, limit = 64 * 1024) {
 export function createDashboardActions({ state, getPluginManager, runtimeProvider, env = process.env, envProvider, scanState, serviceProbe }) {
     const resolveEnv = () => (typeof envProvider === 'function' ? envProvider() : env);
     let lastUpdate = null;
+    const eventClients = new Set();
+    function broadcast() {
+        const payload = 'event: overview\ndata: ' + JSON.stringify({ at: Date.now() }) + '\n\n';
+        for (const response of [...eventClients]) {
+            try { response.write(payload); }
+            catch { eventClients.delete(response); }
+        }
+    }
+    function attachEventClient(response) {
+        eventClients.add(response);
+        const cleanup = () => { eventClients.delete(response); };
+        if (typeof response.on === 'function') {
+            response.on('close', cleanup);
+            response.on('error', cleanup);
+        }
+        try { response.write(': connected\n\n'); } catch { cleanup(); }
+    }
+    function closeEventClients() {
+        for (const response of [...eventClients]) {
+            try { if (typeof response.end === 'function') response.end(); } catch { /* best effort */ }
+            eventClients.delete(response);
+        }
+    }
+    function invalidate() {
+        if (scanState) scanState.checkedAt = 0;
+        broadcast();
+    }
     function kickVersionScan(manager) {
         const ttl = Number(state.config.updateCheckTtlSeconds);
         if (!scanState || !(ttl > 0) || !manager || typeof manager.listBundles !== 'function' || typeof manager.listVersions !== 'function') return;
         if (scanState.pending) return;
-        const now = Date.now();
-        if (scanState.scan && scanState.checkedAt && now - scanState.checkedAt <= ttl * 1000) return;
+        if (scanState.scan && scanState.checkedAt) return;
         scanState.pending = (async () => {
             try {
                 const scan = await scanUpdates(manager, {
@@ -50,6 +76,7 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
             finally {
                 scanState.checkedAt = Date.now();
                 scanState.pending = null;
+                broadcast();
             }
         })();
     }
@@ -87,6 +114,7 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
                 updateSummary: result.updates && result.updates.summary ? result.updates.summary : null,
             };
         }
+        broadcast();
         return result;
     }
     async function releaseNotes(options = {}) {
@@ -95,7 +123,7 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
             env: resolveEnv(),
         });
     }
-    return { overview, perform, releaseNotes };
+    return { overview, perform, releaseNotes, attachEventClient, closeEventClients, invalidate, broadcast };
 }
 
 export function mountRoutes(webServer, actions) {
@@ -152,5 +180,24 @@ export function mountRoutes(webServer, actions) {
             }
         },
     }));
+    disposers.push(webServer.register({
+        kind: 'exact',
+        path: '/security-officer/api/events',
+        handler: (request, response) => {
+            if (request.method !== 'GET') {
+                response.writeHead(405, { allow: 'GET' });
+                response.end();
+                return;
+            }
+            response.writeHead(200, {
+                'content-type': 'text/event-stream; charset=utf-8',
+                'cache-control': 'no-cache, no-transform',
+                connection: 'keep-alive',
+            });
+            if (typeof response.flushHeaders === 'function') response.flushHeaders();
+            if (actions && typeof actions.attachEventClient === 'function') actions.attachEventClient(response);
+        },
+    }));
+    disposers.push(() => { if (actions && typeof actions.closeEventClients === 'function') actions.closeEventClients(); });
     return disposers;
 }

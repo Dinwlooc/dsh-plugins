@@ -284,7 +284,7 @@ window.__ModuleLoader__.load({
       'decisions.confirm': '可在此重新扫描或确认并启用。',
       'decisions.rescan': '重新扫描',
       'decisions.approve': '确认并启用',
-      'decisions.fallback': 'Airlock 联动不可用（{state}），请前往 Airlock 页面处理，或向插件作者提交 issue 请求更新兼容。',
+      'decisions.fallback': '{provider} 联动不可用（{state}），请前往对应插件页面处理，或向插件作者提交 issue 请求更新兼容。',
       'decisions.issue': '提交 issue',
       'decisions.airlockState.missing': '未安装',
       'decisions.airlockState.disabled': '已停用',
@@ -464,7 +464,7 @@ window.__ModuleLoader__.load({
       'decisions.confirm': 'Rescan or approve and enable here.',
       'decisions.rescan': 'Rescan',
       'decisions.approve': 'Approve & enable',
-      'decisions.fallback': 'Airlock linkage unavailable ({state}); handle it on the Airlock page or open an issue to the plugin author for a compatibility update.',
+      'decisions.fallback': '{provider} linkage unavailable ({state}); handle it on the provider page or open an issue to the plugin author for a compatibility update.',
       'decisions.issue': 'Open an issue',
       'decisions.airlockState.missing': 'not installed',
       'decisions.airlockState.disabled': 'disabled',
@@ -702,10 +702,8 @@ window.__ModuleLoader__.load({
       const data = item.data;
       if (!data) return [];
       const lines = [];
-      if (item.name === 'dsh-defend') {
-        if (data.available) lines.push(fmt(t('integrations.data.defend'), { version: data.rulePackVersion || '—', count: Array.isArray(data.scannerIds) ? data.scannerIds.length : 0 }));
-        else lines.push(t('integrations.data.unavailable'));
-      } else if (item.name === 'dsh-plugin-airlock') {
+      const capability = item.adapter && item.adapter.capability;
+      if (capability === 'airlock') {
         if (!data.available && !data.latestReport) lines.push(t('integrations.data.airlockNoReport'));
         else {
           const missing = Array.isArray(data.missing) && data.missing.length > 0 ? data.missing.map((scanner) => (scanner && scanner.name) || String(scanner)).join(', ') : t('integrations.data.none');
@@ -713,10 +711,10 @@ window.__ModuleLoader__.load({
           if (data.latestReport && data.latestReport.packageName) lines.push(fmt(t('integrations.data.airlockLatest'), { package: data.latestReport.packageName, version: data.latestReport.version || '—', score: data.latestReport.score ?? '—', level: data.latestReport.level || '—' }));
           lines.push(t('integrations.data.airlockPlan'));
         }
-      } else if (item.name === 'dsh-score') {
+      } else if (capability === 'quality') {
         if (data.available && data.latest) lines.push(fmt(t('integrations.data.score'), { count: data.count, target: data.latest.target, total: data.latest.total, grade: data.latest.grade }));
         else lines.push(t('integrations.data.scoreNone'));
-      } else if (item.name === 'dsh-cert-mcp') {
+      } else if (capability === 'certification') {
         if (data.available) {
           const grades = Object.keys(data.grades || {}).sort().map((grade) => grade + ':' + data.grades[grade]).join(' · ');
           lines.push(fmt(t('integrations.data.cert'), { entries: data.entries, date: data.generatedAt || '—', grades: grades || '—' }));
@@ -869,7 +867,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function SecurityOfficerPanel({ t, airlockRpc, host: entryHost }) {
+    function SecurityOfficerPanel({ t, rpcCall, host: entryHost }) {
       const panelClass = 'so-panel' + (entryHost === 'main' ? ' so-panel-main' : '');
       const [state, setState] = react.useState(() => {
         const cached = readCachedOverview();
@@ -901,10 +899,11 @@ window.__ModuleLoader__.load({
       const versionScanPending = state.phase === 'ready' && Boolean(state.data && state.data.versionScan && state.data.versionScan.pending);
       const capturedAt = state.phase === 'ready' && state.data ? state.data.capturedAt : '';
       react.useEffect(() => {
-        if (!versionScanPending) return undefined;
-        const timer = setTimeout(() => { load(); }, 3000);
-        return () => clearTimeout(timer);
-      }, [versionScanPending, capturedAt, load]);
+        if (typeof EventSource !== 'function') return undefined;
+        const source = new EventSource('/security-officer/api/events');
+        source.addEventListener('overview', () => { load(); });
+        return () => { source.close(); };
+      }, [load]);
 
       const run = react.useCallback(async (action) => {
         setBusy(action);
@@ -926,20 +925,20 @@ window.__ModuleLoader__.load({
           setBusy(null);
         }
       }, [load]);
-      const runDecision = react.useCallback(async (endpoint, name) => {
-        setDecisionBusy(endpoint + ':' + name);
+      const runDecision = react.useCallback(async (action, name) => {
+        setDecisionBusy(action.id + ':' + name);
         setDecisionNotice(null);
         try {
-          if (typeof airlockRpc !== 'function') throw new Error('Airlock connection unavailable');
-          await airlockRpc(endpoint, { name });
-          setDecisionNotice({ ok: true, endpoint, name });
+          if (typeof rpcCall !== 'function') throw new Error('Integration connection unavailable');
+          await rpcCall(action.rpc, { name });
+          setDecisionNotice({ ok: true, actionId: action.id, name });
           await load();
         } catch (error) {
-          setDecisionNotice({ ok: false, endpoint, name, error: error instanceof Error ? error.message : String(error) });
+          setDecisionNotice({ ok: false, actionId: action.id, name, error: error instanceof Error ? error.message : String(error) });
         } finally {
           setDecisionBusy(null);
         }
-      }, [airlockRpc, load]);
+      }, [rpcCall, load]);
 
       const header = h('div', { className: 'so-hero' },
         h('div', { className: 'so-brand' },
@@ -972,31 +971,49 @@ window.__ModuleLoader__.load({
       const maxCount = Math.max(1, ...Object.values(counts));
       const integrations = data.checks && Array.isArray(data.checks.integrations) ? data.checks.integrations : [];
       const inventory = data.checks && Array.isArray(data.checks.inventory) ? data.checks.inventory : [];
-      const scoreIntegration = integrations.find((item) => item.name === 'dsh-score');
+      const scoreIntegration = integrations.find((item) => item.adapter && item.adapter.capability === 'quality');
       const scoreSnapshots = scoreIntegration && scoreIntegration.data && Array.isArray(scoreIntegration.data.scores) ? scoreIntegration.data.scores : [];
       const scoreByTarget = new Map();
       for (const snapshot of scoreSnapshots) {
         if (snapshot && typeof snapshot.target === 'string' && !scoreByTarget.has(snapshot.target)) scoreByTarget.set(snapshot.target, snapshot);
       }
-      const airlockIntegration = integrations.find((item) => item.name === 'dsh-plugin-airlock');
+      const airlockIntegration = integrations.find((item) => item.adapter && item.adapter.capability === 'airlock');
       const airlockReports = airlockIntegration && airlockIntegration.data && Array.isArray(airlockIntegration.data.reports) ? airlockIntegration.data.reports : [];
       const airlockByPackage = new Map();
       for (const report of airlockReports) {
         if (report && typeof report.packageName === 'string' && !airlockByPackage.has(report.packageName)) airlockByPackage.set(report.packageName, report);
       }
-      const airlockDecision = (() => {
-        const required = ['scanInstalled', 'trust'];
-        const adapter = airlockIntegration && airlockIntegration.adapter;
+      const decisionProvider = integrations.find((item) => item.adapter && Array.isArray(item.adapter.actions) && item.adapter.actions.length > 0) || null;
+      const decisionState = (() => {
+        const adapter = decisionProvider && decisionProvider.adapter;
+        const actions = adapter && Array.isArray(adapter.actions) ? adapter.actions : [];
+        const required = actions.map((action) => String(action.rpc || '').split('.').pop()).filter(Boolean);
         const declared = adapter && Array.isArray(adapter.rpc) ? adapter.rpc : [];
         const missingRpc = required.filter((method) => !declared.includes(method));
-        const installed = Boolean(airlockIntegration && airlockIntegration.installed);
-        const enabled = Boolean(airlockIntegration && airlockIntegration.enabled);
-        const compatibility = airlockIntegration && airlockIntegration.compatibility ? airlockIntegration.compatibility : 'missing';
-        const ready = installed && enabled && compatibility === 'compatible' && missingRpc.length === 0;
+        const installed = Boolean(decisionProvider && decisionProvider.installed);
+        const enabled = Boolean(decisionProvider && decisionProvider.enabled);
+        const compatibility = decisionProvider && decisionProvider.compatibility ? decisionProvider.compatibility : 'missing';
+        const ready = installed && enabled && compatibility === 'compatible' && missingRpc.length === 0 && actions.length > 0;
         const state = !installed ? 'missing' : !enabled ? 'disabled' : compatibility !== 'compatible' ? compatibility : 'mismatch';
-        return { ready, state, missingRpc, installed };
+        return { ready, state, missingRpc, installed, provider: decisionProvider ? decisionProvider.name : '' };
       })();
-      const airlockFallback = airlockDecision.ready || !airlockDecision.installed ? null : h('div', { className: 'so-status err' }, fmt(t('decisions.fallback'), { state: t('decisions.airlockState.' + airlockDecision.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')));
+      const airlockFallback = decisionState.ready || !decisionState.installed ? null : h('div', { className: 'so-status err' }, fmt(t('decisions.fallback'), { provider: decisionState.provider, state: t('decisions.airlockState.' + decisionState.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')));
+      const decisionActionLabel = (action) => t(action.id === 'trust' ? 'decisions.approve' : 'decisions.' + action.id);
+      const decisionDoneKey = (actionId) => (actionId === 'trust' ? 'decisions.trustOk' : 'decisions.rescanInstalledOk');
+      const renderDecisionActions = (item) => {
+        const actions = Array.isArray(item.actions) ? item.actions : [];
+        if (actions.length === 0) return null;
+        return h('div', { className: 'so-decision-actions' }, actions.map((action) => {
+          const busyKey = action.id + ':' + item.packageName;
+          return h('button', {
+            key: action.id,
+            type: 'button',
+            className: 'so-btn so-btn-mini' + (action.primary === true ? ' so-btn-primary' : ''),
+            disabled: !decisionState.ready || decisionBusy !== null || busy !== null,
+            onClick: () => runDecision(action, item.packageName),
+          }, decisionBusy === busyKey ? t('action.working') : decisionActionLabel(action));
+        }));
+      };
       const runtime = (data.checks && data.checks.runtime) || null;
       const findingNames = new Set(findings.map((finding) => finding.name));
       const privacyNames = new Set(anomalies.filter((item) => item && item.privacy === true).map((item) => item.packageName));
@@ -1227,11 +1244,10 @@ window.__ModuleLoader__.load({
             h('div', { style: { paddingTop: '10px' } },
               h('div', { className: 'so-card-sub', style: { marginBottom: '8px' } }, t('anomalies.sub')),
               airlockFallback,
-              decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? 'decisions.' + decisionNotice.endpoint + 'Ok' : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
+              decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? decisionDoneKey(decisionNotice.actionId) : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
               h('div', { className: 'so-list' }, anomalies.map((item) => {
                 const version = item.version || '—';
                 const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('anomalies.reason'), { reason: item.reasons.join(' / ') }) : '';
-                const scanKey = 'scanInstalled:' + item.packageName;
                 if (item.privacy === true) {
                   const matches = Array.isArray(item.matches) ? item.matches : [];
                   return h('div', { className: 'so-int so-int-node so-privacy', key: 'privacy:' + item.packageName },
@@ -1248,16 +1264,14 @@ window.__ModuleLoader__.load({
                     ))) : null,
                   );
                 }
-                return h('div', { className: 'so-int so-int-node', key: 'airlock:' + item.packageName },
+                return h('div', { className: 'so-int so-int-node', key: (item.provider || 'provider') + ':' + item.packageName },
                   h('span', { className: 'so-dot ' + (item.level === 'block' ? 'err' : 'warn') }),
                   h('span', { className: 'so-int-name' }, item.packageName),
                   h('span', { className: 'so-int-meta' }, version),
                   h('span', { className: 'so-int-state find' }, fmt(t('anomalies.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
                   h('span', { className: 'so-int-state on' }, t('anomalies.enabled')),
                   h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('anomalies.note')),
-                  h('div', { className: 'so-decision-actions' },
-                    h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: !airlockDecision.ready || decisionBusy !== null || busy !== null, onClick: () => runDecision('scanInstalled', item.packageName) }, decisionBusy === scanKey ? t('action.working') : t('decisions.rescan')),
-                  ),
+                  renderDecisionActions(item),
                 );
               })),
             ),
@@ -1267,12 +1281,10 @@ window.__ModuleLoader__.load({
       const decisionsCard = decisions.length === 0 ? null : h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('decisions.title')), h('span', { className: 'so-card-sub' }, t('decisions.sub'))),
         airlockFallback,
-        decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? 'decisions.' + decisionNotice.endpoint + 'Ok' : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
+        decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? decisionDoneKey(decisionNotice.actionId) : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
         h('div', { className: 'so-list' }, decisions.map((item) => {
           const version = item.version || '—';
           const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('decisions.reason'), { reason: item.reasons.join(' / ') }) : '';
-          const scanKey = 'scanInstalled:' + item.packageName;
-          const trustKey = 'trust:' + item.packageName;
           return h('div', { className: 'so-int so-int-node', key: item.packageName },
             h('span', { className: 'so-dot warn' }),
             h('span', { className: 'so-int-name' }, item.packageName),
@@ -1280,10 +1292,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'so-int-state find' }, fmt(t('decisions.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
             item.enabled === false ? h('span', { className: 'so-int-state find' }, t('decisions.disabled')) : null,
             h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('decisions.confirm')),
-            h('div', { className: 'so-decision-actions' },
-              h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: !airlockDecision.ready || decisionBusy !== null || busy !== null, onClick: () => runDecision('scanInstalled', item.packageName) }, decisionBusy === scanKey ? t('action.working') : t('decisions.rescan')),
-              h('button', { type: 'button', className: 'so-btn so-btn-mini so-btn-primary', disabled: !airlockDecision.ready || decisionBusy !== null || busy !== null, onClick: () => runDecision('trust', item.packageName) }, decisionBusy === trustKey ? t('action.working') : t('decisions.approve')),
-            ),
+            renderDecisionActions(item),
           );
         })),
       );
@@ -1323,14 +1332,14 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'security-officer: dictionaries');
       const t = ctx.locale.bind(NS);
-      const airlockRpc = async (endpoint, payload) => {
-        if (!ctx.connection || !ctx.connection.rpc || typeof ctx.connection.rpc.call !== 'function') throw new Error('Airlock connection unavailable');
-        const result = await ctx.connection.rpc.call('/api', 'airlock.' + endpoint, payload);
-        if (!result || result.ok !== true) throw new Error((result && result.error && result.error.message) || 'Airlock request failed');
+      const rpcCall = async (method, payload) => {
+        if (!ctx.connection || !ctx.connection.rpc || typeof ctx.connection.rpc.call !== 'function') throw new Error('Integration connection unavailable');
+        const result = await ctx.connection.rpc.call('/api', method, payload);
+        if (!result || result.ok !== true) throw new Error((result && result.error && result.error.message) || 'Integration request failed');
         return result.value;
       };
-      const conversationPanel = (props) => SecurityOfficerPanel({ ...(props || {}), t: (props && props.t) || t, airlockRpc, host: 'conversation' });
-      const mainPanel = (props) => SecurityOfficerPanel({ ...(props || {}), t: (props && props.t) || t, airlockRpc, host: 'main' });
+      const conversationPanel = (props) => SecurityOfficerPanel({ ...(props || {}), t: (props && props.t) || t, rpcCall, host: 'conversation' });
+      const mainPanel = (props) => SecurityOfficerPanel({ ...(props || {}), t: (props && props.t) || t, rpcCall, host: 'main' });
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view',
         id: 'security-officer',

@@ -78,3 +78,35 @@ export function collectAirlock(profileDir) {
         reports,
     };
 }
+
+/** Normalize Airlock reports into provider-neutral decision/anomaly entries. */
+export function collectAirlockSignals(item, context = {}) {
+    const decisions = [];
+    const anomalies = [];
+    const reports = item && item.data && Array.isArray(item.data.reports) ? item.data.reports : [];
+    const inventory = Array.isArray(context.inventory) ? context.inventory : [];
+    const declaredActions = item && item.adapter && Array.isArray(item.adapter.actions) ? item.adapter.actions : [];
+    const rescanAction = declaredActions.find((action) => action && action.id === 'rescan') || null;
+    const trustAction = declaredActions.find((action) => action && action.id === 'trust') || null;
+    for (const report of reports) {
+        if (!report || typeof report.packageName !== 'string') continue;
+        const installed = inventory.find((entry) => entry && entry.name === report.packageName);
+        if (!installed || installed.installed !== true) continue;
+        const base = {
+            packageName: report.packageName,
+            version: report.version || installed.version || null,
+            score: report.score,
+            level: report.level,
+            checkedAt: report.checkedAt,
+            reasons: Array.isArray(report.reasons) ? report.reasons : [],
+            enabled: installed.enabled === true,
+            provider: item.name,
+        };
+        if (installed.enabled !== true) {
+            decisions.push({ ...base, actions: [rescanAction, trustAction].filter(Boolean).map((action) => ({ ...action })) });
+        } else if (report.level !== 'pass') {
+            anomalies.push({ ...base, actions: rescanAction ? [{ ...rescanAction }] : [] });
+        }
+    }
+    return { decisions, anomalies };
+}

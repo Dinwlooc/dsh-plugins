@@ -17,7 +17,7 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | published | Progress-gated exploration brake (soft/hard thresholds) |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | published | Warn-only token budget watchdog |
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.0 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, security-plugin integration matrix, host runtime health and dual conversation/sidebar home, with one-call full scan/update and unified checks |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.1 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | internal (`private`) | Prefix-cache keep-alive and expiry warnings |

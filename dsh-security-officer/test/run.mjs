@@ -415,6 +415,16 @@ try {
         const badRes = makeResponse();
         await overviewRoute.handler({ method: 'POST' }, badRes);
         assert.equal(badRes.statusCode, 405);
+        const eventsRoute = registrations.find((entry) => entry.path === '/security-officer/api/events');
+        assert.ok(eventsRoute);
+        const writes = [];
+        const eventRes = { statusCode: 0, headers: {}, writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, flushHeaders() {}, write(chunk) { writes.push(String(chunk)); }, on() {}, end() {} };
+        eventsRoute.handler({ method: 'GET' }, eventRes);
+        assert.equal(eventRes.statusCode, 200);
+        assert.ok(String(eventRes.headers['content-type']).includes('text/event-stream'));
+        assert.ok(writes[0].includes(': connected'));
+        actions.invalidate();
+        assert.ok(writes.some((chunk) => chunk.includes('event: overview')));
     });
 
     await test('client module registers the Security Officer conversation view, sidebar entry and main panel', () => {
@@ -425,6 +435,8 @@ try {
         const reactStub = { createElement: (...args) => args, useState: () => [], useEffect: () => {}, useCallback: (fn) => fn };
         const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
         assert.equal(typeof client.apply, 'function');
+        assert.ok(code.includes("new EventSource('/security-officer/api/events')"));
+        assert.equal(code.includes('setTimeout(() => { load(); }'), false);
         assert.deepEqual(Array.from(client.inject), ['slots', 'locale', 'connection']);
         const slotCalls = [];
         const localeCalls = [];
@@ -470,12 +482,12 @@ try {
                     findings: [{ name: 'p', version: '1', dir: '.', categories: [{ id: 'network', risk: 'high', files: ['a.js'], matches: [{ file: 'a.js', line: 3, column: 1, snippet: 'fetch(\'x\')' }] }] }],
                 },
                 host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
-                integrations: [{ name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.1', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'airlock', surface: 'service+slots', rpc: ['scanInstalled', 'trust'] }, data: { available: true, reports: [{ packageName: 'demo-plugin', version: '1.0.0', score: 91, level: 'pass', checkedAt: '2026-01-02T03:00:00Z', reasons: [] }] } }, { name: 'dsh-dashcam', installed: true, enabled: true, version: '2.2.0', compatibility: 'compatible', mode: 'suggested', adapter: { capability: 'ledger', surface: 'routes+overlay' } }, { name: 'dsh-score', installed: true, enabled: true, version: '0.2.39', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools' }, data: { available: true, count: 1, latest: { target: 'demo-pkg', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } }] } }],
+                integrations: [{ name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.1', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'airlock', collector: 'airlock', surface: 'service+slots', rpc: ['scanInstalled', 'trust'], actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }, { id: 'trust', rpc: 'airlock.trust', primary: true }] }, data: { available: true, reports: [{ packageName: 'demo-plugin', version: '1.0.0', score: 91, level: 'pass', checkedAt: '2026-01-02T03:00:00Z', reasons: [] }] } }, { name: 'dsh-dashcam', installed: true, enabled: true, version: '2.2.0', compatibility: 'compatible', mode: 'suggested', adapter: { capability: 'ledger', surface: 'routes+overlay' } }, { name: 'dsh-score', installed: true, enabled: true, version: '0.2.39', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools' }, data: { available: true, count: 1, latest: { target: 'demo-pkg', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } }] } }],
                 inventory: [{ name: 'demo-plugin', version: '1.0.0', installed: true, enabled: true, sourceKind: 'local', availability: 'profile' }, { name: 'broken-plugin', version: '0.1.0', installed: true, enabled: false, error: { code: 'failed' }, sourceKind: 'local', availability: 'profile' }],
                 runtime: null,
                 risk: { schema: 'dsh-security-officer/risk@1', low: { score: 2, counts: {} }, high: { score: 18, counts: {} }, total: 20, counts: { network: { local: 0, intranet: 1, common: 2, update: 0, remote: 4, unknown: 1 } } },
-                decisions: [{ packageName: 'demo-pkg', version: '1.2.3', score: 72, level: 'review', reasons: ['scanner missing'], enabled: false }],
-                anomalies: [{ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', reasons: ['scanner missing'], enabled: true }, { packageName: 'demo-plugin', version: '1.0.0', level: 'privacy', reasons: ['隐私密钥 API secret key (index.js:1)'], enabled: true, privacy: true, matches: [{ file: 'index.js', line: 1, column: 10, label: 'API secret key', snippet: 'const key = "<redacted>";' }] }],
+                decisions: [{ packageName: 'demo-pkg', version: '1.2.3', score: 72, level: 'review', reasons: ['scanner missing'], enabled: false, provider: 'dsh-plugin-airlock', actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }, { id: 'trust', rpc: 'airlock.trust', primary: true }] }],
+                anomalies: [{ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', reasons: ['scanner missing'], enabled: true, provider: 'dsh-plugin-airlock', actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }] }, { packageName: 'demo-plugin', version: '1.0.0', level: 'privacy', reasons: ['隐私密钥 API secret key (index.js:1)'], enabled: true, privacy: true, matches: [{ file: 'index.js', line: 1, column: 10, label: 'API secret key', snippet: 'const key = "<redacted>";' }] }],
             },
             lastUpdate: null,
             versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
@@ -890,6 +902,9 @@ try {
         assert.equal(checks.decisions[0].enabled, false);
         assert.equal(checks.anomalies.length, 1);
         assert.equal(checks.anomalies[0].packageName, 'dsh-defend');
+        assert.equal(checks.anomalies[0].provider, 'dsh-plugin-airlock');
+        assert.deepEqual(checks.anomalies[0].actions.map((action) => action.id), ['rescan']);
+        assert.deepEqual(checks.decisions[0].actions.map((action) => action.id), ['rescan', 'trust']);
         assert.equal(checks.anomalies[0].enabled, true);
         const mismatch = await unifiedChecks({
             pluginManager: manager,

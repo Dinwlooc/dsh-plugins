@@ -16,7 +16,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值） |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、工具检索与提示词注入 |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | 已发布 | 只提醒不中断的 token 预算看门狗 |
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.0 | 已发布 | 插件安全官：能力审计（命中位置与风险类型、本地插件隐私密钥告警）、安全插件联动、宿主运行健康与双入口主页，支持一键全量扫描/更新与统一检查的全面安全更新 |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.1 | 已发布 | 插件安全官：能力审计（命中位置与风险类型、本地插件隐私密钥告警）、与核心解耦的联动兼容层、宿主运行健康、双入口主页与事件驱动刷新，支持一键全量扫描/更新与统一检查的全面安全更新 |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | 内部（`private`） | 前缀缓存保活与过期预警 |

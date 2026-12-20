@@ -1,0 +1,56 @@
+{
+  "name": "@dinwlooc/dsh-budget-officer",
+  "version": "0.1.0",
+  "description": "Budget Officer for DeepSeek Harness: read-only aggregation of quota, balance, budget control records and context billing calibers, with adapter compatibility checks, control-scheme previews and suggested installs.",
+  "author": "Dinwlooc",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "budget",
+    "quota",
+    "usage",
+    "cost",
+    "officer"
+  ],
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "config.js",
+    "messages.js",
+    "convert.js",
+    "schemes.js",
+    "routes.js",
+    "suggestions.js",
+    "adapters",
+    "test",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

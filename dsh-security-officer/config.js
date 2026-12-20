@@ -36,7 +36,7 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'scanExtensions', type: 'stringList', description: 'File extensions treated as source files.' },
     { key: 'profile', type: 'string', description: 'Profile name to scan when DSH_PROFILE_DIR and DSH_PROFILE are unset.' },
     { key: 'includePrerelease', type: 'boolean', description: 'Allow prerelease versions when choosing the latest update target.' },
-    { key: 'updateCheckTtlSeconds', type: 'integer', min: 0, max: 86400, description: 'Seconds before the dashboard re-checks published versions; 0 disables automatic checks.' },
+    { key: 'updateCheckTtlSeconds', type: 'integer', min: 0, max: 86400, description: 'Automatic version-check switch: >0 enables event-driven checks on first read and host plugin changes; 0 disables automatic checks.' },
     { key: 'riskWeights', type: 'object', description: 'Risk score weights by capability category (fs, env, shell, eval, network purposes local/update/remote/unknown) and hostError; split into low and high risk gauges.' },
     { key: 'watchedPlugins', type: 'stringList', description: 'Plugin package names observed by unified checks; matrix-mode adapters are linked, others are listed as suggested installs.' },
 ]);

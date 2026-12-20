@@ -52,10 +52,12 @@ export function adapterSummary(descriptor) {
         surface: descriptor.surface,
         testedVersion: descriptor.testedVersion ?? null,
     };
+    if (typeof descriptor.collector === 'string') summary.collector = descriptor.collector;
     if (Array.isArray(descriptor.tools)) summary.tools = [...descriptor.tools];
     if (Array.isArray(descriptor.routes)) summary.routes = [...descriptor.routes];
     if (Array.isArray(descriptor.slots)) summary.slots = [...descriptor.slots];
     if (Array.isArray(descriptor.rpc)) summary.rpc = [...descriptor.rpc];
+    if (Array.isArray(descriptor.actions)) summary.actions = descriptor.actions.map((action) => ({ ...action }));
     if (descriptor.service) summary.service = { name: descriptor.service.name, methods: [...descriptor.service.methods] };
     return summary;
 }

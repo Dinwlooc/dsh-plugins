@@ -1,24 +1,48 @@
 // Integration compatibility layer assembly and data dispatch.
 import { INTEGRATION_ADAPTERS } from './descriptors.js';
 import { runtimeState, probeService, probeTools, adapterSummary } from './probes.js';
-import { collectAirlock } from './airlock.js';
+import { collectAirlock, collectAirlockSignals } from './airlock.js';
 import { collectScore } from './score.js';
 import { collectCert } from './cert.js';
 
 export { INTEGRATION_ADAPTERS };
 
+const COLLECTORS = Object.freeze({
+    airlock: ({ profileDir }) => collectAirlock(profileDir),
+    score: ({ env }) => collectScore(env),
+    cert: ({ profileDir }) => collectCert(profileDir),
+});
+
+const SIGNAL_COLLECTORS = Object.freeze({
+    airlock: collectAirlockSignals,
+});
+
 export function collectIntegrationData(name, context = {}) {
     const { env = process.env, profileDir = null, probe = null } = context;
     try {
-        switch (name) {
-            case 'dsh-plugin-airlock': return collectAirlock(profileDir);
-            case 'dsh-score': return collectScore(env);
-            case 'dsh-cert-mcp': return collectCert(profileDir);
-            default: return null;
-        }
+        const descriptor = Object.prototype.hasOwnProperty.call(INTEGRATION_ADAPTERS, name) ? INTEGRATION_ADAPTERS[name] : null;
+        const collector = descriptor && typeof descriptor.collector === 'string' ? COLLECTORS[descriptor.collector] : null;
+        return typeof collector === 'function' ? collector({ env, profileDir, probe }) : null;
     } catch {
         return { available: false };
     }
+}
+
+/** Normalize adapter data into provider-neutral decision and anomaly signals. */
+export function collectIntegrationSignals({ integrations = [], inventory = [], capturedAt = null } = {}) {
+    const decisions = [];
+    const anomalies = [];
+    for (const item of integrations) {
+        const key = item && item.adapter && typeof item.adapter.collector === 'string' ? item.adapter.collector : null;
+        const collector = key ? SIGNAL_COLLECTORS[key] : null;
+        if (typeof collector !== 'function') continue;
+        try {
+            const result = collector(item, { inventory, capturedAt }) || {};
+            if (Array.isArray(result.decisions)) decisions.push(...result.decisions);
+            if (Array.isArray(result.anomalies)) anomalies.push(...result.anomalies);
+        } catch { /* adapter failure degrades to no signals */ }
+    }
+    return { decisions, anomalies };
 }
 
 /** Describe one watched plugin with its thin adapter compatibility reading. */

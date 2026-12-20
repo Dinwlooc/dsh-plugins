@@ -161,6 +161,14 @@ export function apply(ctx, rawConfig = {}) {
     ctx.effect(() => ctx.tools.register(createUpdateTool(ctx, state, runtimeProvider, runtimeEnv, scanState, serviceProbe)), 'dsh-security-officer: security_officer_update');
     const getPluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined);
     const actions = createDashboardActions({ state, getPluginManager, runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe });
+    if (typeof ctx.on === 'function') {
+        ctx.effect(() => {
+            const off = ctx.on('plugin-manager/changed', () => {
+                try { actions.invalidate(); } catch { /* keep host event handling non-fatal */ }
+            });
+            return () => { try { if (typeof off === 'function') off(); } catch { /* already disposed */ } };
+        }, 'dsh-security-officer: host inventory changes');
+    }
     if (typeof ctx.plugin === 'function') {
         ctx.plugin({
             name: 'dsh-security-officer-panel',

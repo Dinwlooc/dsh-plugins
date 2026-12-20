@@ -3,6 +3,7 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
     'dsh-cert-mcp': Object.freeze({
         capability: 'certification',
         mode: 'matrix',
+        collector: 'cert',
         surface: 'tools',
         testedVersion: '0.2.24',
         tools: Object.freeze(['get_certification', 'list_certified', 'certification_spec']),
@@ -11,6 +12,7 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
     'dsh-score': Object.freeze({
         capability: 'quality',
         mode: 'matrix',
+        collector: 'score',
         surface: 'tools',
         testedVersion: '0.2.40',
         tools: Object.freeze(['score', 'score_report', 'score_badge']),
@@ -38,11 +40,16 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
     'dsh-plugin-airlock': Object.freeze({
         capability: 'airlock',
         mode: 'matrix',
+        collector: 'airlock',
         surface: 'service+slots',
         testedVersion: '0.2.1',
         service: Object.freeze({ name: 'airlock', methods: Object.freeze(['registerScanner']) }),
         slots: Object.freeze(['plugins.install.gate', 'plugins.detail.badge', 'plugins.detail.section', 'plugins.add.actions', 'shell.overlay', 'plugins.bundle.config']),
         rpc: Object.freeze(['scanInstalled', 'trust']),
+        actions: Object.freeze([
+            Object.freeze({ id: 'rescan', rpc: 'airlock.scanInstalled' }),
+            Object.freeze({ id: 'trust', rpc: 'airlock.trust', primary: true }),
+        ]),
         redirect: null,
     }),
 });
