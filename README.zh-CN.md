@@ -1,6 +1,6 @@
 # dsh-plugins
 
-[![license](https://img.shields.io/github/license/Dinwlooc/dsh-plugins.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
 
