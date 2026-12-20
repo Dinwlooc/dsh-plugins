@@ -81,18 +81,25 @@ function classifyNetworkHost(host) {
     return 'remote';
 }
 
+const NETWORK_CALL_HINT = /\bfetch\s*\(|\bWebSocket\b|\baxios\b|\bnode-fetch\b|require\(['"](?:node:)?https?['"]\)|from\s+['"](?:node:)?https?['"]/;
+const RELATIVE_FETCH = /\bfetch\s*\(\s*(['"`])(?:\.{1,2}\/|\/(?!\/)|\?)[^'"`\n]*\1/;
+const SAME_ORIGIN_LITERAL = /(['"`])\/(?!\/)[^'"`\s]+\1|(['"`])\?[^'"`\s]*\1/;
+
 function classifyNetworkText(text) {
-    const urls = String(text).match(/(?:https?|wss?):\/\/[^\s'"`)]+/g) || [];
-    if (urls.length === 0) return 'unknown';
-    let best = 'local';
+    const source = String(text);
+    const urls = source.match(/(?:https?|wss?):\/\/[^\s'"`)]+/g) || [];
+    let best = 'unknown';
     let bestRank = 0;
+    const consider = (purpose) => {
+        const rank = PURPOSE_RANK[purpose] || 0;
+        if (rank > bestRank) { best = purpose; bestRank = rank; }
+    };
     for (const raw of urls) {
         let host = '';
         try { host = new URL(raw).hostname.toLowerCase(); } catch { host = raw.toLowerCase(); }
-        const purpose = classifyNetworkHost(host);
-        const rank = PURPOSE_RANK[purpose] || 0;
-        if (rank > bestRank) { best = purpose; bestRank = rank; }
+        consider(classifyNetworkHost(host));
     }
+    if (NETWORK_CALL_HINT.test(source) && (RELATIVE_FETCH.test(source) || SAME_ORIGIN_LITERAL.test(source))) consider('local');
     return best;
 }
 

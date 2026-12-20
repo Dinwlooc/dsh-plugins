@@ -633,6 +633,28 @@ try {
         assert.equal(risk.total, 13);
     });
 
+    await test('relative same-origin network calls are classified as local while unknown stays high risk', () => {
+        const relDir = path.join(tmp, 'net-relative');
+        write(path.join(relDir, 'literal.js'), "export const load = () => fetch('/api/demo/config');\n");
+        write(path.join(relDir, 'constant.js'), "const API = \"/api/demo/config\";\nexport const load = () => fetch(API, { method: 'POST' });\n");
+        write(path.join(relDir, 'query.js'), "export const load = () => fetch(PANEL + (id ? '?id=' + id : ''));\nconst PANEL = '/api/demo/panel';\n");
+        write(path.join(relDir, 'import-only.js'), "import helper from './helper.js';\nexport const load = () => fetch(endpoint);\n");
+        write(path.join(relDir, 'unknown.js'), "export const load = () => fetch(endpoint);\n");
+        const findings = [
+            { name: 'literal', dir: relDir, categories: [{ id: 'network', files: ['literal.js'] }] },
+            { name: 'constant', dir: relDir, categories: [{ id: 'network', files: ['constant.js'] }] },
+            { name: 'query', dir: relDir, categories: [{ id: 'network', files: ['query.js'] }] },
+            { name: 'import-only', dir: relDir, categories: [{ id: 'network', files: ['import-only.js'] }] },
+            { name: 'unknown', dir: relDir, categories: [{ id: 'network', files: ['unknown.js'] }] },
+        ];
+        const risk = computeRisk({ findings, errors: [] });
+        assert.deepEqual(risk.counts.network, { local: 3, intranet: 0, common: 0, update: 0, remote: 0, unknown: 2 });
+        assert.equal(risk.low.score, 3);
+        assert.equal(risk.high.score, 6);
+        assert.equal(riskLevelForCategory({ id: 'network', files: ['literal.js'] }, relDir), 'low');
+        assert.equal(riskLevelForCategory({ id: 'network', files: ['unknown.js'] }, relDir), 'high');
+    });
+
     await test('riskWeights is configurable, validated and reflected in unified checks', async () => {
         const state = createConfigState({ profile: 'testp', watchedPlugins: [] }, { DSH_HOME: home });
         assert.equal(state.config.riskWeights.fs, DEFAULT_RISK_WEIGHTS.fs);
