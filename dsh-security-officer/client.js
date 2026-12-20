@@ -147,6 +147,8 @@ window.__ModuleLoader__.load({
       '.so-int-state.on{border:1px solid color-mix(in srgb,#22c55e 40%, var(--dsw-alias-border-default));color:color-mix(in srgb,#86efac 72%, var(--dsw-alias-label-primary));}',
       '.so-int-state.upd{border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#67e8f9 72%, var(--dsw-alias-label-primary));}',
       '.so-int-state.find{border:1px solid color-mix(in srgb,#f59e0b 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fde68a 72%, var(--dsw-alias-label-primary));}',
+      '.so-int-state.err{border:1px solid color-mix(in srgb,#ef4444 45%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fca5a5 78%, var(--dsw-alias-label-primary));}',
+      '.so-dot.err{background:#ef4444;box-shadow:0 0 0 3px color-mix(in srgb, #ef4444 20%, transparent);}',
       '.so-legend{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 2px 9px;font-size:10px;color:var(--dsw-alias-label-tertiary);}',
       '.so-legend-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;}',
       '.so-legend .so-dot{width:7px;height:7px;box-shadow:none;}',
@@ -289,8 +291,11 @@ window.__ModuleLoader__.load({
       'inventory.stats': '共 {total} · 已安装 {installed} · 启用 {enabled} · 可更新 {update} · 异常 {errors} · 能力命中 {findings}',
       'inventory.legend': '图例：',
       'inventory.legend.ok': '启用中',
-      'inventory.legend.warn': '已安装未启用或异常',
+      'inventory.legend.warn': '已安装未启用',
+      'inventory.legend.err': '异常',
       'inventory.legend.off': '未安装',
+      'inventory.airlock.badge': 'Airlock {score} · {level}',
+      'inventory.airlock.title': 'Airlock 评分：{score} / {level} · 扫描于 {time}',
       'inventory.installed': '已安装',
       'inventory.enabled': '启用',
       'inventory.official': '官方',
@@ -440,8 +445,11 @@ window.__ModuleLoader__.load({
       'inventory.stats': '{total} total · {installed} installed · {enabled} enabled · {update} update · {errors} errors · {findings} findings',
       'inventory.legend': 'Legend:',
       'inventory.legend.ok': 'enabled',
-      'inventory.legend.warn': 'installed but disabled or error',
+      'inventory.legend.warn': 'installed but disabled',
+      'inventory.legend.err': 'error',
       'inventory.legend.off': 'not installed',
+      'inventory.airlock.badge': 'Airlock {score} · {level}',
+      'inventory.airlock.title': 'Airlock score: {score} / {level} · scanned {time}',
       'inventory.installed': 'installed',
       'inventory.enabled': 'enabled',
       'inventory.official': 'official',
@@ -794,6 +802,12 @@ window.__ModuleLoader__.load({
       for (const snapshot of scoreSnapshots) {
         if (snapshot && typeof snapshot.target === 'string' && !scoreByTarget.has(snapshot.target)) scoreByTarget.set(snapshot.target, snapshot);
       }
+      const airlockIntegration = integrations.find((item) => item.name === 'dsh-plugin-airlock');
+      const airlockReports = airlockIntegration && airlockIntegration.data && Array.isArray(airlockIntegration.data.reports) ? airlockIntegration.data.reports : [];
+      const airlockByPackage = new Map();
+      for (const report of airlockReports) {
+        if (report && typeof report.packageName === 'string' && !airlockByPackage.has(report.packageName)) airlockByPackage.set(report.packageName, report);
+      }
       const runtime = (data.checks && data.checks.runtime) || null;
       const findingNames = new Set(findings.map((finding) => finding.name));
 
@@ -936,8 +950,12 @@ window.__ModuleLoader__.load({
       );
       const renderInventoryRow = (item) => {
         const snapshot = scoreByTarget.get(item.name) || null;
+        const airlock = airlockByPackage.get(item.name) || null;
+        const airlockReasons = airlock && Array.isArray(airlock.reasons) ? airlock.reasons : [];
+        const airlockClass = airlock && airlock.level === 'pass' ? 'on' : airlock && airlock.level === 'block' ? 'err' : 'find';
+        const airlockTitle = airlock ? fmt(t('inventory.airlock.title'), { score: airlock.score ?? '—', level: airlock.level || '—', time: airlock.checkedAt || '' }) + (airlockReasons.length ? ' · ' + airlockReasons.join(' / ') : '') : '';
         return h('div', { className: 'so-int' + (snapshot ? ' has-chart' : ''), key: item.name },
-          h('span', { className: 'so-dot ' + (item.error ? 'warn' : item.enabled ? 'ok' : item.installed ? 'warn' : 'off') }),
+          h('span', { className: 'so-dot ' + (item.error ? 'err' : item.enabled ? 'ok' : item.installed ? 'warn' : 'off') }),
           h('span', { className: 'so-int-name', title: item.name }, item.name),
           h('span', { className: 'so-int-meta' }, (item.version || '—') + (item.rows ? ' · ' + item.rows + ' rows' : '')),
           h('span', { className: 'so-inv-badges' },
@@ -946,7 +964,8 @@ window.__ModuleLoader__.load({
             item.enabled ? h('span', { className: 'so-int-state on' }, t('inventory.enabled')) : null,
             item.updateAvailable ? h('span', { className: 'so-int-state upd', title: item.latestVersion ? '→ ' + item.latestVersion : '' }, t('inventory.update')) : null,
             findingNames.has(item.name) ? h('span', { className: 'so-int-state find' }, t('inventory.finding')) : null,
-            item.error ? h('span', { className: 'so-int-state find' }, t('inventory.error')) : null,
+            item.error ? h('span', { className: 'so-int-state err' }, t('inventory.error')) : null,
+            airlock ? h('span', { className: 'so-int-state ' + airlockClass, title: airlockTitle }, fmt(t('inventory.airlock.badge'), { score: airlock.score ?? '—', level: airlock.level || '—' })) : null,
           ),
           snapshot ? renderScoreChart(snapshot) : null,
         );
@@ -1018,7 +1037,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'so-group-inner' },
             h('div', { className: 'so-legend' },
               h('span', null, t('inventory.legend')),
-              ['ok', 'warn', 'off'].map((key) => h('span', { className: 'so-legend-item', key }, h('span', { className: 'so-dot ' + key }), h('span', null, t('inventory.legend.' + key)))),
+              ['ok', 'warn', 'err', 'off'].map((key) => h('span', { className: 'so-legend-item', key }, h('span', { className: 'so-dot ' + key }), h('span', null, t('inventory.legend.' + key)))),
             ),
             inventory.length === 0
               ? h('div', { className: 'so-empty' }, t('inventory.empty'))
