@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/dsh-security-officer",
-  "version": "0.1.15",
+  "version": "0.1.0",
   "description": "Read-only capability audit for DeepSeek Harness plugins: scans installed plugin sources for network, shell, filesystem, environment-variable and dynamic-code touchpoints; integrates the capability-audit approach from dsh-xray.",
   "author": "Dinwlooc",
   "keywords": [

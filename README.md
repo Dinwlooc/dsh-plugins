@@ -16,7 +16,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值） |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、工具检索与提示词注入 |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | 已发布 | 只提醒不中断的 token 预算看门狗 |
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.1.3 | 已安装（本地 link，未发布） | 插件安全官：能力审计、安全插件联动、宿主运行健康与会话视图主页，支持一键全量扫描/更新与统一检查的全面安全更新 |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.1.0 | 已安装（本地 link，未发布） | 插件安全官：能力审计、安全插件联动、宿主运行健康与会话视图主页，支持一键全量扫描/更新与统一检查的全面安全更新 |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | 内部（`private`） | Web GUI 只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
@@ -56,7 +56,7 @@ node dsh-request-guard/test/rollback.mjs   # RESULT rollback.mjs: pass=17 fail=0
 node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=23 fail=0
 node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=113 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
-node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=24 fail=0
+node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=33 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
 node dsh-release-notes/test/run.mjs        # RESULT dsh-release-notes: pass=22 fail=0
@@ -94,7 +94,7 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | published | Progress-gated exploration brake (soft/hard thresholds) |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | published | Warn-only token budget watchdog |
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.1.3 | installed locally via link, unpublished | Plugin security officer: capability audit, security-plugin integration matrix, host runtime health and conversation-view home, with one-call full scan/update and unified checks |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.1.0 | installed locally via link, unpublished | Plugin security officer: capability audit, security-plugin integration matrix, host runtime health and conversation-view home, with one-call full scan/update and unified checks |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | internal (`private`) | Read-only release-notes panel in the Web GUI |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
@@ -134,7 +134,7 @@ node dsh-request-guard/test/rollback.mjs   # RESULT rollback.mjs: pass=17 fail=0
 node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=23 fail=0
 node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=113 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
-node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=24 fail=0
+node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=33 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
 node dsh-release-notes/test/run.mjs        # RESULT dsh-release-notes: pass=22 fail=0

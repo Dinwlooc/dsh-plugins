@@ -78,7 +78,7 @@ dsh plugin --profile desktop add link:<本目录绝对路径>
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=32 fail=0
+# RESULT security-officer: pass=33 fail=0
 ```
 
 ## English
@@ -157,5 +157,5 @@ dsh plugin --profile desktop add link:<absolute path of this directory>
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=32 fail=0
+# RESULT security-officer: pass=33 fail=0
 ```
