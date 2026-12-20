@@ -147,6 +147,10 @@ window.__ModuleLoader__.load({
       '.so-int-state.on{border:1px solid color-mix(in srgb,#22c55e 40%, var(--dsw-alias-border-default));color:color-mix(in srgb,#86efac 72%, var(--dsw-alias-label-primary));}',
       '.so-int-state.upd{border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#67e8f9 72%, var(--dsw-alias-label-primary));}',
       '.so-int-state.find{border:1px solid color-mix(in srgb,#f59e0b 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fde68a 72%, var(--dsw-alias-label-primary));}',
+      '.so-legend{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 2px 9px;font-size:10px;color:var(--dsw-alias-label-tertiary);}',
+      '.so-legend-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;}',
+      '.so-legend .so-dot{width:7px;height:7px;box-shadow:none;}',
+      '.so-group-toggle .so-group-count{max-width:70%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.so-footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:10px;color:var(--dsw-alias-label-tertiary);padding:2px 2px 0;}',
       '.so-ack{font-size:10px;line-height:1.6;color:var(--dsw-alias-label-tertiary);padding:8px 2px 0;border-top:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 45%, transparent);}',
       '.so-spin{display:inline-block;width:11px;height:11px;border-radius:50%;border:2px solid color-mix(in srgb, currentColor 25%, transparent);border-top-color:currentColor;animation:so-spin .8s linear infinite;}',
@@ -283,6 +287,10 @@ window.__ModuleLoader__.load({
       'inventory.sub': '涵盖全部已安装与已加载插件。',
       'inventory.count': '共 {n} 个插件',
       'inventory.stats': '共 {total} · 已安装 {installed} · 启用 {enabled} · 可更新 {update} · 异常 {errors} · 能力命中 {findings}',
+      'inventory.legend': '图例：',
+      'inventory.legend.ok': '启用中',
+      'inventory.legend.warn': '已安装未启用或异常',
+      'inventory.legend.off': '未安装',
       'inventory.installed': '已安装',
       'inventory.enabled': '启用',
       'inventory.official': '官方',
@@ -295,6 +303,7 @@ window.__ModuleLoader__.load({
       'inventory.group.local': '本地插件',
       'inventory.unknownAuthor': '未署名作者',
       'inventory.group.count': '{n} 项',
+      'inventory.group.stats': '共 {total} · 已安装 {installed} · 启用 {enabled} · 可更新 {update} · 异常 {errors}',
       'findings.title': '能力审计发现',
       'findings.sub': '只读静态模式匹配；命中仅为源码中存在对应模式的证据。',
       'findings.clean': '当前扫描范围未发现敏感能力触点。',
@@ -429,6 +438,10 @@ window.__ModuleLoader__.load({
       'inventory.sub': 'Covers all installed and loaded plugins.',
       'inventory.count': '{n} plugins',
       'inventory.stats': '{total} total · {installed} installed · {enabled} enabled · {update} update · {errors} errors · {findings} findings',
+      'inventory.legend': 'Legend:',
+      'inventory.legend.ok': 'enabled',
+      'inventory.legend.warn': 'installed but disabled or error',
+      'inventory.legend.off': 'not installed',
       'inventory.installed': 'installed',
       'inventory.enabled': 'enabled',
       'inventory.official': 'official',
@@ -441,6 +454,7 @@ window.__ModuleLoader__.load({
       'inventory.group.local': 'Local plugins',
       'inventory.unknownAuthor': 'Unattributed author',
       'inventory.group.count': '{n} items',
+      'inventory.group.stats': '{total} total · {installed} installed · {enabled} enabled · {update} update · {errors} errors',
       'findings.title': 'Capability audit findings',
       'findings.sub': 'Read-only static pattern matching; a hit is evidence that the pattern appears in source.',
       'findings.clean': 'No sensitive capability touchpoints in the scanned scope.',
@@ -937,11 +951,20 @@ window.__ModuleLoader__.load({
           snapshot ? renderScoreChart(snapshot) : null,
         );
       };
-      const renderInventoryGroup = (group) => h(CollapsibleGroup, {
-        key: group.key,
-        title: group.title,
-        count: fmt(t('inventory.group.count'), { n: group.items.length }),
-      }, group.items.map(renderInventoryRow));
+      const renderInventoryGroup = (group) => {
+        const groupStats = {
+          total: group.items.length,
+          installed: group.items.filter((item) => item.installed === true).length,
+          enabled: group.items.filter((item) => item.enabled === true).length,
+          update: group.items.filter((item) => item.updateAvailable === true).length,
+          errors: group.items.filter((item) => Boolean(item.error)).length,
+        };
+        return h(CollapsibleGroup, {
+          key: group.key,
+          title: group.title,
+          count: fmt(t('inventory.group.stats'), groupStats),
+        }, group.items.map(renderInventoryRow));
+      };
       const runtimeSummary = runtime && runtime.summary ? runtime.summary : { plugins: 0, fibers: 0, healthy: 0, waiting: 0, unhealthy: 0, stopped: 0 };
       const runtimeIssues = [];
       if (runtime) {
@@ -993,6 +1016,10 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'so-group-body', 'aria-hidden': !inventoryOpen },
           h('div', { className: 'so-group-inner' },
+            h('div', { className: 'so-legend' },
+              h('span', null, t('inventory.legend')),
+              ['ok', 'warn', 'off'].map((key) => h('span', { className: 'so-legend-item', key }, h('span', { className: 'so-dot ' + key }), h('span', null, t('inventory.legend.' + key)))),
+            ),
             inventory.length === 0
               ? h('div', { className: 'so-empty' }, t('inventory.empty'))
               : h('div', { className: 'so-groups so-inventory-scroll' }, inventoryGroups.map(renderInventoryGroup)),

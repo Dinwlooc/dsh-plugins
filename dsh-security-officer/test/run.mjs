@@ -499,6 +499,11 @@ try {
         assert.ok(serialized.includes('score.dim.install'));
         assert.ok(serialized.includes('pulse.networkBreakdown'));
         assert.ok(serialized.includes('inventory.stats'));
+        assert.ok(serialized.includes('so-legend'));
+        assert.ok(serialized.includes('inventory.legend.ok'));
+        assert.ok(serialized.includes('inventory.legend.warn'));
+        assert.ok(serialized.includes('inventory.legend.off'));
+        assert.ok(serialized.includes('inventory.group.stats'));
         assert.ok(serialized.includes('decisions.title'));
         assert.ok(serialized.includes('decisions.confirm'));
         assert.equal(serialized.includes('integrations.redirect.dashcam'), false);
