@@ -425,7 +425,7 @@ try {
         const reactStub = { createElement: (...args) => args, useState: () => [], useEffect: () => {}, useCallback: (fn) => fn };
         const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
         assert.equal(typeof client.apply, 'function');
-        assert.deepEqual(Array.from(client.inject), ['slots', 'locale']);
+        assert.deepEqual(Array.from(client.inject), ['slots', 'locale', 'connection']);
         const slotCalls = [];
         const localeCalls = [];
         client.apply({
@@ -457,11 +457,12 @@ try {
                     findings: [{ name: 'p', version: '1', dir: '.', categories: [{ id: 'network', files: ['a.js'] }] }],
                 },
                 host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
-                integrations: [{ name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.1', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'airlock', surface: 'service+slots' }, data: { available: true, reports: [{ packageName: 'demo-plugin', version: '1.0.0', score: 91, level: 'pass', checkedAt: '2026-01-02T03:00:00Z', reasons: [] }] } }, { name: 'dsh-dashcam', installed: true, enabled: true, version: '2.2.0', compatibility: 'compatible', mode: 'suggested', adapter: { capability: 'ledger', surface: 'routes+overlay' } }, { name: 'dsh-score', installed: true, enabled: true, version: '0.2.39', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools' }, data: { available: true, count: 1, latest: { target: 'demo-pkg', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } }] } }],
+                integrations: [{ name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.1', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'airlock', surface: 'service+slots', rpc: ['scanInstalled', 'trust'] }, data: { available: true, reports: [{ packageName: 'demo-plugin', version: '1.0.0', score: 91, level: 'pass', checkedAt: '2026-01-02T03:00:00Z', reasons: [] }] } }, { name: 'dsh-dashcam', installed: true, enabled: true, version: '2.2.0', compatibility: 'compatible', mode: 'suggested', adapter: { capability: 'ledger', surface: 'routes+overlay' } }, { name: 'dsh-score', installed: true, enabled: true, version: '0.2.39', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools' }, data: { available: true, count: 1, latest: { target: 'demo-pkg', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } }] } }],
                 inventory: [{ name: 'demo-plugin', version: '1.0.0', installed: true, enabled: true, sourceKind: 'local', availability: 'profile' }, { name: 'broken-plugin', version: '0.1.0', installed: true, enabled: false, error: { code: 'failed' }, sourceKind: 'local', availability: 'profile' }],
                 runtime: null,
                 risk: { schema: 'dsh-security-officer/risk@1', low: { score: 2, counts: {} }, high: { score: 18, counts: {} }, total: 20, counts: { network: { local: 0, intranet: 1, common: 2, update: 0, remote: 4, unknown: 1 } } },
                 decisions: [{ packageName: 'demo-pkg', version: '1.2.3', score: 72, level: 'review', reasons: ['scanner missing'], enabled: false }],
+                anomalies: [{ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', reasons: ['scanner missing'], enabled: true }],
             },
             lastUpdate: null,
             versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
@@ -506,11 +507,33 @@ try {
         assert.ok(serialized.includes('inventory.group.stats'));
         assert.ok(serialized.includes('inventory.legend.err'));
         assert.ok(serialized.includes('inventory.airlock.badge'));
+        assert.ok(serialized.includes('so-inv-head'));
+        assert.ok(serialized.includes('so-inv-details'));
         assert.ok(serialized.includes('"so-dot err"'));
         assert.ok(serialized.includes('so-int-state err'));
         assert.ok(serialized.includes('decisions.title'));
         assert.ok(serialized.includes('decisions.confirm'));
+        assert.ok(serialized.includes('decisions.rescan'));
+        assert.ok(serialized.includes('decisions.approve'));
+        assert.ok(serialized.includes('anomalies.title'));
+        assert.ok(serialized.includes('anomalies.enabled'));
+        assert.ok(serialized.includes('anomalies.note'));
+        assert.ok(serialized.includes('so-decision-actions'));
         assert.equal(serialized.includes('integrations.redirect.dashcam'), false);
+        assert.equal(serialized.includes('decisions.fallback'), false);
+        const airlockItem = cachedBody.checks.integrations.find((item) => item.name === 'dsh-plugin-airlock');
+        airlockItem.compatibility = 'mismatch';
+        storage.set('dinwlooc.security-officer.overview.v2', JSON.stringify(cachedBody));
+        let loaded2 = null;
+        const sandbox2 = { window: { __ModuleLoader__: { load(config) { loaded2 = config; } } }, localStorage };
+        vm.runInNewContext(code, sandbox2);
+        const client2 = loaded2.factory((name) => { if (name === 'react') return { ...reactStub, useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}] }; throw new Error('unexpected require ' + name); });
+        const slotCalls2 = [];
+        client2.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls2.push({ meta, component }); } } });
+        const serialized2 = JSON.stringify(slotCalls2[0].component({ t: (key) => (key === 'decisions.fallback' ? 'decisions.fallback {state}' : key) }));
+        assert.ok(serialized2.includes('decisions.fallback'));
+        assert.ok(serialized2.includes('decisions.airlockState.mismatch'));
+        assert.ok(serialized2.includes('decisions.issue'));
     });
 
     await test('collectRuntimeHealth classifies fiber states and keeps transition history', () => {
@@ -691,6 +714,39 @@ try {
         assert.equal(JSON.stringify(checks).includes('undefined'), false);
     });
 
+    await test('integration compatibility reports mismatch when linked tools or data contracts change', async () => {
+        const cHome = path.join(tmp, 'contract-home');
+        const cProfile = path.join(cHome, 'profiles', 'contract');
+        write(path.join(cProfile, 'package.json'), JSON.stringify({ name: 'contract-profile', version: '1.0.0' }));
+        write(path.join(cHome, 'storages', 'score.json'), JSON.stringify({ tables: { scores: 'changed' } }));
+        write(path.join(cProfile, 'node_modules', 'dsh-cert-mcp', 'data', 'attestations.json'), JSON.stringify({ entries: 'changed' }));
+        write(path.join(cProfile, '.airlock', 'reports', 'broken.json'), JSON.stringify({ packageName: 'x', level: 'pass' }));
+        const manager = {
+            async listBundles() {
+                return [
+                    { name: 'dsh-score', version: '0.2.40', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'dsh-cert-mcp', version: '0.2.24', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'dsh-defend', version: '0.5.3', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile' },
+                ];
+            },
+        };
+        const tools = { get: (name) => ({ name }) };
+        const badDefend = { scan() {}, registerScanner() {}, rulePackVersion: 123, scannerIds: 'changed' };
+        const airlockService = { registerScanner() {} };
+        const checks = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'contract', watchedPlugins: ['dsh-score', 'dsh-cert-mcp', 'dsh-defend', 'dsh-plugin-airlock'] },
+            env: { DSH_HOME: cHome, DSH_PROFILE: 'contract', DSH_PROFILE_DIR: cProfile },
+            serviceProbe: (name) => (name === 'tools' ? tools : name === 'defend' ? badDefend : name === 'airlock' ? airlockService : undefined),
+        });
+        for (const name of ['dsh-score', 'dsh-cert-mcp', 'dsh-defend', 'dsh-plugin-airlock']) {
+            const item = checks.integrations.find((entry) => entry.name === name);
+            assert.equal(item.compatibility, 'mismatch', name);
+            assert.equal(item.data.incompatible, true, name);
+        }
+    });
+
     await test('overview returns local checks before a slow version scan finishes', async () => {
         let release;
         const gate = new Promise((resolve) => { release = resolve; });
@@ -733,6 +789,8 @@ try {
         };
         const runtimeSample = { healthy: ['dsh-defend', 'dsh-plugin-airlock', 'dsh-dashcam-host', 'dsh-score', 'security-officer'], waiting: [], unhealthy: [], stopped: [], summary: {} };
         write(path.join(profileDir, '.airlock', 'ledger.json'), JSON.stringify({ version: 1, approved: { a: {}, b: {} } }));
+        write(path.join(profileDir, '.airlock', 'reports', 'pass.json'), JSON.stringify({ packageName: 'dsh-score', version: '0.2.40', score: 96, level: 'pass', checkedAt: '2026-01-01T00:00:00Z', reasons: [], checks: [] }));
+        write(path.join(profileDir, '.airlock', 'reports', 'review-defend.json'), JSON.stringify({ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', checkedAt: '2026-01-01T01:00:00Z', reasons: [{ en: 'scanner missing' }], checks: [] }));
         write(path.join(profileDir, '.airlock', 'reports', 'scan.json'), JSON.stringify({
             packageName: 'demo-pkg', version: '1.2.3', score: 72, level: 'review', checkedAt: '2026-01-02T00:00:00Z', reasons: [{ en: 'missing scanner' }],
             checks: [
@@ -750,7 +808,7 @@ try {
             config: { ...DEFAULTS, profile: 'testp', watchedPlugins },
             env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
             runtimeProvider: () => runtimeSample,
-            serviceProbe: (name) => (name === 'defend' ? defendService : name === 'airlock' ? airlockService : undefined),
+            serviceProbe: (name) => (name === 'defend' ? defendService : name === 'airlock' ? airlockService : name === 'tools' ? { get: (tool) => (['score', 'score_report', 'score_badge', 'defend_report', 'get_certification', 'list_certified', 'certification_spec'].includes(tool) ? { name: tool } : undefined) } : undefined),
         });
         const byName = Object.fromEntries(checks.integrations.map((item) => [item.name, item]));
         assert.equal(byName['dsh-defend'].compatibility, 'compatible');
@@ -762,6 +820,9 @@ try {
         assert.equal(byName['dsh-defend'].probe.rulePackVersion, '1.0.0');
         assert.equal(byName['dsh-plugin-airlock'].compatibility, 'compatible');
         assert.equal(byName['dsh-plugin-airlock'].adapter.slots.length, 6);
+        assert.deepEqual(byName['dsh-plugin-airlock'].adapter.rpc, ['scanInstalled', 'trust']);
+        assert.equal(byName['dsh-score'].toolProbe.missingTools.length, 0);
+        assert.equal(byName['dsh-defend'].toolProbe.available, true);
         assert.equal(byName['dsh-plugin-airlock'].data.available, true);
         assert.equal(byName['dsh-plugin-airlock'].data.totalScanners, 2);
         assert.equal(byName['dsh-plugin-airlock'].data.readyScanners, 1);
@@ -789,6 +850,9 @@ try {
         assert.equal(checks.decisions[0].packageName, 'demo-pkg');
         assert.equal(checks.decisions[0].level, 'review');
         assert.equal(checks.decisions[0].enabled, false);
+        assert.equal(checks.anomalies.length, 1);
+        assert.equal(checks.anomalies[0].packageName, 'dsh-defend');
+        assert.equal(checks.anomalies[0].enabled, true);
         const mismatch = await unifiedChecks({
             pluginManager: manager,
             config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-defend'] },

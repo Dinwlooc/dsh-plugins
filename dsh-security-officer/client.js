@@ -72,6 +72,8 @@ window.__ModuleLoader__.load({
       '.so-dim-fill.bad{background:linear-gradient(90deg,#f59e0b,#ef4444);}',
       '.so-dim-val{font-size:9px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;}',
       '.so-int-desc{flex-basis:100%;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);padding-left:16px;white-space:pre-line;}',
+      '.so-decision-actions{flex-basis:100%;display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;}',
+      '.so-link{color:color-mix(in srgb,#67e8f9 78%, var(--dsw-alias-label-primary));text-decoration:underline;margin-left:4px;}',
       '.so-card-toggle{appearance:none;width:100%;display:flex;align-items:center;gap:9px;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;}',
       '.so-card-toggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f7cff);outline-offset:3px;border-radius:8px;}',
       '.so-collapsible .so-card-toggle .so-group-chevron{transition:transform .24s cubic-bezier(.22,1,.36,1), color .2s ease;}',
@@ -120,7 +122,7 @@ window.__ModuleLoader__.load({
       '.so-files{margin-top:6px;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-word;}',
       '.so-errors{margin:6px 0 0;padding-left:16px;font-size:11px;color:#fca5a5;}',
       '.so-side{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0;max-height:480px;overflow-y:auto;padding-right:2px;}',
-      '.so-inv-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:7px;}',
+      '.so-inv-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:7px;}',
       '.so-groups{display:flex;flex-direction:column;gap:8px;}',
       '.so-group{border:0;border-radius:0;background:transparent;overflow:visible;}',
       '.so-group-toggle{appearance:none;width:100%;display:flex;align-items:center;gap:9px;padding:9px 14px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 40%, transparent);border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 58%, transparent);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;text-align:left;transition:background .2s ease, border-color .2s ease, box-shadow .2s ease;}',
@@ -139,7 +141,10 @@ window.__ModuleLoader__.load({
       '.so-inv-main{flex:1;min-width:0;}',
       '.so-inv-name{font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
       '.so-inv-meta{font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-      '.so-inv-badges{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;}',
+      '.so-inv-item{flex-direction:column;align-items:stretch;gap:5px;}',
+      '.so-inv-head{display:flex;align-items:center;gap:8px;min-width:0;}',
+      '.so-inv-details{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding-left:16px;min-width:0;}',
+      '.so-inv-badges{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-start;}',
       '.so-badge{font-size:9px;line-height:1.4;padding:1px 5px;border-radius:999px;border:1px solid var(--dsw-alias-border-default,#30384b);color:var(--dsw-alias-label-secondary);background:color-mix(in srgb, var(--dsw-alias-bg-layer-1) 70%, transparent);white-space:nowrap;}',
       '.so-badge-on{border-color:color-mix(in srgb,#22c55e 40%, var(--dsw-alias-border-default));color:color-mix(in srgb,#86efac 70%, var(--dsw-alias-label-primary));}',
       '.so-badge-upd{border-color:color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#67e8f9 68%, var(--dsw-alias-label-primary));}',
@@ -250,7 +255,26 @@ window.__ModuleLoader__.load({
       'decisions.item': '{package}@{version} · 分数 {score} · 等级 {level}',
       'decisions.reason': '原因：{reason}',
       'decisions.disabled': '当前已停用',
-      'decisions.confirm': '请在面板集中确认，或转至 Airlock 完成扫描后再启用。',
+      'decisions.confirm': '可在此重新扫描或确认并启用。',
+      'decisions.rescan': '重新扫描',
+      'decisions.approve': '确认并启用',
+      'decisions.fallback': 'Airlock 联动不可用（{state}），请前往 Airlock 页面处理，或向插件作者提交 issue 请求更新兼容。',
+      'decisions.issue': '提交 issue',
+      'decisions.airlockState.missing': '未安装',
+      'decisions.airlockState.disabled': '已停用',
+      'decisions.airlockState.mismatch': '接口不兼容',
+      'decisions.airlockState.unhealthy': '运行异常',
+      'decisions.airlockState.unverified': '兼容性未确认',
+      'decisions.airlockState.pending': '等待依赖',
+      'anomalies.title': '异常工况',
+      'anomalies.sub': '已启用插件中 Airlock 仍提示扫描不完整或存在告警的项。',
+      'anomalies.item': '{package}@{version} · 分数 {score} · 等级 {level}',
+      'anomalies.reason': '原因：{reason}',
+      'anomalies.enabled': '当前已启用',
+      'anomalies.note': '已启用，无需决策启动；建议处理告警或在面板中重新扫描。',
+      'decisions.rescanInstalledOk': '{name} 已重新扫描。',
+      'decisions.trustOk': '{name} 已确认并启用。',
+      'decisions.actionFailed': '{name} 操作失败：{message}',
       'release.title': '更新日志',
       'release.sub': '保留最新版本发布说明并监测风险更新。',
       'release.refresh': '刷新',
@@ -404,7 +428,26 @@ window.__ModuleLoader__.load({
       'decisions.item': '{package}@{version} · score {score} · level {level}',
       'decisions.reason': 'Reason: {reason}',
       'decisions.disabled': 'currently disabled',
-      'decisions.confirm': 'Confirm centrally here, or rescan in Airlock before enabling.',
+      'decisions.confirm': 'Rescan or approve and enable here.',
+      'decisions.rescan': 'Rescan',
+      'decisions.approve': 'Approve & enable',
+      'decisions.fallback': 'Airlock linkage unavailable ({state}); handle it on the Airlock page or open an issue to the plugin author for a compatibility update.',
+      'decisions.issue': 'Open an issue',
+      'decisions.airlockState.missing': 'not installed',
+      'decisions.airlockState.disabled': 'disabled',
+      'decisions.airlockState.mismatch': 'interface mismatch',
+      'decisions.airlockState.unhealthy': 'unhealthy',
+      'decisions.airlockState.unverified': 'compatibility unverified',
+      'decisions.airlockState.pending': 'waiting for dependencies',
+      'anomalies.title': 'Abnormal conditions',
+      'anomalies.sub': 'Enabled plugins that Airlock still flags for an incomplete scan or an alert.',
+      'anomalies.item': '{package}@{version} · score {score} · level {level}',
+      'anomalies.reason': 'Reason: {reason}',
+      'anomalies.enabled': 'currently enabled',
+      'anomalies.note': 'Already enabled, so no activation decision is needed; resolve the alert or rescan from the panel.',
+      'decisions.rescanInstalledOk': '{name} rescanned.',
+      'decisions.trustOk': '{name} approved and enabled.',
+      'decisions.actionFailed': '{name} action failed: {message}',
       'release.title': 'Release notes',
       'release.sub': 'Keeps the latest release notes and monitors risk-related updates.',
       'release.refresh': 'Refresh',
@@ -500,8 +543,8 @@ window.__ModuleLoader__.load({
       const checks = data && data.checks ? data.checks : {};
       const capabilities = checks.capabilities || {};
       const host = checks.host || {};
-      const findings = capabilities.findings || [];
-      const errors = host.errors || [];
+      const findings = Array.isArray(capabilities.findings) ? capabilities.findings : [];
+      const errors = Array.isArray(host.errors) ? host.errors : [];
       const summary = capabilities.summary || { plugins: 0, scannedFiles: 0, categories: {} };
       const hostSummary = host.summary || { bundles: 0, enabled: 0, missing: 0, errors: 0 };
       const risk = checks.risk || null;
@@ -712,13 +755,15 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function SecurityOfficerPanel({ t }) {
+    function SecurityOfficerPanel({ t, airlockRpc }) {
       const [state, setState] = react.useState(() => {
         const cached = readCachedOverview();
         return cached ? { phase: 'ready', data: cached, refreshing: true, cached: true } : { phase: 'loading' };
       });
       const [busy, setBusy] = react.useState(null);
       const [notice, setNotice] = react.useState(null);
+      const [decisionBusy, setDecisionBusy] = react.useState(null);
+      const [decisionNotice, setDecisionNotice] = react.useState(null);
       const [inventoryOpen, setInventoryOpen] = react.useState(false);
 
       const load = react.useCallback(() => {
@@ -765,6 +810,20 @@ window.__ModuleLoader__.load({
           setBusy(null);
         }
       }, [load]);
+      const runDecision = react.useCallback(async (endpoint, name) => {
+        setDecisionBusy(endpoint + ':' + name);
+        setDecisionNotice(null);
+        try {
+          if (typeof airlockRpc !== 'function') throw new Error('Airlock connection unavailable');
+          await airlockRpc(endpoint, { name });
+          setDecisionNotice({ ok: true, endpoint, name });
+          await load();
+        } catch (error) {
+          setDecisionNotice({ ok: false, endpoint, name, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          setDecisionBusy(null);
+        }
+      }, [airlockRpc, load]);
 
       const header = h('div', { className: 'so-hero' },
         h('div', { className: 'so-brand' },
@@ -791,11 +850,12 @@ window.__ModuleLoader__.load({
       }
       const data = state.data;
       const { capabilities, host, findings, errors, summary, hostSummary, risk, lowRisk, highRisk } = summaryOf(data);
-      const decisions = (data.checks && data.checks.decisions) || [];
+      const decisions = data.checks && Array.isArray(data.checks.decisions) ? data.checks.decisions : [];
+      const anomalies = data.checks && Array.isArray(data.checks.anomalies) ? data.checks.anomalies : [];
       const counts = categoryCounts(findings);
       const maxCount = Math.max(1, ...Object.values(counts));
-      const integrations = (data.checks && data.checks.integrations) || [];
-      const inventory = (data.checks && data.checks.inventory) || [];
+      const integrations = data.checks && Array.isArray(data.checks.integrations) ? data.checks.integrations : [];
+      const inventory = data.checks && Array.isArray(data.checks.inventory) ? data.checks.inventory : [];
       const scoreIntegration = integrations.find((item) => item.name === 'dsh-score');
       const scoreSnapshots = scoreIntegration && scoreIntegration.data && Array.isArray(scoreIntegration.data.scores) ? scoreIntegration.data.scores : [];
       const scoreByTarget = new Map();
@@ -808,6 +868,19 @@ window.__ModuleLoader__.load({
       for (const report of airlockReports) {
         if (report && typeof report.packageName === 'string' && !airlockByPackage.has(report.packageName)) airlockByPackage.set(report.packageName, report);
       }
+      const airlockDecision = (() => {
+        const required = ['scanInstalled', 'trust'];
+        const adapter = airlockIntegration && airlockIntegration.adapter;
+        const declared = adapter && Array.isArray(adapter.rpc) ? adapter.rpc : [];
+        const missingRpc = required.filter((method) => !declared.includes(method));
+        const installed = Boolean(airlockIntegration && airlockIntegration.installed);
+        const enabled = Boolean(airlockIntegration && airlockIntegration.enabled);
+        const compatibility = airlockIntegration && airlockIntegration.compatibility ? airlockIntegration.compatibility : 'missing';
+        const ready = installed && enabled && compatibility === 'compatible' && missingRpc.length === 0;
+        const state = !installed ? 'missing' : !enabled ? 'disabled' : compatibility !== 'compatible' ? compatibility : 'mismatch';
+        return { ready, state, missingRpc };
+      })();
+      const airlockFallback = airlockDecision.ready ? null : h('div', { className: 'so-status err' }, fmt(t('decisions.fallback'), { state: t('decisions.airlockState.' + airlockDecision.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')));
       const runtime = (data.checks && data.checks.runtime) || null;
       const findingNames = new Set(findings.map((finding) => finding.name));
 
@@ -848,7 +921,7 @@ window.__ModuleLoader__.load({
         } else if (item.name === 'dsh-plugin-airlock') {
           if (!data.available && !data.latestReport) lines.push(t('integrations.data.airlockNoReport'));
           else {
-            const missing = Array.isArray(data.missing) && data.missing.length > 0 ? data.missing.map((scanner) => scanner.name).join(', ') : t('integrations.data.none');
+            const missing = Array.isArray(data.missing) && data.missing.length > 0 ? data.missing.map((scanner) => (scanner && scanner.name) || String(scanner)).join(', ') : t('integrations.data.none');
             lines.push(fmt(t('integrations.data.airlockScanners'), { ready: data.readyScanners || 0, total: data.totalScanners || 0, missing }));
             if (data.latestReport && data.latestReport.packageName) lines.push(fmt(t('integrations.data.airlockLatest'), { package: data.latestReport.packageName, version: data.latestReport.version || '—', score: data.latestReport.score ?? '—', level: data.latestReport.level || '—' }));
             lines.push(t('integrations.data.airlockPlan'));
@@ -954,18 +1027,22 @@ window.__ModuleLoader__.load({
         const airlockReasons = airlock && Array.isArray(airlock.reasons) ? airlock.reasons : [];
         const airlockClass = airlock && airlock.level === 'pass' ? 'on' : airlock && airlock.level === 'block' ? 'err' : 'find';
         const airlockTitle = airlock ? fmt(t('inventory.airlock.title'), { score: airlock.score ?? '—', level: airlock.level || '—', time: airlock.checkedAt || '' }) + (airlockReasons.length ? ' · ' + airlockReasons.join(' / ') : '') : '';
-        return h('div', { className: 'so-int' + (snapshot ? ' has-chart' : ''), key: item.name },
-          h('span', { className: 'so-dot ' + (item.error ? 'err' : item.enabled ? 'ok' : item.installed ? 'warn' : 'off') }),
-          h('span', { className: 'so-int-name', title: item.name }, item.name),
-          h('span', { className: 'so-int-meta' }, (item.version || '—') + (item.rows ? ' · ' + item.rows + ' rows' : '')),
-          h('span', { className: 'so-inv-badges' },
-            item.installed ? h('span', { className: 'so-int-state on' }, t('inventory.installed')) : null,
-            item.official ? h('span', { className: 'so-int-state' }, t('inventory.official')) : null,
-            item.enabled ? h('span', { className: 'so-int-state on' }, t('inventory.enabled')) : null,
-            item.updateAvailable ? h('span', { className: 'so-int-state upd', title: item.latestVersion ? '→ ' + item.latestVersion : '' }, t('inventory.update')) : null,
-            findingNames.has(item.name) ? h('span', { className: 'so-int-state find' }, t('inventory.finding')) : null,
-            item.error ? h('span', { className: 'so-int-state err' }, t('inventory.error')) : null,
-            airlock ? h('span', { className: 'so-int-state ' + airlockClass, title: airlockTitle }, fmt(t('inventory.airlock.badge'), { score: airlock.score ?? '—', level: airlock.level || '—' })) : null,
+        return h('div', { className: 'so-int so-inv-item' + (snapshot ? ' has-chart' : ''), key: item.name },
+          h('div', { className: 'so-inv-head' },
+            h('span', { className: 'so-dot ' + (item.error ? 'err' : item.enabled ? 'ok' : item.installed ? 'warn' : 'off') }),
+            h('span', { className: 'so-int-name', title: item.name }, item.name),
+          ),
+          h('div', { className: 'so-inv-details' },
+            h('span', { className: 'so-int-meta' }, (item.version || '—') + (item.rows ? ' · ' + item.rows + ' rows' : '')),
+            h('span', { className: 'so-inv-badges' },
+              item.installed ? h('span', { className: 'so-int-state on' }, t('inventory.installed')) : null,
+              item.official ? h('span', { className: 'so-int-state' }, t('inventory.official')) : null,
+              item.enabled ? h('span', { className: 'so-int-state on' }, t('inventory.enabled')) : null,
+              item.updateAvailable ? h('span', { className: 'so-int-state upd', title: item.latestVersion ? '→ ' + item.latestVersion : '' }, t('inventory.update')) : null,
+              findingNames.has(item.name) ? h('span', { className: 'so-int-state find' }, t('inventory.finding')) : null,
+              item.error ? h('span', { className: 'so-int-state err' }, t('inventory.error')) : null,
+              airlock ? h('span', { className: 'so-int-state ' + airlockClass, title: airlockTitle }, fmt(t('inventory.airlock.badge'), { score: airlock.score ?? '—', level: airlock.level || '—' })) : null,
+            ),
           ),
           snapshot ? renderScoreChart(snapshot) : null,
         );
@@ -1060,11 +1137,36 @@ window.__ModuleLoader__.load({
         notice.ok ? (notice.action === 'scan' ? t('updates.scan') : notice.action === 'update' ? t('updates.update') : t('updates.full')) + ' · ' + fmt(t('updates.summary'), { available: (notice.scan && notice.scan.updateAvailable) || 0, updated: (notice.updates && notice.updates.updated) || 0, failed: (notice.updates && notice.updates.failed) || 0 }) : fmt(t('updates.error'), { message: notice.error }),
       ) : null;
 
+      const anomaliesCard = anomalies.length === 0 ? null : h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('anomalies.title')), h('span', { className: 'so-card-sub' }, t('anomalies.sub'))),
+        airlockFallback,
+        decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? 'decisions.' + decisionNotice.endpoint + 'Ok' : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
+        h('div', { className: 'so-list' }, anomalies.map((item) => {
+          const version = item.version || '—';
+          const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('anomalies.reason'), { reason: item.reasons.join(' / ') }) : '';
+          const scanKey = 'scanInstalled:' + item.packageName;
+          return h('div', { className: 'so-int so-int-node', key: item.packageName },
+            h('span', { className: 'so-dot ' + (item.level === 'block' ? 'err' : 'warn') }),
+            h('span', { className: 'so-int-name' }, item.packageName),
+            h('span', { className: 'so-int-meta' }, version),
+            h('span', { className: 'so-int-state find' }, fmt(t('anomalies.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
+            h('span', { className: 'so-int-state on' }, t('anomalies.enabled')),
+            h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('anomalies.note')),
+            h('div', { className: 'so-decision-actions' },
+              h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: !airlockDecision.ready || decisionBusy !== null || busy !== null, onClick: () => runDecision('scanInstalled', item.packageName) }, decisionBusy === scanKey ? t('action.working') : t('decisions.rescan')),
+            ),
+          );
+        })),
+      );
       const decisionsCard = decisions.length === 0 ? null : h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('decisions.title')), h('span', { className: 'so-card-sub' }, t('decisions.sub'))),
+        airlockFallback,
+        decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? 'decisions.' + decisionNotice.endpoint + 'Ok' : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
         h('div', { className: 'so-list' }, decisions.map((item) => {
           const version = item.version || '—';
           const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('decisions.reason'), { reason: item.reasons.join(' / ') }) : '';
+          const scanKey = 'scanInstalled:' + item.packageName;
+          const trustKey = 'trust:' + item.packageName;
           return h('div', { className: 'so-int so-int-node', key: item.packageName },
             h('span', { className: 'so-dot warn' }),
             h('span', { className: 'so-int-name' }, item.packageName),
@@ -1072,6 +1174,10 @@ window.__ModuleLoader__.load({
             h('span', { className: 'so-int-state find' }, fmt(t('decisions.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
             item.enabled === false ? h('span', { className: 'so-int-state find' }, t('decisions.disabled')) : null,
             h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('decisions.confirm')),
+            h('div', { className: 'so-decision-actions' },
+              h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: !airlockDecision.ready || decisionBusy !== null || busy !== null, onClick: () => runDecision('scanInstalled', item.packageName) }, decisionBusy === scanKey ? t('action.working') : t('decisions.rescan')),
+              h('button', { type: 'button', className: 'so-btn so-btn-mini so-btn-primary', disabled: !airlockDecision.ready || decisionBusy !== null || busy !== null, onClick: () => runDecision('trust', item.packageName) }, decisionBusy === trustKey ? t('action.working') : t('decisions.approve')),
+            ),
           );
         })),
       );
@@ -1088,6 +1194,7 @@ window.__ModuleLoader__.load({
         ))),
         h('div', { className: 'so-main' }, pulseCard, runtimeCard),
         decisionsCard,
+        anomaliesCard,
         h(ReleaseNotesCard, { t }),
         inventoryCard,
         h('div', { className: 'so-main' }, findingsCard, h('div', { className: 'so-side' }, hostCard, integrationCard, suggestedCard, updateCard)),
@@ -1099,17 +1206,24 @@ window.__ModuleLoader__.load({
       );
     }
 
-    const inject = ['slots', 'locale'];
+    const inject = ['slots', 'locale', 'connection'];
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'security-officer: dictionaries');
       const t = ctx.locale.bind(NS);
+      const airlockRpc = async (endpoint, payload) => {
+        if (!ctx.connection || !ctx.connection.rpc || typeof ctx.connection.rpc.call !== 'function') throw new Error('Airlock connection unavailable');
+        const result = await ctx.connection.rpc.call('/api', 'airlock.' + endpoint, payload);
+        if (!result || result.ok !== true) throw new Error((result && result.error && result.error.message) || 'Airlock request failed');
+        return result.value;
+      };
+      const Panel = (props) => SecurityOfficerPanel({ ...(props || {}), t: (props && props.t) || t, airlockRpc });
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view',
         id: 'security-officer',
         order: 21,
         label: () => t('view.label'),
         locale: NS,
-      }, SecurityOfficerPanel));
+      }, Panel));
     }
     exports.apply = apply;
     exports.inject = inject;

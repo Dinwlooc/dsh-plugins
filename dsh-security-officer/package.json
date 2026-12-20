@@ -28,6 +28,7 @@
     "risk.js",
     "integrations.js",
     "integration-data.js",
+    "integrations",
     "release-notes.js",
     "routes.js",
     "messages.js",

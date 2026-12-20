@@ -151,7 +151,10 @@ export function apply(ctx, rawConfig = {}) {
     }
     const runtimeProvider = () => collectRuntimeHealth(ctx, tracker.transitions);
     const serviceProbe = (serviceName) => {
-        try { return typeof ctx.get === 'function' ? ctx.get(serviceName) : undefined; } catch { return undefined; }
+        try {
+            if (serviceName === 'tools') return typeof ctx.tools === 'object' ? ctx.tools : (typeof ctx.get === 'function' ? ctx.get('tools') : undefined);
+            return typeof ctx.get === 'function' ? ctx.get(serviceName) : undefined;
+        } catch { return undefined; }
     };
     ctx.effect(() => ctx.tools.register(createAuditTool(state, runtimeEnv)), 'dsh-security-officer: security_audit');
     ctx.effect(() => ctx.tools.register(createConfigTool(state)), 'dsh-security-officer: security_officer_config');

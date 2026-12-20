@@ -1,0 +1,55 @@
+// Compatibility descriptors for watched integration plugins.
+export const INTEGRATION_ADAPTERS = Object.freeze({
+    'dsh-cert-mcp': Object.freeze({
+        capability: 'certification',
+        mode: 'matrix',
+        surface: 'tools',
+        testedVersion: '0.2.24',
+        tools: Object.freeze(['get_certification', 'list_certified', 'certification_spec']),
+        redirect: null,
+    }),
+    'dsh-score': Object.freeze({
+        capability: 'quality',
+        mode: 'matrix',
+        surface: 'tools',
+        testedVersion: '0.2.40',
+        tools: Object.freeze(['score', 'score_report', 'score_badge']),
+        redirect: null,
+    }),
+    'dsh-dashcam': Object.freeze({
+        capability: 'ledger',
+        mode: 'suggested',
+        surface: 'routes+overlay',
+        testedVersion: '2.2.0',
+        routes: Object.freeze([
+            '/api/dsh-dashcam/status',
+            '/api/dsh-dashcam/records',
+            '/api/dsh-dashcam/history',
+            '/api/dsh-dashcam/sessions',
+            '/api/dsh-dashcam/search',
+        ]),
+    }),
+    'dsh-defend': Object.freeze({
+        capability: 'defend',
+        mode: 'matrix',
+        surface: 'service+tools',
+        testedVersion: '0.5.3',
+        service: Object.freeze({ name: 'defend', methods: Object.freeze(['scan', 'registerScanner']) }),
+        tools: Object.freeze(['defend_report']),
+        redirect: null,
+    }),
+    'dsh-plugin-airlock': Object.freeze({
+        capability: 'airlock',
+        mode: 'matrix',
+        surface: 'service+slots',
+        testedVersion: '0.2.1',
+        service: Object.freeze({ name: 'airlock', methods: Object.freeze(['registerScanner']) }),
+        slots: Object.freeze(['plugins.install.gate', 'plugins.detail.badge', 'plugins.detail.section', 'plugins.add.actions', 'shell.overlay', 'plugins.bundle.config']),
+        rpc: Object.freeze(['scanInstalled', 'trust']),
+        redirect: null,
+    }),
+});
+
+export const RUNTIME_ALIASES = Object.freeze({
+    'dsh-dashcam': Object.freeze(['dsh-dashcam-host']),
+});

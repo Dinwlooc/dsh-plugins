@@ -294,26 +294,27 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
         }));
     }
     const decisions = [];
+    const anomalies = [];
     const airlockIntegration = integrations.find((item) => item.name === 'dsh-plugin-airlock');
     const airlockReports = airlockIntegration && airlockIntegration.data && Array.isArray(airlockIntegration.data.reports) ? airlockIntegration.data.reports : [];
     for (const report of airlockReports) {
         const installed = inventory.find((item) => item.name === report.packageName);
         if (!installed || !installed.installed) continue;
-        if (report.level !== 'passed' || installed.enabled !== true) {
-            decisions.push({
-                packageName: report.packageName,
-                version: report.version || installed.version || null,
-                score: report.score,
-                level: report.level,
-                checkedAt: report.checkedAt,
-                reasons: Array.isArray(report.reasons) ? report.reasons : [],
-                enabled: installed.enabled === true,
-            });
-        }
+        const entry = {
+            packageName: report.packageName,
+            version: report.version || installed.version || null,
+            score: report.score,
+            level: report.level,
+            checkedAt: report.checkedAt,
+            reasons: Array.isArray(report.reasons) ? report.reasons : [],
+            enabled: installed.enabled === true,
+        };
+        if (installed.enabled !== true) decisions.push(entry);
+        else if (report.level !== 'pass') anomalies.push(entry);
     }
     const ok = audit.ok === true && host.ok === true;
     const risk = computeRisk({ findings, errors: host.errors, weights: config.riskWeights });
-    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities, host, integrations, inventory, runtime, risk, decisions };
+    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities, host, integrations, inventory, runtime, risk, decisions, anomalies };
 }
 
 export async function runSecurityUpdate({ action = 'scan', pluginManager, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe } = {}) {

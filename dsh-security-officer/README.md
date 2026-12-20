@@ -17,8 +17,8 @@ DeepSeek Harness 的插件安全官：以只读能力审计为基础，向操作
 - 会话视图主页面：在标题栏下方占满整个会话内容区的会话视图标签“安全官 / Security Officer”中展示生态脉冲仪表、能力分布条形图、宿主健康、全部插件清单、安全插件联动矩阵与能力发现；提供刷新、扫描更新与全面安全更新按钮。页面不遮挡输入框，并用满内容区高度。能力发现以可折叠胶囊展示；并排面板等高并在面板内部滚动；全部插件清单面板本身默认折叠并在标题显示状态统计，内部各来源分组也默认折叠；更新日志整卡可折叠，默认仅显示当前版本是否最新。
 - 加权风险分：后端按能力类别计算加权风险点数（不封顶），并拆成两个仪表：低风险含文件系统、环境变量与本地/更新源网络；高风险含 Shell、动态求值、远程/未知网络与宿主异常。各项权重通过 `riskWeights` 配置；风险结果随统一检查返回，前端只负责展示。
 - 渐进加载：`overview` 立即返回本地检查与已有版本扫描缓存，版本查询在后台执行并在结果中标记 `versionScan.pending`；前端先渲染浏览器缓存的最近一次总览并后台刷新，检测到后台版本检查未完成时定时拉取更新，不阻塞首屏。扫描更新优先查询 npm 来源插件并逐项回报进度，官方与本地组合包延后查询；全面更新或批量更新成功后同步清除对应插件的“可更新”标记，无需再手动扫描。
-- 待确认决策：读取 `dsh-plugin-airlock` 等安全插件的报告，把需要人工确认或当前被停用的已安装插件集中列到面板，标明分数、等级、停用状态与原因，避免逐个进入插件详情处理。
-- 联动矩阵与建议安装：联动矩阵集中呈现监测、扫描、评分与认证工具捕捉的信息：`dsh-defend` 展示规则包版本与外部扫描器；`dsh-plugin-airlock` 读取最近报告展示扫描器就绪/缺失清单、最近扫描结果与构建方案；`dsh-score` 读取 score 存储域展示最新评分，并把五维评分快照（安装、维护、文档、安全、规范）显示在对应插件清单行旁；`dsh-cert-mcp` 读取内置认证库展示条目数、生成日期与等级分布。`dsh-dashcam` 右下角已有入口，不设联动，仅列入建议安装区。矩阵节点分行说明自身功能与安全官联动方式，建议安装项只写自身功能；未验证或不建议的插件不再进入默认观测名单。
+- 待确认决策与异常工况：读取 `dsh-plugin-airlock` 等安全插件的报告并分为两组。需要决策启动的已停用已安装插件列入“待确认决策”，提供集中的“重新扫描”与“确认并启用”按钮；已启用但仍被 Airlock 提示扫描不完整或告警的插件单列为“异常工况”，仅提供重新扫描，避免启用后仍留在待确认决策中。
+- 联动矩阵与建议安装：联动矩阵集中呈现监测、扫描、评分与认证工具捕捉的信息：`dsh-defend` 展示规则包版本与外部扫描器；`dsh-plugin-airlock` 读取最近报告展示扫描器就绪/缺失清单、最近扫描结果与构建方案；`dsh-score` 读取 score 存储域展示最新评分，并把五维评分快照（安装、维护、文档、安全、规范）显示在对应插件清单行旁；`dsh-cert-mcp` 读取内置认证库展示条目数、生成日期与等级分布。`dsh-dashcam` 右下角已有入口，不设联动，仅列入建议安装区。矩阵节点分行说明自身功能与安全官联动方式，建议安装项只写自身功能；未验证或不建议的插件不再进入默认观测名单。所有联动都经过适配器兼容检查（工具面、服务方法与数据契约），不兼容时标记为接口不匹配并降级为数据不可用。
 - 能力审计风险着色：审计发现的类别标签按风险带着色，高风险（网络、Shell、动态求值）为红色，低风险（文件系统、环境变量）保持黄色。网络出口细分为本地、内网、业界常用域名、更新源、远程与未知，并逐一列数；本地、内网、常用域名与更新源计入低风险，远程与未知计入高风险。
 - 更新日志集成：吞并本地更新日志能力，`GET /security-officer/api/release-notes` 返回最新版本发布说明、落后版本数、风险更新计数与逐条风险要点；即使已是最新或版本列表中缺少中间版本，仍保留最新版本条目而不置空。
 - 鸣谢栏：页脚写明 `dsh-xray 0.11.0 [能力审计与运行态健康思路来源]`。
@@ -74,11 +74,12 @@ profile 解析顺序：`DSH_PROFILE_DIR` 环境变量 → `DSH_PROFILE` 环境�
 
 ```bash
 dsh plugin --profile desktop add link:<本目录绝对路径>
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.1.0
 ```
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=33 fail=0
+# RESULT security-officer: pass=34 fail=0
 ```
 
 ## English
@@ -96,8 +97,8 @@ A plugin security officer for DeepSeek Harness: read-only capability auditing as
 - Conversation view home page: a tab under the title bar labelled “安全官 / Security Officer” fills the entire conversation content area and renders an ecosystem pulse gauge, capability distribution bars, host health, the full plugin inventory, security integration matrix and capability findings, with Refresh, Scan updates and Comprehensive update actions. It never covers the composer and uses the full content height. Findings are collapsible capsules; side-by-side panels share equal height and scroll internally; the full plugin inventory card is collapsed by default with status statistics in its header and its source groups are also collapsed by default; the release notes card collapses as a whole and shows only whether the current version is latest by default.
 - Weighted risk scores: the backend computes uncapped weighted risk points by capability category and splits them across two gauges. Low risk covers filesystem, environment and local/update-source network; high risk covers shell, dynamic evaluation, remote/unknown network and host errors. Every weight is configurable through `riskWeights`, and the result is returned with unified checks so the frontend only renders it.
 - Progressive loading: `overview` returns local checks and any cached version scan immediately while version lookup continues in the background and is reported as `versionScan.pending`. The frontend first renders the last overview cached in the browser and refreshes in the background, polling while the background version check is pending so first paint never waits on remote lookups. Update scans check npm-sourced bundles first and report progress row by row, deferring official/local bundles; successful full/bulk updates clear the corresponding update markers without a manual rescan.
-- Pending decisions: reports from `dsh-plugin-airlock` and other security plugins are collected to list installed plugins that need operator confirmation or are currently disabled, with score, level, disabled state and reasons, avoiding one-by-one plugin detail handling.
-- Integration matrix and suggested installs: the matrix brings captured data from monitoring, scanning, scoring and certification tools into one view: `dsh-defend` shows rule-pack version and external scanners; `dsh-plugin-airlock` reads its latest report to show scanner readiness/missing list, latest scan result and build plan; `dsh-score` reads the score storage domain for the latest score and shows five-dimension snapshots (install, maintenance, documentation, security, compliance) beside matching inventory rows; `dsh-cert-mcp` reads its bundled certification registry for entry count, generated date and grade distribution. `dsh-dashcam` already has a bottom-right entry, so it has no linkage and is listed only under suggested installs. Matrix nodes explain their own function and the officer's linkage on separate lines; suggested items show function only; unverified or unrecommended plugins are no longer watched by default.
+- Pending decisions and abnormal conditions: reports from `dsh-plugin-airlock` and other security plugins are split into two groups. Disabled installed plugins awaiting activation appear under Pending decisions with centralized Rescan and Approve & enable actions through the Airlock connection RPC. Already-enabled plugins that Airlock still flags for an incomplete scan or alert appear separately under Abnormal conditions with a Rescan action, so they do not remain in the pending-decision list after activation.
+- Integration matrix and suggested installs: the matrix brings captured data from monitoring, scanning, scoring and certification tools into one view: `dsh-defend` shows rule-pack version and external scanners; `dsh-plugin-airlock` reads its latest report to show scanner readiness/missing list, latest scan result and build plan; `dsh-score` reads the score storage domain for the latest score and shows five-dimension snapshots (install, maintenance, documentation, security, compliance) beside matching inventory rows; `dsh-cert-mcp` reads its bundled certification registry for entry count, generated date and grade distribution. `dsh-dashcam` already has a bottom-right entry, so it has no linkage and is listed only under suggested installs. Matrix nodes explain their own function and the officer's linkage on separate lines; suggested items show function only; unverified or unrecommended plugins are no longer watched by default. Every linkage passes adapter compatibility checks (tool surface, service methods and data contract); incompatible adapters are marked as interface mismatch and degrade to unavailable data.
 - Risk-coloured audit chips: capability categories are coloured by risk band; high risk (network, shell, dynamic evaluation) is red while low risk (filesystem, environment) stays yellow. Network egress is split into local, intranet, common industry domains, update sources, remote and unknown with individual counts; local, intranet, common domains and update sources count as low risk, remote and unknown as high risk.
 - Integrated release notes: absorbs the local release-notes capability. `GET /security-officer/api/release-notes` returns the latest release notes, versions behind, risk-update counts and per-bullet risk markers; the latest release entry is retained even when up to date or when intermediate versions are absent.
 - Acknowledgments row: the footer credits `dsh-xray 0.11.0 [source for capability-audit and runtime-health ideas]`.
@@ -153,9 +154,10 @@ Profile resolution order: `DSH_PROFILE_DIR` environment variable → `$DSH_HOME/
 
 ```bash
 dsh plugin --profile desktop add link:<absolute path of this directory>
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.1.0
 ```
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=33 fail=0
+# RESULT security-officer: pass=34 fail=0
 ```
