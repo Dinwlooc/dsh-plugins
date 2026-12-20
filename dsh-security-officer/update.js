@@ -3,7 +3,7 @@
 // scan -> update -> unified checks and never calls a package manager directly.
 import fs from 'node:fs';
 import path from 'node:path';
-import { collectAudit, resolveProfile } from './audit.js';
+import { collectAudit, resolveProfile, resolvePackageDir, scanPrivacy } from './audit.js';
 import { MESSAGES } from './messages.js';
 import { computeRisk, riskLevelForCategory } from './risk.js';
 import { describeIntegration } from './integrations.js';
@@ -45,6 +45,19 @@ function classifySource(bundle) {
 function managerOf(manager) {
     if (!manager || typeof manager !== 'object') return null;
     return manager;
+}
+
+function localPluginDir(bundle, item, resolvedProfile) {
+    const source = bundle && typeof bundle.source === 'string' ? bundle.source : '';
+    const match = source.match(/(?:^|[@:])(?:link|file|workspace):(.+)$/);
+    if (match) {
+        const candidate = path.resolve(match[1].trim());
+        if (fs.existsSync(candidate)) return candidate;
+    }
+    if (item && item.name && resolvedProfile && resolvedProfile.home && resolvedProfile.dir) {
+        return resolvePackageDir(resolvedProfile.home, resolvedProfile.dir, item.name);
+    }
+    return null;
 }
 
 export async function scanUpdates(pluginManager, options = {}) {
@@ -311,6 +324,27 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
         };
         if (installed.enabled !== true) decisions.push(entry);
         else if (report.level !== 'pass') anomalies.push(entry);
+    }
+    for (const item of inventory) {
+        if (item.sourceKind !== 'local' || item.installed !== true) continue;
+        const bundle = bundleList.find((entry) => entry && entry.name === item.name);
+        const dir = localPluginDir(bundle, item, resolvedProfile);
+        if (!dir) continue;
+        let privacy;
+        try { privacy = scanPrivacy(dir, config); } catch { continue; }
+        if (privacy.findings.length === 0) continue;
+        const reasons = Array.from(new Set(privacy.findings.map((hit) => `隐私密钥 ${hit.label} (${hit.file}:${hit.line})`)));
+        anomalies.push({
+            packageName: item.name,
+            version: item.version || null,
+            score: null,
+            level: 'privacy',
+            checkedAt: capturedAt,
+            reasons,
+            enabled: item.enabled === true,
+            privacy: true,
+            matches: privacy.findings.slice(0, 12),
+        });
     }
     const ok = audit.ok === true && host.ok === true;
     const risk = computeRisk({ findings, errors: host.errors, weights: config.riskWeights });

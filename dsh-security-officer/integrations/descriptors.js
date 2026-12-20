@@ -31,12 +31,9 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
     }),
     'dsh-defend': Object.freeze({
         capability: 'defend',
-        mode: 'matrix',
+        mode: 'suggested',
         surface: 'service+tools',
         testedVersion: '0.5.3',
-        service: Object.freeze({ name: 'defend', methods: Object.freeze(['scan', 'registerScanner']) }),
-        tools: Object.freeze(['defend_report']),
-        redirect: null,
     }),
     'dsh-plugin-airlock': Object.freeze({
         capability: 'airlock',

@@ -7,7 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { auditPackage, collectAudit, CATEGORIES } from '../audit.js';
+import { auditPackage, collectAudit, CATEGORIES, scanPrivacy } from '../audit.js';
 import { createDashboardActions, mountRoutes } from '../routes.js';
 import { collectRuntimeHealth, createTransitionTracker } from '../runtime.js';
 import { scanUpdates, applyUpdates, unifiedChecks, runSecurityUpdate } from '../update.js';
@@ -417,7 +417,7 @@ try {
         assert.equal(badRes.statusCode, 405);
     });
 
-    await test('client module registers the Security Officer conversation view tab', () => {
+    await test('client module registers the Security Officer conversation view, sidebar entry and main panel', () => {
         const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
         let loaded = null;
         vm.runInNewContext(code, { window: { __ModuleLoader__: { load(config) { loaded = config; } } } });
@@ -435,11 +435,24 @@ try {
         });
         assert.equal(localeCalls[0].ns, 'security-officer');
         assert.ok(localeCalls[0].dictionaries.zh && localeCalls[0].dictionaries.en);
-        assert.equal(slotCalls.length, 1);
-        assert.equal(slotCalls[0].meta.name, 'conversation.view');
-        assert.equal(slotCalls[0].meta.id, 'security-officer');
-        assert.equal(slotCalls[0].meta.label(), 'view.label');
-        assert.equal(typeof slotCalls[0].component, 'function');
+        assert.equal(slotCalls.length, 3);
+        const tabCall = slotCalls.find((call) => call.meta.name === 'conversation.view');
+        assert.ok(tabCall);
+        assert.equal(tabCall.meta.id, 'security-officer');
+        assert.equal(tabCall.meta.label(), 'view.label');
+        assert.equal(typeof tabCall.component, 'function');
+        const mainCall = slotCalls.find((call) => call.meta.name === 'main');
+        assert.ok(mainCall);
+        assert.equal(mainCall.meta.key, 'security-officer');
+        assert.equal(typeof mainCall.component, 'function');
+        const sidebarCall = slotCalls.find((call) => call.meta.name === 'sidebar.panellist');
+        assert.ok(sidebarCall);
+        assert.equal(sidebarCall.meta.id, 'security-officer');
+        assert.equal(sidebarCall.meta.label(), 'view.label');
+        assert.equal(typeof sidebarCall.component, 'function');
+        const icon = sidebarCall.component({ size: 18, active: true });
+        assert.equal(icon[0], 'svg');
+        assert.equal(icon[1].width, 18);
     });
 
 
@@ -454,7 +467,7 @@ try {
                 capabilities: {
                     summary: { plugins: 1, scannedFiles: 1, categories: {} },
                     scannedPlugins: ['p'],
-                    findings: [{ name: 'p', version: '1', dir: '.', categories: [{ id: 'network', files: ['a.js'] }] }],
+                    findings: [{ name: 'p', version: '1', dir: '.', categories: [{ id: 'network', risk: 'high', files: ['a.js'], matches: [{ file: 'a.js', line: 3, column: 1, snippet: 'fetch(\'x\')' }] }] }],
                 },
                 host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
                 integrations: [{ name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.1', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'airlock', surface: 'service+slots', rpc: ['scanInstalled', 'trust'] }, data: { available: true, reports: [{ packageName: 'demo-plugin', version: '1.0.0', score: 91, level: 'pass', checkedAt: '2026-01-02T03:00:00Z', reasons: [] }] } }, { name: 'dsh-dashcam', installed: true, enabled: true, version: '2.2.0', compatibility: 'compatible', mode: 'suggested', adapter: { capability: 'ledger', surface: 'routes+overlay' } }, { name: 'dsh-score', installed: true, enabled: true, version: '0.2.39', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools' }, data: { available: true, count: 1, latest: { target: 'demo-pkg', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } }] } }],
@@ -462,18 +475,19 @@ try {
                 runtime: null,
                 risk: { schema: 'dsh-security-officer/risk@1', low: { score: 2, counts: {} }, high: { score: 18, counts: {} }, total: 20, counts: { network: { local: 0, intranet: 1, common: 2, update: 0, remote: 4, unknown: 1 } } },
                 decisions: [{ packageName: 'demo-pkg', version: '1.2.3', score: 72, level: 'review', reasons: ['scanner missing'], enabled: false }],
-                anomalies: [{ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', reasons: ['scanner missing'], enabled: true }],
+                anomalies: [{ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', reasons: ['scanner missing'], enabled: true }, { packageName: 'demo-plugin', version: '1.0.0', level: 'privacy', reasons: ['隐私密钥 API secret key (index.js:1)'], enabled: true, privacy: true, matches: [{ file: 'index.js', line: 1, column: 10, label: 'API secret key', snippet: 'const key = "<redacted>";' }] }],
             },
             lastUpdate: null,
             versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
         };
+        cachedBody.checks.integrations.push({ name: 'dsh-missing', installed: false, enabled: false, version: '—', mode: 'matrix', compatibility: 'missing', adapter: { capability: 'defend' } });
         const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(cachedBody)]]);
         const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
         let loaded = null;
         const sandbox = { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage };
         vm.runInNewContext(code, sandbox);
         const reactStub = {
-            createElement: (...args) => args,
+            createElement: (type, props, ...children) => (typeof type === 'function' ? type({ ...(props || {}), children }) : [type, props, ...children]),
             useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
             useEffect: () => {},
             useCallback: (fn) => fn,
@@ -485,13 +499,14 @@ try {
             locale: { register() {}, bind() { return (key) => key; } },
             slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } },
         });
-        const tree = slotCalls[0].component({ t: (key) => key });
+        const tree = slotCalls.find((call) => call.meta.name === 'main').component({ t: (key) => key });
         const serialized = JSON.stringify(tree);
         assert.ok(serialized.includes('pulse.title'));
         assert.ok(serialized.includes('status.refreshing'));
         assert.ok(serialized.includes('pulse.lowRisk'));
         assert.ok(serialized.includes('pulse.highRisk'));
-        assert.ok(serialized.includes('"score":18'));
+        assert.ok(serialized.includes('so-gauge-num'));
+        assert.ok(serialized.includes('so-panel-main'));
         assert.ok(serialized.includes('integrations.role.ledger'));
         assert.ok(serialized.includes('integrations.role.quality'));
         assert.ok(serialized.includes('integrations.suggested.title'));
@@ -518,6 +533,14 @@ try {
         assert.ok(serialized.includes('anomalies.title'));
         assert.ok(serialized.includes('anomalies.enabled'));
         assert.ok(serialized.includes('anomalies.note'));
+        assert.ok(serialized.includes('findings.matches'));
+        assert.ok(serialized.includes('a.js:3:1'));
+        assert.ok(serialized.includes('findings.risk.high'));
+        assert.ok(serialized.includes('so-privacy'));
+        assert.ok(serialized.includes('anomalies.privacyBadge'));
+        assert.ok(serialized.includes('inventory.privacy'));
+        assert.ok(serialized.includes('so-int-capsule is-open'));
+        assert.ok(serialized.includes('integrations.role.defend'));
         assert.ok(serialized.includes('so-decision-actions'));
         assert.equal(serialized.includes('integrations.redirect.dashcam'), false);
         assert.equal(serialized.includes('decisions.fallback'), false);
@@ -530,7 +553,7 @@ try {
         const client2 = loaded2.factory((name) => { if (name === 'react') return { ...reactStub, useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}] }; throw new Error('unexpected require ' + name); });
         const slotCalls2 = [];
         client2.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls2.push({ meta, component }); } } });
-        const serialized2 = JSON.stringify(slotCalls2[0].component({ t: (key) => (key === 'decisions.fallback' ? 'decisions.fallback {state}' : key) }));
+        const serialized2 = JSON.stringify(slotCalls2.find((call) => call.meta.name === 'main').component({ t: (key) => (key === 'decisions.fallback' ? 'decisions.fallback {state}' : key) }));
         assert.ok(serialized2.includes('decisions.fallback'));
         assert.ok(serialized2.includes('decisions.airlockState.mismatch'));
         assert.ok(serialized2.includes('decisions.issue'));
@@ -740,11 +763,15 @@ try {
             env: { DSH_HOME: cHome, DSH_PROFILE: 'contract', DSH_PROFILE_DIR: cProfile },
             serviceProbe: (name) => (name === 'tools' ? tools : name === 'defend' ? badDefend : name === 'airlock' ? airlockService : undefined),
         });
-        for (const name of ['dsh-score', 'dsh-cert-mcp', 'dsh-defend', 'dsh-plugin-airlock']) {
+        for (const name of ['dsh-score', 'dsh-cert-mcp', 'dsh-plugin-airlock']) {
             const item = checks.integrations.find((entry) => entry.name === name);
             assert.equal(item.compatibility, 'mismatch', name);
             assert.equal(item.data.incompatible, true, name);
         }
+        const defend = checks.integrations.find((entry) => entry.name === 'dsh-defend');
+        assert.equal(defend.mode, 'suggested');
+        assert.equal(defend.probe, null);
+        assert.equal(defend.data, null);
     });
 
     await test('overview returns local checks before a slow version scan finishes', async () => {
@@ -812,17 +839,15 @@ try {
         });
         const byName = Object.fromEntries(checks.integrations.map((item) => [item.name, item]));
         assert.equal(byName['dsh-defend'].compatibility, 'compatible');
-        assert.equal(byName['dsh-defend'].mode, 'matrix');
-        assert.equal(byName['dsh-defend'].data.rulePackVersion, '1.0.0');
-        assert.equal(byName['dsh-defend'].data.scannerIds.length, 1);
-        assert.deepEqual(byName['dsh-defend'].adapter.tools, ['defend_report']);
-        assert.equal(byName['dsh-defend'].probe.name, 'defend');
-        assert.equal(byName['dsh-defend'].probe.rulePackVersion, '1.0.0');
+        assert.equal(byName['dsh-defend'].mode, 'suggested');
+        assert.equal(byName['dsh-defend'].probe, null);
+        assert.equal(byName['dsh-defend'].toolProbe, null);
+        assert.equal(byName['dsh-defend'].data, null);
+        assert.equal(byName['dsh-defend'].adapter.tools, undefined);
         assert.equal(byName['dsh-plugin-airlock'].compatibility, 'compatible');
         assert.equal(byName['dsh-plugin-airlock'].adapter.slots.length, 6);
         assert.deepEqual(byName['dsh-plugin-airlock'].adapter.rpc, ['scanInstalled', 'trust']);
         assert.equal(byName['dsh-score'].toolProbe.missingTools.length, 0);
-        assert.equal(byName['dsh-defend'].toolProbe.available, true);
         assert.equal(byName['dsh-plugin-airlock'].data.available, true);
         assert.equal(byName['dsh-plugin-airlock'].data.totalScanners, 2);
         assert.equal(byName['dsh-plugin-airlock'].data.readyScanners, 1);
@@ -855,7 +880,7 @@ try {
         assert.equal(checks.anomalies[0].enabled, true);
         const mismatch = await unifiedChecks({
             pluginManager: manager,
-            config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-defend'] },
+            config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-plugin-airlock'] },
             env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
             runtimeProvider: () => runtimeSample,
             serviceProbe: () => ({ scan() {} }),
@@ -921,6 +946,40 @@ try {
         assert.equal(scan.summary.updateAvailable, 2);
     });
 
+
+    await test('audit matches record field location and snippet', () => {
+        const result = auditPackage(bad, DEFAULTS);
+        const network = result.categories.find((category) => category.id === 'network');
+        assert.ok(network.matches.length >= 1);
+        assert.equal(network.matches[0].file, 'index.js');
+        assert.equal(typeof network.matches[0].line, 'number');
+        assert.equal(typeof network.matches[0].column, 'number');
+        assert.ok(network.matches[0].snippet.includes('fetch'));
+    });
+
+    await test('scanPrivacy detects hardcoded keys and clean plugin stays empty', () => {
+        const secret = path.join(tmp, 'secret');
+        write(path.join(secret, 'index.js'), "const key = '" + 'sk-' + '1234567890abcdefghij' + "';\nconst ok = 1;\n");
+        const scan = scanPrivacy(secret, DEFAULTS);
+        assert.ok(scan.findings.some((hit) => hit.type === 'api-key' && hit.file === 'index.js' && hit.line === 1));
+        assert.deepEqual(scanPrivacy(good, DEFAULTS).findings, []);
+    });
+
+    await test('local plugin privacy secrets become privacy anomalies', async () => {
+        const local = path.join(tmp, 'local-secret');
+        pkg(local, 'local-secret-plugin', "const token = '" + 'sk-' + '1234567890abcdefghij' + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
+        const manager = {
+            async listBundles() { return [{ name: 'local-secret-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:' + local, rows: [] }]; },
+            async listVersions() { return { status: 'refused' }; },
+        };
+        const checks = await unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'testp', watchedPlugins: [] }, env: { DSH_HOME: home, DSH_PROFILE: 'testp' } });
+        const anomaly = checks.anomalies.find((item) => item.packageName === 'local-secret-plugin');
+        assert.ok(anomaly);
+        assert.equal(anomaly.privacy, true);
+        assert.equal(anomaly.level, 'privacy');
+        assert.ok(anomaly.matches.some((hit) => hit.file === 'index.js' && hit.line === 1));
+        assert.equal(checks.inventory.find((item) => item.name === 'local-secret-plugin').sourceKind, 'local');
+    });
 } finally {
     for (const [key, value] of Object.entries(savedEnv)) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;

@@ -27,12 +27,7 @@ export function probeService(descriptor, serviceProbe) {
         return { kind: 'service', name: expected.name, available: false, missingMethods: [...expected.methods] };
     }
     const missingMethods = expected.methods.filter((method) => typeof service[method] !== 'function');
-    const probe = { kind: 'service', name: expected.name, available: true, missingMethods };
-    if (expected.name === 'defend') {
-        probe.rulePackVersion = typeof service.rulePackVersion === 'string' ? service.rulePackVersion : null;
-        probe.scannerIds = Array.isArray(service.scannerIds) ? service.scannerIds.map(String) : null;
-    }
-    return probe;
+    return { kind: 'service', name: expected.name, available: true, missingMethods };
 }
 
 export function probeTools(descriptor, serviceProbe) {

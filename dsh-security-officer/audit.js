@@ -52,6 +52,20 @@ export const CATEGORIES = Object.freeze([
 const DEFAULT_SCAN_EXTENSIONS = Object.freeze(['.js', '.cjs', '.mjs', '.ts']);
 const DEFAULT_CATEGORIES = Object.freeze(CATEGORIES.map((category) => category.id));
 
+export const PRIVACY_RULES = Object.freeze([
+    { id: 'private-key', label: 'private key block', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
+    { id: 'aws-key', label: 'AWS access key', pattern: /\bAKIA[0-9A-Z]{16}\b/ },
+    { id: 'github-token', label: 'GitHub token', pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
+    { id: 'api-key', label: 'API secret key', pattern: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/ },
+    { id: 'bearer-token', label: 'Bearer token', pattern: /Authorization\s*[:=]\s*['"`]?Bearer\s+[A-Za-z0-9._-]{16,}/i },
+    { id: 'credential-assignment', label: 'hardcoded credential', pattern: /\b(?:api[_-]?key|secret(?:[_-]?key)?|token|password|passwd|private[_-]?key|access[_-]?key|client[_-]?secret)\b\s*[:=]\s*['"`][A-Za-z0-9_\-./+]{12,}['"`]/i },
+]);
+
+function snippetOf(line) {
+    const trimmed = line.trim();
+    return trimmed.length > 160 ? trimmed.slice(0, 157) + '...' : trimmed;
+}
+
 function homeDir(env = process.env) {
     const value = env && env.DSH_HOME;
     if (typeof value === 'string' && value.length > 0) return value;
@@ -103,6 +117,7 @@ function normalizeOptions(options = {}) {
 export function auditPackage(dir, rawOptions = {}) {
     const options = normalizeOptions(rawOptions);
     const hits = new Map();
+    const matches = new Map();
     let scanned = 0;
     let truncated = false;
     const selected = CATEGORIES.filter((category) => options.categories.has(category.id));
@@ -122,7 +137,22 @@ export function auditPackage(dir, rawOptions = {}) {
         for (const category of selected) {
             const found = hits.get(category.id);
             if (found && found.size >= options.maxHitsPerCategory) continue;
-            if (category.patterns.some((pattern) => pattern.test(text))) {
+            const lines = text.split(/\r?\n/);
+            let fileMatched = false;
+            for (let index = 0; index < lines.length; index += 1) {
+                const line = lines[index];
+                for (const pattern of category.patterns) {
+                    const match = pattern.exec(line);
+                    if (!match) continue;
+                    fileMatched = true;
+                    if (!matches.has(category.id)) matches.set(category.id, []);
+                    const list = matches.get(category.id);
+                    if (list.length < options.maxHitsPerCategory * 4) {
+                        list.push({ file: path.relative(dir, file).split(path.sep).join('/'), line: index + 1, column: match.index + 1, snippet: snippetOf(line) });
+                    }
+                }
+            }
+            if (fileMatched) {
                 if (!found) hits.set(category.id, new Set());
                 hits.get(category.id).add(path.relative(dir, file).split(path.sep).join('/'));
             }
@@ -137,8 +167,37 @@ export function auditPackage(dir, rawOptions = {}) {
                 id: category.id,
                 label: category.label,
                 files: [...hits.get(category.id)],
+                matches: matches.get(category.id) || [],
             })),
     };
+}
+
+/** Scan one plugin directory for hardcoded private credentials/keys. */
+export function scanPrivacy(dir, rawOptions = {}) {
+    const options = normalizeOptions(rawOptions);
+    const findings = [];
+    let scanned = 0;
+    let truncated = false;
+    for (const file of walkFiles(dir, options)) {
+        if (scanned >= options.maxFiles) { truncated = true; break; }
+        scanned += 1;
+        let text;
+        try {
+            if (fs.statSync(file).size > options.maxFileBytes) continue;
+            text = fs.readFileSync(file, 'utf8');
+        } catch { continue; }
+        const lines = text.split(/\r?\n/);
+        for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index];
+            for (const rule of PRIVACY_RULES) {
+                const match = rule.pattern.exec(line);
+                if (!match) continue;
+                findings.push({ file: path.relative(dir, file).split(path.sep).join('/'), line: index + 1, column: match.index + 1, type: rule.id, label: rule.label, snippet: snippetOf(line) });
+                if (findings.length >= options.maxHitsPerCategory * 4) return { scannedFiles: scanned, truncated, findings };
+            }
+        }
+    }
+    return { scannedFiles: scanned, truncated, findings };
 }
 
 function profileCandidate(home, profile, source) {
@@ -181,6 +240,10 @@ function resolveDependencyDir(home, profileDir, name) {
         if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
     }
     return null;
+}
+
+export function resolvePackageDir(home, profileDir, name) {
+    return resolveDependencyDir(home, profileDir, name);
 }
 
 function readTarget(dir, warnings) {

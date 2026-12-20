@@ -4,7 +4,6 @@ import { runtimeState, probeService, probeTools, adapterSummary } from './probes
 import { collectAirlock } from './airlock.js';
 import { collectScore } from './score.js';
 import { collectCert } from './cert.js';
-import { collectDefend } from './defend.js';
 
 export { INTEGRATION_ADAPTERS };
 
@@ -15,7 +14,6 @@ export function collectIntegrationData(name, context = {}) {
             case 'dsh-plugin-airlock': return collectAirlock(profileDir);
             case 'dsh-score': return collectScore(env);
             case 'dsh-cert-mcp': return collectCert(profileDir);
-            case 'dsh-defend': return collectDefend(probe);
             default: return null;
         }
     } catch {

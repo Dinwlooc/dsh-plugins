@@ -1,4 +1,4 @@
-// Security Officer browser half: a conversation view tab under the title bar,
+// Security Officer browser half: a conversation view tab and a global Harness-level sidebar panel, rendered with the host's design tokens and a dashboard built from the same /security-officer/api/* endpoints the host half serves.
 // rendered with the host's design tokens and a dashboard built from the same
 // /security-officer/api/* endpoints the host half serves.
 window.__ModuleLoader__.load({
@@ -12,6 +12,8 @@ window.__ModuleLoader__.load({
 
     const css = [
       '.so-panel{container-type:inline-size;flex:1 1 auto;align-self:stretch;display:flex;flex-direction:column;gap:14px;box-sizing:border-box;width:100%;max-width:none;height:100%;min-height:0;margin:0;overflow-y:auto;padding:18px 24px 32px;color:var(--dsw-alias-label-primary);background:radial-gradient(1100px 380px at 12% -8%, color-mix(in srgb, var(--dsw-alias-state-business-primary,#4f7cff) 12%, transparent), transparent 60%),linear-gradient(180deg, color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent), var(--dsw-alias-bg-layer-1));}',
+      '.so-panel-main{height:auto;flex:1 1 0;min-height:0;padding-top:calc(18px + var(--dsh-frame-top-clearance, 0px));}',
+      '.so-panel > *{flex:0 0 auto;}',
       '.so-hero{position:relative;display:flex;align-items:center;justify-content:space-between;gap:18px;padding:18px 20px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary,#4f7cff) 22%, var(--dsw-alias-border-default,#2b3245));border-radius:16px;background:radial-gradient(circle at 8% 0%, color-mix(in srgb, #8b5cf6 15%, transparent), transparent 44%),linear-gradient(120deg, color-mix(in srgb, #22d3ee 6%, transparent), transparent 58%),var(--dsw-alias-bg-layer-2,#151923);box-shadow:0 10px 30px color-mix(in srgb, #000 24%, transparent);overflow:hidden;}',
       '.so-hero::after{content:"";position:absolute;inset:-40% -10%;background:repeating-linear-gradient(115deg, transparent 0 18px, color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent) 18px 19px);pointer-events:none;opacity:.6;}',
       '.so-brand{display:flex;align-items:center;gap:14px;min-width:0;z-index:1;}',
@@ -62,9 +64,9 @@ window.__ModuleLoader__.load({
       '.so-int{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:9px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 55%, transparent);font-size:12px;}',
       '.so-int-node{flex-wrap:wrap;}',
       '.so-int.has-chart{flex-wrap:wrap;}',
-      '.so-dim-chart{flex-basis:100%;display:flex;align-items:center;gap:8px;padding-left:16px;margin-top:2px;}',
+      '.so-dim-chart{flex:0 0 auto;width:100%;max-width:100%;min-width:0;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding-left:16px;margin-top:2px;}',
       '.so-dim-summary{flex:none;font-size:10px;font-weight:650;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb, #22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb, #67e8f9 72%, var(--dsw-alias-label-primary));font-variant-numeric:tabular-nums;}',
-      '.so-dim-items{flex:1;min-width:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;}',
+      '.so-dim-items{flex:1 1 100%;width:100%;min-width:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;}',
       '.so-dim-item{display:flex;flex-direction:column;gap:2px;min-width:0;}',
       '.so-dim-name{font-size:9px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
       '.so-dim-track{height:4px;border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 55%, transparent);overflow:hidden;}',
@@ -141,7 +143,7 @@ window.__ModuleLoader__.load({
       '.so-inv-main{flex:1;min-width:0;}',
       '.so-inv-name{font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
       '.so-inv-meta{font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-      '.so-inv-item{flex-direction:column;align-items:stretch;gap:5px;}',
+      '.so-inv-item{flex-direction:column;align-items:stretch;flex-wrap:nowrap;gap:5px;min-width:0;max-width:100%;box-sizing:border-box;}',
       '.so-inv-head{display:flex;align-items:center;gap:8px;min-width:0;}',
       '.so-inv-details{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding-left:16px;min-width:0;}',
       '.so-inv-badges{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-start;}',
@@ -153,6 +155,27 @@ window.__ModuleLoader__.load({
       '.so-int-state.upd{border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#67e8f9 72%, var(--dsw-alias-label-primary));}',
       '.so-int-state.find{border:1px solid color-mix(in srgb,#f59e0b 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fde68a 72%, var(--dsw-alias-label-primary));}',
       '.so-int-state.err{border:1px solid color-mix(in srgb,#ef4444 45%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fca5a5 78%, var(--dsw-alias-label-primary));}',
+      '.so-int-state.privacy{border:1px solid #ef4444;background:color-mix(in srgb,#ef4444 26%, transparent);color:#fecaca;font-weight:700;}',
+      '.so-int.so-privacy{border:1px solid #ef4444;background:color-mix(in srgb,#ef4444 14%, var(--dsw-alias-bg-layer-3,#1d2330));box-shadow:0 0 0 1px color-mix(in srgb,#ef4444 38%, transparent),0 0 14px color-mix(in srgb,#ef4444 20%, transparent);}',
+      '.so-int.so-privacy .so-int-name{color:#fca5a5;font-weight:700;}',
+      '.so-int.so-privacy .so-dot.err{background:#ff3b3b;box-shadow:0 0 0 4px color-mix(in srgb,#ff3b3b 28%, transparent),0 0 8px color-mix(in srgb,#ff3b3b 55%, transparent);}',
+      '.so-privacy-matches{flex-basis:100%;display:flex;flex-direction:column;gap:4px;padding-left:16px;}',
+      '.so-privacy-match{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:10px;color:#fecaca;}',
+      '.so-inv-item.so-has-privacy{border-color:#ef4444;background:color-mix(in srgb,#ef4444 10%, var(--dsw-alias-bg-layer-3,#1d2330));}',
+      '.so-int-capsule{flex-direction:column;align-items:stretch;gap:0;padding:0;overflow:hidden;}',
+      '.so-int-capsule-head{appearance:none;width:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;}',
+      '.so-int-capsule-head:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f7cff);outline-offset:-2px;border-radius:8px;}',
+      '.so-int-capsule-head .so-group-chevron{transition:transform .24s cubic-bezier(.22,1,.36,1), color .2s ease;}',
+      '.so-int-capsule.is-open .so-int-capsule-head .so-group-chevron{transform:rotate(90deg);color:var(--dsw-alias-state-business-primary,#4f7cff);}',
+      '.so-int-capsule-body{display:grid;grid-template-rows:0fr;opacity:0;overflow:hidden;transition:grid-template-rows .26s cubic-bezier(.22,1,.36,1), opacity .2s ease;}',
+      '.so-int-capsule.is-open .so-int-capsule-body{grid-template-rows:1fr;opacity:1;}',
+      '.so-int-capsule-inner{min-height:0;overflow:hidden;padding:0 9px 8px 35px;display:flex;flex-direction:column;gap:4px;}',
+      '.so-int-capsule-inner .so-int-desc,.so-int-capsule-inner .so-int-data{padding-left:0;}',
+      '.so-match-head{margin-top:8px;font-size:10px;color:var(--dsw-alias-label-secondary);}',
+      '.so-matches{margin-top:5px;display:flex;flex-direction:column;gap:4px;}',
+      '.so-match{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:10px;padding:4px 7px;border-radius:7px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-1) 60%, transparent);}',
+      '.so-match-loc{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-secondary);word-break:break-all;}',
+      '.so-match-code{flex:1 1 100%;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;color:var(--dsw-alias-label-tertiary);white-space:pre-wrap;word-break:break-word;}',
       '.so-dot.err{background:#ef4444;box-shadow:0 0 0 3px color-mix(in srgb, #ef4444 20%, transparent);}',
       '.so-legend{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 2px 9px;font-size:10px;color:var(--dsw-alias-label-tertiary);}',
       '.so-legend-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;}',
@@ -166,12 +189,15 @@ window.__ModuleLoader__.load({
       '@container (max-width:760px){.so-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.so-main{grid-template-columns:1fr;}}',
       '@media (max-width:640px){.so-hero{align-items:flex-start;flex-direction:column;}.so-grid{grid-template-columns:1fr;}.so-actions{justify-content:flex-start;}}',
     ].join('\n');
-    if (typeof document !== 'undefined' && document.querySelector('style[data-plugin-css="@dinwlooc/dsh-security-officer/panel"]') === null) {
-      const tag = document.createElement('style');
-      tag.dataset.plugin = '@dinwlooc/dsh-security-officer';
-      tag.dataset.pluginCss = '@dinwlooc/dsh-security-officer/panel';
-      tag.textContent = css;
-      document.head.appendChild(tag);
+    if (typeof document !== 'undefined') {
+      let tag = document.querySelector('style[data-plugin-css="@dinwlooc/dsh-security-officer/panel"]');
+      if (tag === null) {
+        tag = document.createElement('style');
+        tag.dataset.plugin = '@dinwlooc/dsh-security-officer';
+        tag.dataset.pluginCss = '@dinwlooc/dsh-security-officer/panel';
+        document.head.appendChild(tag);
+      }
+      if (tag.textContent !== css) tag.textContent = css;
     }
 
     const NS = 'security-officer';
@@ -232,7 +258,7 @@ window.__ModuleLoader__.load({
       'integrations.role.certification': '功能：通过三件只读模型工具查询插件认证等级与五维证据。\n联动：安全官读取其内置认证库摘要（条目数、生成日期、等级分布）并在节点下统一展示。',
       'integrations.role.quality': '功能：按五维对单个插件评分并生成报告、徽章与排行榜。\n联动：安全官读取其 score 存储域中的评分记录，并统一展示最新目标、总分与等级。',
       'integrations.role.ledger': '功能：记录插件实际操作，提供篡改可验证审计账本与右下角可呼出面板。',
-      'integrations.role.defend': '功能：运行时检测并处置提示注入、越狱与密钥泄漏，注册 defend_report 工具与 /defend 命令。\n联动：安全官探测 defend 服务契约，并统一展示规则包版本、外部扫描器数量与兼容状态。',
+      'integrations.role.defend': '功能：运行时检测并处置提示注入、越狱与密钥泄漏，注册 defend_report 工具与 /defend 命令。',
       'integrations.role.airlock': '功能：安装前扫描、门禁、安全评分与插件页标记；需外部扫描器才能完整生效。\n联动：安全官探测 airlock 服务并读取最近报告，统一展示扫描器就绪/缺失清单与最近扫描结果。',
       'integrations.role.unadapted': '功能：未登记适配描述。',
       'integrations.data.defend': '联动数据：规则包 {version} · 外部扫描器 {count} 个',
@@ -272,11 +298,14 @@ window.__ModuleLoader__.load({
       'anomalies.reason': '原因：{reason}',
       'anomalies.enabled': '当前已启用',
       'anomalies.note': '已启用，无需决策启动；建议处理告警或在面板中重新扫描。',
+      'anomalies.stats': '共 {total} 项 · 隐私告警 {privacy} 项',
+      'anomalies.privacyBadge': '隐私密钥告警',
+      'anomalies.privacyNote': '本地插件源码中检出硬编码密钥或隐私凭据；请移除密钥或改为运行时环境变量注入后再使用。',
       'decisions.rescanInstalledOk': '{name} 已重新扫描。',
       'decisions.trustOk': '{name} 已确认并启用。',
       'decisions.actionFailed': '{name} 操作失败：{message}',
-      'release.title': '更新日志',
-      'release.sub': '保留最新版本发布说明并监测风险更新。',
+      'release.title': 'DeepSeek Harness 更新日志',
+      'release.sub': '跟踪 DeepSeek Harness 本体（非本插件）的版本发布说明与风险更新。',
       'release.refresh': '刷新',
       'release.current': '当前 {v}',
       'release.newest': '最新 {v}',
@@ -286,10 +315,10 @@ window.__ModuleLoader__.load({
       'release.riskBadge': '风险',
       'release.riskSummary': '风险更新 {n}',
       'release.riskClean': '未发现风险更新',
-      'release.none': '暂无更新日志数据。',
+      'release.none': '暂无 DeepSeek Harness 更新日志数据。',
       'release.empty': '该版本没有条目。',
-      'release.error': '更新日志读取失败：{message}',
-      'release.loading': '正在读取更新日志…',
+      'release.error': 'DeepSeek Harness 更新日志读取失败：{message}',
+      'release.loading': '正在读取 DeepSeek Harness 更新日志…',
       'release.unavailable': '读取失败',
       'host.title': '宿主运行健康',
       'host.sub': '宿主插件管理器返回的组合包状态。',
@@ -326,6 +355,7 @@ window.__ModuleLoader__.load({
       'inventory.update': '可更新',
       'inventory.error': '异常',
       'inventory.finding': '能力命中',
+      'inventory.privacy': '隐私告警',
       'inventory.empty': '宿主未返回插件清单',
       'inventory.group.official': '官方插件（随宿主打包）',
       'inventory.group.author': '作者：{author}',
@@ -337,6 +367,9 @@ window.__ModuleLoader__.load({
       'findings.sub': '只读静态模式匹配；命中仅为源码中存在对应模式的证据。',
       'findings.clean': '当前扫描范围未发现敏感能力触点。',
       'findings.files': '证据文件：',
+      'findings.matches': '命中位置与风险类型：',
+      'findings.risk.high': '高风险',
+      'findings.risk.low': '低风险',
       'updates.title': '最近一次更新动作',
       'updates.none': '尚未执行扫描或更新。',
       'updates.scan': '扫描更新',
@@ -405,7 +438,7 @@ window.__ModuleLoader__.load({
       'integrations.role.certification': 'Function: read-only certification grade and five-dimension evidence through three model tools.\nLinkage: the officer reads the bundled certification registry summary (entries, generated date, grade distribution) for the unified node view.',
       'integrations.role.quality': 'Function: five-dimension scoring for one plugin with reports, badges and leaderboards.\nLinkage: the officer reads score records from its score storage domain and shows the latest target, total and grade.',
       'integrations.role.ledger': 'Function: records actual plugin activity with a tamper-evident audit ledger and a bottom-right openable panel.',
-      'integrations.role.defend': 'Function: runtime detection and handling of prompt injection, jailbreak and secret leaks; registers the defend_report tool and /defend command.\nLinkage: the officer probes the defend service contract and shows rule-pack version, external scanner count and compatibility.',
+      'integrations.role.defend': 'Function: runtime detection and handling of prompt injection, jailbreak and secret leaks; registers the defend_report tool and /defend command.',
       'integrations.role.airlock': 'Function: pre-install scanning, install gate, security scores and plugin-page badges; external scanners are required for full coverage.\nLinkage: the officer probes the airlock service and reads its latest report to show scanner readiness/missing list and the latest scan result.',
       'integrations.role.unadapted': 'Function: no adapter description registered.',
       'integrations.data.defend': 'Linked data: rule pack {version} · {count} external scanner(s)',
@@ -445,11 +478,14 @@ window.__ModuleLoader__.load({
       'anomalies.reason': 'Reason: {reason}',
       'anomalies.enabled': 'currently enabled',
       'anomalies.note': 'Already enabled, so no activation decision is needed; resolve the alert or rescan from the panel.',
+      'anomalies.stats': '{total} items · {privacy} privacy alerts',
+      'anomalies.privacyBadge': 'Privacy secret alert',
+      'anomalies.privacyNote': 'Hardcoded keys or private credentials were found in this local plugin source; remove the secret or inject it from the runtime environment.',
       'decisions.rescanInstalledOk': '{name} rescanned.',
       'decisions.trustOk': '{name} approved and enabled.',
       'decisions.actionFailed': '{name} action failed: {message}',
-      'release.title': 'Release notes',
-      'release.sub': 'Keeps the latest release notes and monitors risk-related updates.',
+      'release.title': 'DeepSeek Harness release notes',
+      'release.sub': 'Tracks DeepSeek Harness core (not this plugin) release notes and risk-related updates.',
       'release.refresh': 'Refresh',
       'release.current': 'current {v}',
       'release.newest': 'latest {v}',
@@ -459,10 +495,10 @@ window.__ModuleLoader__.load({
       'release.riskBadge': 'risk',
       'release.riskSummary': '{n} risk updates',
       'release.riskClean': 'No risk-related updates',
-      'release.none': 'No release notes available.',
+      'release.none': 'No DeepSeek Harness release notes available.',
       'release.empty': 'No entries in this release.',
-      'release.error': 'Release notes unavailable: {message}',
-      'release.loading': 'Loading release notes…',
+      'release.error': 'DeepSeek Harness release notes unavailable: {message}',
+      'release.loading': 'Loading DeepSeek Harness release notes…',
       'release.unavailable': 'unavailable',
       'host.title': 'Host runtime health',
       'host.sub': 'Bundle state reported by the host plugin manager.',
@@ -499,6 +535,7 @@ window.__ModuleLoader__.load({
       'inventory.update': 'update',
       'inventory.error': 'error',
       'inventory.finding': 'findings',
+      'inventory.privacy': 'privacy alert',
       'inventory.empty': 'The host returned no plugin inventory',
       'inventory.group.official': 'Official plugins (bundled with host)',
       'inventory.group.author': 'Author: {author}',
@@ -510,6 +547,9 @@ window.__ModuleLoader__.load({
       'findings.sub': 'Read-only static pattern matching; a hit is evidence that the pattern appears in source.',
       'findings.clean': 'No sensitive capability touchpoints in the scanned scope.',
       'findings.files': 'Evidence files: ', 
+      'findings.matches': 'Match locations and risk types:',
+      'findings.risk.high': 'high risk',
+      'findings.risk.low': 'low risk',
       'updates.title': 'Latest update action',
       'updates.none': 'No scan or update has been performed.',
       'updates.scan': 'Scan updates',
@@ -630,6 +670,18 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'so-finding-body', 'aria-hidden': !open },
           h('div', { className: 'so-finding-inner' },
+            h('div', { className: 'so-match-head' }, t('findings.matches')),
+            h('div', { className: 'so-matches' }, categories.flatMap((category) => {
+              const matches = Array.isArray(category.matches) && category.matches.length > 0
+                ? category.matches
+                : (Array.isArray(category.files) ? category.files : []).map((file) => ({ file, line: null, column: null, snippet: '' }));
+              const riskKey = category.risk === 'high' ? 'high' : 'low';
+              return matches.map((match, index) => h('div', { className: 'so-match', key: category.id + '-' + index },
+                h('span', { className: 'so-match-loc' }, String(match.file || '—') + (match.line ? ':' + match.line + (match.column ? ':' + match.column : '') : '')),
+                h('span', { className: 'so-chip' + (category.risk === 'high' ? ' high' : '') }, t('pulse.' + category.id) + ' · ' + t('findings.risk.' + riskKey)),
+                match.snippet ? h('code', { className: 'so-match-code' }, match.snippet) : null,
+              ));
+            })),
             h('div', { className: 'so-files' }, t('findings.files') + categories.flatMap((category) => category.files).slice(0, 6).join(' · ')),
           ),
         ),
@@ -640,6 +692,68 @@ window.__ModuleLoader__.load({
       if (item.installed && item.enabled) return 'ok';
       if (item.installed) return 'warn';
       return 'off';
+    }
+
+    function compatClass(compatibility) {
+      return compatibility === 'compatible' ? 'on' : ((compatibility === 'mismatch' || compatibility === 'unhealthy') ? 'find' : '');
+    }
+
+    function integrationDataLines(item, t) {
+      const data = item.data;
+      if (!data) return [];
+      const lines = [];
+      if (item.name === 'dsh-defend') {
+        if (data.available) lines.push(fmt(t('integrations.data.defend'), { version: data.rulePackVersion || '—', count: Array.isArray(data.scannerIds) ? data.scannerIds.length : 0 }));
+        else lines.push(t('integrations.data.unavailable'));
+      } else if (item.name === 'dsh-plugin-airlock') {
+        if (!data.available && !data.latestReport) lines.push(t('integrations.data.airlockNoReport'));
+        else {
+          const missing = Array.isArray(data.missing) && data.missing.length > 0 ? data.missing.map((scanner) => (scanner && scanner.name) || String(scanner)).join(', ') : t('integrations.data.none');
+          lines.push(fmt(t('integrations.data.airlockScanners'), { ready: data.readyScanners || 0, total: data.totalScanners || 0, missing }));
+          if (data.latestReport && data.latestReport.packageName) lines.push(fmt(t('integrations.data.airlockLatest'), { package: data.latestReport.packageName, version: data.latestReport.version || '—', score: data.latestReport.score ?? '—', level: data.latestReport.level || '—' }));
+          lines.push(t('integrations.data.airlockPlan'));
+        }
+      } else if (item.name === 'dsh-score') {
+        if (data.available && data.latest) lines.push(fmt(t('integrations.data.score'), { count: data.count, target: data.latest.target, total: data.latest.total, grade: data.latest.grade }));
+        else lines.push(t('integrations.data.scoreNone'));
+      } else if (item.name === 'dsh-cert-mcp') {
+        if (data.available) {
+          const grades = Object.keys(data.grades || {}).sort().map((grade) => grade + ':' + data.grades[grade]).join(' · ');
+          lines.push(fmt(t('integrations.data.cert'), { entries: data.entries, date: data.generatedAt || '—', grades: grades || '—' }));
+        } else lines.push(t('integrations.data.unavailable'));
+      }
+      return lines;
+    }
+
+    function IntegrationCapsule({ item, showLinkage, t }) {
+      const [open, setOpen] = react.useState(!(item.installed === true));
+      const adapter = item.adapter || null;
+      const compatibility = item.compatibility || 'unverified';
+      const tooltip = adapter
+        ? [t('integrations.capability.' + adapter.capability), adapter.surface, adapter.testedVersion ? ('tested ' + adapter.testedVersion) : '', item.probe ? t('integrations.probe.service').replace('{name}', item.probe.name) : ''].filter(Boolean).join(' · ')
+        : '';
+      const lines = integrationDataLines(item, t);
+      return h('div', { className: 'so-int so-int-node so-int-capsule' + (open ? ' is-open' : ''), title: tooltip },
+        h('button', { type: 'button', className: 'so-int-capsule-head', 'aria-expanded': open, onClick: () => setOpen((value) => !value) },
+          h('span', { className: 'so-group-chevron', 'aria-hidden': 'true' },
+            h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+              h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+            ),
+          ),
+          h('span', { className: 'so-dot ' + statusClass(item) }),
+          h('span', { className: 'so-int-name' }, item.name),
+          h('span', { className: 'so-int-meta' }, item.version || '—'),
+          adapter ? h('span', { className: 'so-int-cap' }, t('integrations.capability.' + adapter.capability)) : null,
+          h('span', { className: 'so-int-state' }, item.installed ? (item.enabled ? t('integrations.installed') : t('integrations.disabled')) : t('integrations.missing')),
+          showLinkage && adapter ? h('span', { className: 'so-int-state ' + compatClass(compatibility) }, t('integrations.compat.' + compatibility)) : null,
+        ),
+        h('div', { className: 'so-int-capsule-body', 'aria-hidden': !open },
+          h('div', { className: 'so-int-capsule-inner' },
+            h('div', { className: 'so-int-desc' }, t(adapter ? 'integrations.role.' + adapter.capability : 'integrations.role.unadapted')),
+            lines.length > 0 ? h('div', { className: 'so-int-data' }, lines.join('\n')) : null,
+          ),
+        ),
+      );
     }
 
     const CACHE_KEY = 'dinwlooc.security-officer.overview.v2';
@@ -755,7 +869,8 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function SecurityOfficerPanel({ t, airlockRpc }) {
+    function SecurityOfficerPanel({ t, airlockRpc, host: entryHost }) {
+      const panelClass = 'so-panel' + (entryHost === 'main' ? ' so-panel-main' : '');
       const [state, setState] = react.useState(() => {
         const cached = readCachedOverview();
         return cached ? { phase: 'ready', data: cached, refreshing: true, cached: true } : { phase: 'loading' };
@@ -765,6 +880,7 @@ window.__ModuleLoader__.load({
       const [decisionBusy, setDecisionBusy] = react.useState(null);
       const [decisionNotice, setDecisionNotice] = react.useState(null);
       const [inventoryOpen, setInventoryOpen] = react.useState(false);
+      const [anomaliesOpen, setAnomaliesOpen] = react.useState(true);
 
       const load = react.useCallback(() => {
         setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: true, error: null } : { phase: 'loading' }));
@@ -843,10 +959,10 @@ window.__ModuleLoader__.load({
       );
 
       if (state.phase === 'loading') {
-        return h('div', { className: 'so-panel' }, header, h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('status.loading')));
+        return h('div', { className: panelClass }, header, h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('status.loading')));
       }
       if (state.phase === 'error') {
-        return h('div', { className: 'so-panel' }, header, h('div', { className: 'so-status err' }, fmt(t('status.error'), { message: state.message })));
+        return h('div', { className: panelClass }, header, h('div', { className: 'so-status err' }, fmt(t('status.error'), { message: state.message })));
       }
       const data = state.data;
       const { capabilities, host, findings, errors, summary, hostSummary, risk, lowRisk, highRisk } = summaryOf(data);
@@ -883,6 +999,7 @@ window.__ModuleLoader__.load({
       const airlockFallback = airlockDecision.ready ? null : h('div', { className: 'so-status err' }, fmt(t('decisions.fallback'), { state: t('decisions.airlockState.' + airlockDecision.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')));
       const runtime = (data.checks && data.checks.runtime) || null;
       const findingNames = new Set(findings.map((finding) => finding.name));
+      const privacyNames = new Set(anomalies.filter((item) => item && item.privacy === true).map((item) => item.packageName));
 
       const stats = [
         ['stat.findings', findings.length, findings.length ? t('pulse.risk') : t('pulse.clean'), '#f59e0b'],
@@ -910,50 +1027,7 @@ window.__ModuleLoader__.load({
         risk && risk.counts && risk.counts.network ? h('div', { className: 'so-card-sub', style: { marginTop: '6px' } }, fmt(t('pulse.networkBreakdown'), { local: risk.counts.network.local || 0, intranet: risk.counts.network.intranet || 0, common: risk.counts.network.common || 0, update: risk.counts.network.update || 0, remote: risk.counts.network.remote || 0, unknown: risk.counts.network.unknown || 0 })) : null,
       );
 
-      const compatClass = (compatibility) => (compatibility === 'compatible' ? 'on' : (compatibility === 'mismatch' || compatibility === 'unhealthy' ? 'find' : ''));
-      const renderIntegrationData = (item) => {
-        const data = item.data;
-        if (!data) return null;
-        const lines = [];
-        if (item.name === 'dsh-defend') {
-          if (data.available) lines.push(fmt(t('integrations.data.defend'), { version: data.rulePackVersion || '—', count: Array.isArray(data.scannerIds) ? data.scannerIds.length : 0 }));
-          else lines.push(t('integrations.data.unavailable'));
-        } else if (item.name === 'dsh-plugin-airlock') {
-          if (!data.available && !data.latestReport) lines.push(t('integrations.data.airlockNoReport'));
-          else {
-            const missing = Array.isArray(data.missing) && data.missing.length > 0 ? data.missing.map((scanner) => (scanner && scanner.name) || String(scanner)).join(', ') : t('integrations.data.none');
-            lines.push(fmt(t('integrations.data.airlockScanners'), { ready: data.readyScanners || 0, total: data.totalScanners || 0, missing }));
-            if (data.latestReport && data.latestReport.packageName) lines.push(fmt(t('integrations.data.airlockLatest'), { package: data.latestReport.packageName, version: data.latestReport.version || '—', score: data.latestReport.score ?? '—', level: data.latestReport.level || '—' }));
-            lines.push(t('integrations.data.airlockPlan'));
-          }
-        } else if (item.name === 'dsh-score') {
-          if (data.available && data.latest) lines.push(fmt(t('integrations.data.score'), { count: data.count, target: data.latest.target, total: data.latest.total, grade: data.latest.grade }));
-          else lines.push(t('integrations.data.scoreNone'));
-        } else if (item.name === 'dsh-cert-mcp') {
-          if (data.available) {
-            const grades = Object.keys(data.grades || {}).sort().map((grade) => grade + ':' + data.grades[grade]).join(' · ');
-            lines.push(fmt(t('integrations.data.cert'), { entries: data.entries, date: data.generatedAt || '—', grades: grades || '—' }));
-          } else lines.push(t('integrations.data.unavailable'));
-        }
-        return lines.length > 0 ? h('div', { className: 'so-int-data' }, lines.join('\n')) : null;
-      };
-      const renderIntegrationRow = (item, showLinkage) => {
-        const adapter = item.adapter || null;
-        const compatibility = item.compatibility || 'unverified';
-        const tooltip = adapter
-          ? [t('integrations.capability.' + adapter.capability), adapter.surface, adapter.testedVersion ? ('tested ' + adapter.testedVersion) : '', item.probe ? t('integrations.probe.service').replace('{name}', item.probe.name) : ''].filter(Boolean).join(' · ')
-          : '';
-        return h('div', { className: 'so-int so-int-node', key: item.name, title: tooltip },
-          h('span', { className: 'so-dot ' + statusClass(item) }),
-          h('span', { className: 'so-int-name' }, item.name),
-          h('span', { className: 'so-int-meta' }, item.version || '—'),
-          adapter ? h('span', { className: 'so-int-cap' }, t('integrations.capability.' + adapter.capability)) : null,
-          h('span', { className: 'so-int-state' }, item.installed ? (item.enabled ? t('integrations.installed') : t('integrations.disabled')) : t('integrations.missing')),
-          showLinkage && adapter ? h('span', { className: 'so-int-state ' + compatClass(compatibility) }, t('integrations.compat.' + compatibility)) : null,
-          h('div', { className: 'so-int-desc' }, t(adapter ? 'integrations.role.' + adapter.capability : 'integrations.role.unadapted')),
-          renderIntegrationData(item),
-        );
-      };
+      const renderIntegrationRow = (item, showLinkage) => h(IntegrationCapsule, { key: item.name, item, showLinkage, t });
       const matrixIntegrations = integrations.filter((item) => item.mode === 'matrix');
       const suggestedIntegrations = integrations.filter((item) => item.mode !== 'matrix');
       const integrationCard = h('div', { className: 'so-card' },
@@ -1027,9 +1101,10 @@ window.__ModuleLoader__.load({
         const airlockReasons = airlock && Array.isArray(airlock.reasons) ? airlock.reasons : [];
         const airlockClass = airlock && airlock.level === 'pass' ? 'on' : airlock && airlock.level === 'block' ? 'err' : 'find';
         const airlockTitle = airlock ? fmt(t('inventory.airlock.title'), { score: airlock.score ?? '—', level: airlock.level || '—', time: airlock.checkedAt || '' }) + (airlockReasons.length ? ' · ' + airlockReasons.join(' / ') : '') : '';
-        return h('div', { className: 'so-int so-inv-item' + (snapshot ? ' has-chart' : ''), key: item.name },
+        const hasPrivacy = privacyNames.has(item.name);
+        return h('div', { className: 'so-int so-inv-item' + (snapshot ? ' has-chart' : '') + (hasPrivacy ? ' so-has-privacy' : ''), key: item.name },
           h('div', { className: 'so-inv-head' },
-            h('span', { className: 'so-dot ' + (item.error ? 'err' : item.enabled ? 'ok' : item.installed ? 'warn' : 'off') }),
+            h('span', { className: 'so-dot ' + (hasPrivacy || item.error ? 'err' : item.enabled ? 'ok' : item.installed ? 'warn' : 'off') }),
             h('span', { className: 'so-int-name', title: item.name }, item.name),
           ),
           h('div', { className: 'so-inv-details' },
@@ -1041,6 +1116,7 @@ window.__ModuleLoader__.load({
               item.updateAvailable ? h('span', { className: 'so-int-state upd', title: item.latestVersion ? '→ ' + item.latestVersion : '' }, t('inventory.update')) : null,
               findingNames.has(item.name) ? h('span', { className: 'so-int-state find' }, t('inventory.finding')) : null,
               item.error ? h('span', { className: 'so-int-state err' }, t('inventory.error')) : null,
+              hasPrivacy ? h('span', { className: 'so-int-state privacy' }, t('inventory.privacy')) : null,
               airlock ? h('span', { className: 'so-int-state ' + airlockClass, title: airlockTitle }, fmt(t('inventory.airlock.badge'), { score: airlock.score ?? '—', level: airlock.level || '—' })) : null,
             ),
           ),
@@ -1137,26 +1213,56 @@ window.__ModuleLoader__.load({
         notice.ok ? (notice.action === 'scan' ? t('updates.scan') : notice.action === 'update' ? t('updates.update') : t('updates.full')) + ' · ' + fmt(t('updates.summary'), { available: (notice.scan && notice.scan.updateAvailable) || 0, updated: (notice.updates && notice.updates.updated) || 0, failed: (notice.updates && notice.updates.failed) || 0 }) : fmt(t('updates.error'), { message: notice.error }),
       ) : null;
 
-      const anomaliesCard = anomalies.length === 0 ? null : h('div', { className: 'so-card' },
-        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('anomalies.title')), h('span', { className: 'so-card-sub' }, t('anomalies.sub'))),
-        airlockFallback,
-        decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? 'decisions.' + decisionNotice.endpoint + 'Ok' : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
-        h('div', { className: 'so-list' }, anomalies.map((item) => {
-          const version = item.version || '—';
-          const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('anomalies.reason'), { reason: item.reasons.join(' / ') }) : '';
-          const scanKey = 'scanInstalled:' + item.packageName;
-          return h('div', { className: 'so-int so-int-node', key: item.packageName },
-            h('span', { className: 'so-dot ' + (item.level === 'block' ? 'err' : 'warn') }),
-            h('span', { className: 'so-int-name' }, item.packageName),
-            h('span', { className: 'so-int-meta' }, version),
-            h('span', { className: 'so-int-state find' }, fmt(t('anomalies.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
-            h('span', { className: 'so-int-state on' }, t('anomalies.enabled')),
-            h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('anomalies.note')),
-            h('div', { className: 'so-decision-actions' },
-              h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: !airlockDecision.ready || decisionBusy !== null || busy !== null, onClick: () => runDecision('scanInstalled', item.packageName) }, decisionBusy === scanKey ? t('action.working') : t('decisions.rescan')),
+      const privacyCount = anomalies.filter((item) => item && item.privacy === true).length;
+      const anomaliesCard = anomalies.length === 0 ? null : h('div', { className: 'so-card so-collapsible' + (anomaliesOpen ? ' is-open' : '') },
+        h('div', { className: 'so-card-head', style: { marginBottom: 0 } },
+          h('button', { type: 'button', className: 'so-card-toggle', 'aria-expanded': anomaliesOpen, onClick: () => setAnomaliesOpen((value) => !value) },
+            inventoryChevron,
+            h('span', { className: 'so-card-title' }, t('anomalies.title')),
+            h('span', { className: 'so-card-toggle-stats' }, fmt(t('anomalies.stats'), { total: anomalies.length, privacy: privacyCount })),
+          ),
+        ),
+        h('div', { className: 'so-group-body', 'aria-hidden': !anomaliesOpen },
+          h('div', { className: 'so-group-inner' },
+            h('div', { style: { paddingTop: '10px' } },
+              h('div', { className: 'so-card-sub', style: { marginBottom: '8px' } }, t('anomalies.sub')),
+              airlockFallback,
+              decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? 'decisions.' + decisionNotice.endpoint + 'Ok' : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
+              h('div', { className: 'so-list' }, anomalies.map((item) => {
+                const version = item.version || '—';
+                const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('anomalies.reason'), { reason: item.reasons.join(' / ') }) : '';
+                const scanKey = 'scanInstalled:' + item.packageName;
+                if (item.privacy === true) {
+                  const matches = Array.isArray(item.matches) ? item.matches : [];
+                  return h('div', { className: 'so-int so-int-node so-privacy', key: 'privacy:' + item.packageName },
+                    h('span', { className: 'so-dot err' }),
+                    h('span', { className: 'so-int-name' }, item.packageName),
+                    h('span', { className: 'so-int-meta' }, version),
+                    h('span', { className: 'so-int-state privacy' }, t('anomalies.privacyBadge')),
+                    item.enabled === true ? h('span', { className: 'so-int-state on' }, t('anomalies.enabled')) : null,
+                    h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('anomalies.privacyNote')),
+                    matches.length > 0 ? h('div', { className: 'so-privacy-matches' }, matches.map((match, index) => h('div', { className: 'so-privacy-match', key: index },
+                      h('span', { className: 'so-match-loc' }, String(match.file || '—') + ':' + (match.line || '—') + ':' + (match.column || '—')),
+                      h('span', { className: 'so-int-state privacy' }, match.label || match.type || 'secret'),
+                      match.snippet ? h('code', { className: 'so-match-code' }, match.snippet) : null,
+                    ))) : null,
+                  );
+                }
+                return h('div', { className: 'so-int so-int-node', key: 'airlock:' + item.packageName },
+                  h('span', { className: 'so-dot ' + (item.level === 'block' ? 'err' : 'warn') }),
+                  h('span', { className: 'so-int-name' }, item.packageName),
+                  h('span', { className: 'so-int-meta' }, version),
+                  h('span', { className: 'so-int-state find' }, fmt(t('anomalies.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
+                  h('span', { className: 'so-int-state on' }, t('anomalies.enabled')),
+                  h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('anomalies.note')),
+                  h('div', { className: 'so-decision-actions' },
+                    h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: !airlockDecision.ready || decisionBusy !== null || busy !== null, onClick: () => runDecision('scanInstalled', item.packageName) }, decisionBusy === scanKey ? t('action.working') : t('decisions.rescan')),
+                  ),
+                );
+              })),
             ),
-          );
-        })),
+          ),
+        ),
       );
       const decisionsCard = decisions.length === 0 ? null : h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('decisions.title')), h('span', { className: 'so-card-sub' }, t('decisions.sub'))),
@@ -1182,7 +1288,7 @@ window.__ModuleLoader__.load({
         })),
       );
 
-      return h('div', { className: 'so-panel' },
+      return h('div', { className: panelClass },
         header,
         state.error ? h('div', { className: 'so-status err' }, fmt(t('status.error'), { message: state.error })) : null,
         versionScanPending ? h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('status.versionScan')) : null,
@@ -1206,6 +1312,13 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function SidebarIcon({ size }) {
+      const edge = typeof size === 'number' ? size : 18;
+      return h('svg', { width: edge, height: edge, viewBox: '0 0 64 64', 'aria-hidden': 'true', style: { display: 'block' } },
+        h('path', { d: 'M32 5 55 13v18c0 14.4-9.6 24.1-23 28C18.6 55.1 9 45.4 9 31V13z', fill: 'currentColor' }),
+        h('path', { d: 'M21 32.5l7.6 7.6L43.5 24', fill: 'none', stroke: 'var(--dsw-alias-bg-layer-1, #151923)', strokeWidth: '5', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      );
+    }
     const inject = ['slots', 'locale', 'connection'];
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'security-officer: dictionaries');
@@ -1216,14 +1329,27 @@ window.__ModuleLoader__.load({
         if (!result || result.ok !== true) throw new Error((result && result.error && result.error.message) || 'Airlock request failed');
         return result.value;
       };
-      const Panel = (props) => SecurityOfficerPanel({ ...(props || {}), t: (props && props.t) || t, airlockRpc });
+      const conversationPanel = (props) => SecurityOfficerPanel({ ...(props || {}), t: (props && props.t) || t, airlockRpc, host: 'conversation' });
+      const mainPanel = (props) => SecurityOfficerPanel({ ...(props || {}), t: (props && props.t) || t, airlockRpc, host: 'main' });
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view',
         id: 'security-officer',
         order: 21,
         label: () => t('view.label'),
         locale: NS,
-      }, Panel));
+      }, conversationPanel));
+      ctx.slots.inject('main', () => ctx.slots.register({
+        name: 'main',
+        key: 'security-officer',
+        locale: NS,
+      }, mainPanel));
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist',
+        id: 'security-officer',
+        order: 30,
+        label: () => t('view.label'),
+        locale: NS,
+      }, SidebarIcon));
     }
     exports.apply = apply;
     exports.inject = inject;
