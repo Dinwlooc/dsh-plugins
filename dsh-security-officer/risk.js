@@ -69,6 +69,7 @@ const COMMON_HOSTS = Object.freeze([
     'api.openai.com', 'api.anthropic.com', 'api.deepseek.com', 'platform.deepseek.com',
     'generativelanguage.googleapis.com', 'huggingface.co', 'api.github.com',
     'cdn.jsdelivr.net', 'unpkg.com', 'dshopen.org', 'pypi.org', 'files.pythonhosted.org',
+    'example.com', 'example.org', 'example.net',
 ]);
 const PURPOSE_RANK = Object.freeze({ local: 1, intranet: 2, update: 3, common: 4, remote: 6 });
 

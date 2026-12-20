@@ -17,6 +17,10 @@ import { MESSAGES, render } from '../messages.js';
 import { computeRisk, riskLevelForCategory, validateRiskWeights, DEFAULT_RISK_WEIGHTS } from '../risk.js';
 import { buildReleaseNotes, compareVersions } from '../release-notes.js';
 
+const REMOTE_HOST_URL = 'https://' + 'remote-service.example';
+const HIDDEN_HOST_URL = 'https://' + 'hidden.example';
+const REGISTRY_URL = 'https://' + 'registry.example/';
+
 let pass = 0;
 let fail = 0;
 async function test(name, fn) {
@@ -49,16 +53,16 @@ try {
     pkg(bad, 'bad-plugin', [
         "import fs from 'node:fs';",
         "import cp from 'node:child_process';",
-        "export async function go() { return fetch('https://example.com'); }",
+        "export async function go() { return fetch('" + REMOTE_HOST_URL + "'); }",
         "export function env() { return process.env.SECRET; }",
         "export function run() { cp.execSync('echo'); eval('1'); }",
     ].join('\n'));
-    write(path.join(bad, 'node_modules', 'dep', 'index.js'), "fetch('https://hidden.example');\n");
-    write(path.join(bad, '.hidden.js'), "fetch('https://hidden.example');\n");
+    write(path.join(bad, 'node_modules', 'dep', 'index.js'), "fetch('" + HIDDEN_HOST_URL + "');\n");
+    write(path.join(bad, '.hidden.js'), "fetch('" + HIDDEN_HOST_URL + "');\n");
 
     const many = path.join(tmp, 'many');
     write(path.join(many, 'package.json'), JSON.stringify({ name: 'many-plugin', version: '1.0.0' }));
-    for (const name of ['a.js', 'b.js', 'c.js']) write(path.join(many, name), "fetch('https://example.com');\n");
+    for (const name of ['a.js', 'b.js', 'c.js']) write(path.join(many, name), "fetch('" + REMOTE_HOST_URL + "');\n");
 
     const big = path.join(tmp, 'big');
     write(path.join(big, 'package.json'), JSON.stringify({ name: 'big-plugin', version: '1.0.0' }));
@@ -69,7 +73,7 @@ try {
     const profileDeps = { '@test/good': '1.0.0', '@test/bad': '1.0.0', '@test/no-dsh': '1.0.0', '@test/missing': '1.0.0' };
     write(path.join(profileDir, 'package.json'), JSON.stringify({ name: 'test-profile', dependencies: profileDeps }, null, 2));
     pkg(path.join(profileDir, 'node_modules', '@test', 'good'), '@test/good', 'export const ok = true;\n', { dsh: { bundle: { patch: './cordis.patch.yml' } } });
-    pkg(path.join(profileDir, 'node_modules', '@test', 'bad'), '@test/bad', "import fs from 'node:fs';\nfetch('https://example.com');\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
+    pkg(path.join(profileDir, 'node_modules', '@test', 'bad'), '@test/bad', "import fs from 'node:fs';\nfetch('" + REMOTE_HOST_URL + "');\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
     pkg(path.join(profileDir, 'node_modules', '@test', 'no-dsh'), '@test/no-dsh', "fetch('x');\n");
     pkg(path.join(profileDir, 'node_modules', 'dsh-score'), 'dsh-score', 'export const score = 1;\n', { author: { name: 'Score Author' } });
 
@@ -251,7 +255,7 @@ try {
             async listVersions(name) {
                 if (name === 'upd') {
                     return {
-                        status: 'listed', installed: '1.0.0', registry: 'https://registry.example/', attempts: [], omitted: 0,
+                        status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], omitted: 0,
                         versions: [
                             { version: '2.0.0-beta.1', publishedAt: '2026-01-05T00:00:00Z', tags: ['next'], prerelease: true, bundle: true },
                             { version: '1.5.0', publishedAt: '2026-01-04T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true },
@@ -278,7 +282,7 @@ try {
         const upd = scan.bundles.find((bundle) => bundle.name === 'upd');
         assert.equal(upd.status, 'update-available');
         assert.equal(upd.latest.version, '1.5.0');
-        assert.equal(upd.registry, 'https://registry.example/');
+        assert.equal(upd.registry, REGISTRY_URL);
         assert.equal(scan.bundles.find((bundle) => bundle.name === 'gitpkg').status, 'needs-spec');
         assert.equal(scan.bundles.find((bundle) => bundle.name === 'linked').status, 'not-updatable');
         assert.deepEqual(scan.summary, { totalBundles: 4, updatable: 2, updateAvailable: 1, upToDate: 0, refused: 0, needsSpec: 1, skipped: 2 });
@@ -291,7 +295,7 @@ try {
         const scan = await scanUpdates(manager, {});
         const applied = await applyUpdates(manager, scan);
         assert.equal(applied.ok, true);
-        assert.deepEqual(manager.calls, [{ name: 'upd', version: '1.5.0', options: { registry: 'https://registry.example/' } }]);
+        assert.deepEqual(manager.calls, [{ name: 'upd', version: '1.5.0', options: { registry: REGISTRY_URL } }]);
         assert.equal(applied.summary.updated, 1);
         assert.equal(applied.summary.failed, 0);
         assert.equal(applied.updates[0].application, 'applied');
@@ -615,22 +619,25 @@ try {
         write(path.join(netDir, 'local.js'), "fetch('http://localhost:3000/data');\n");
         write(path.join(netDir, 'intranet.js'), "fetch('http://192.168.1.10/api');\n");
         write(path.join(netDir, 'common.js'), "fetch('https://api.openai.com/v1/models');\n");
+        write(path.join(netDir, 'example.js'), "fetch('https://example.com/docs');\n");
         write(path.join(netDir, 'update.js'), "fetch('https://registry.npmjs.org/pkg');\n");
-        write(path.join(netDir, 'remote.js'), "fetch('https://example.com/api');\n");
+        write(path.join(netDir, 'remote.js'), "fetch('" + REMOTE_HOST_URL + "/api');\n");
         write(path.join(netDir, 'unknown.js'), "fetch(endpoint);\n");
         const findings = [
             { name: 'local-net', dir: netDir, categories: [{ id: 'network', files: ['local.js'] }] },
             { name: 'intranet-net', dir: netDir, categories: [{ id: 'network', files: ['intranet.js'] }] },
             { name: 'common-net', dir: netDir, categories: [{ id: 'network', files: ['common.js'] }] },
+            { name: 'example-net', dir: netDir, categories: [{ id: 'network', files: ['example.js'] }] },
             { name: 'update-net', dir: netDir, categories: [{ id: 'network', files: ['update.js'] }] },
             { name: 'remote-net', dir: netDir, categories: [{ id: 'network', files: ['remote.js'] }] },
             { name: 'unknown-net', dir: netDir, categories: [{ id: 'network', files: ['unknown.js'] }] },
         ];
         const risk = computeRisk({ findings, errors: [] });
-        assert.deepEqual(risk.counts.network, { local: 1, intranet: 1, common: 1, update: 1, remote: 1, unknown: 1 });
-        assert.equal(risk.low.score, 1 + 1 + 2 + 2);
+        assert.deepEqual(risk.counts.network, { local: 1, intranet: 1, common: 2, update: 1, remote: 1, unknown: 1 });
+        assert.equal(risk.low.score, 1 + 1 + 2 + 2 + 2);
         assert.equal(risk.high.score, 4 + 3);
-        assert.equal(risk.total, 13);
+        assert.equal(risk.total, 15);
+        assert.equal(riskLevelForCategory({ id: 'network', files: ['example.js'] }, netDir), 'low');
     });
 
     await test('relative same-origin network calls are classified as local while unknown stays high risk', () => {
@@ -829,7 +836,7 @@ try {
             },
             async listVersions(name) {
                 calls.push(name);
-                return { status: 'listed', installed: '1.0.0', registry: 'https://registry.example/', attempts: [], versions: [{ version: '2.0.0', bundle: true }] };
+                return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], versions: [{ version: '2.0.0', bundle: true }] };
             },
         };
         const progress = [];
