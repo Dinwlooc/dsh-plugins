@@ -19,7 +19,6 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | published | Warn-only token budget watchdog |
 | `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.0 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, security-plugin integration matrix, host runtime health and dual conversation/sidebar home, with one-call full scan/update and unified checks |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
-| `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | internal (`private`) | Read-only release-notes panel in the Web GUI |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | internal (`private`) | Prefix-cache keep-alive and expiry warnings |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.1.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
@@ -60,7 +59,6 @@ node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=
 node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=37 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
-node dsh-release-notes/test/run.mjs        # RESULT dsh-release-notes: pass=22 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0
 node prompt-presets/test/client-units.mjs  # RESULT prompt-presets units: pass=37 fail=0
 node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=154 fail=0
@@ -79,4 +77,4 @@ See [docs/publishing.md](docs/publishing.md).
 
 ## License
 
-All packages are MIT. The repository-root `LICENSE` is the MIT text and covers every folder without its own `LICENSE`; packages with their own `LICENSE` file use that copy, which matches the root text: `budget-watch`, `dsh-exploration-guard`, `dsh-file-ops`, `dsh-release-notes`, `dsh-request-guard`, `dsh-security-officer`, `meta-tools`, `godot-creator/plugin`. The capability-audit categories and scanning approach in `dsh-security-officer` derive from dsh-xray; attribution is in [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md). Skills and workflow templates in `godot-creator` derive from upstream public sources; attribution and licenses are in [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md).
+All packages are MIT. The repository-root `LICENSE` is the MIT text and covers every folder without its own `LICENSE`; packages with their own `LICENSE` file use that copy, which matches the root text: `budget-watch`, `dsh-exploration-guard`, `dsh-file-ops`, `dsh-request-guard`, `dsh-security-officer`, `meta-tools`, `godot-creator/plugin`. The capability-audit categories and scanning approach in `dsh-security-officer` derive from dsh-xray; attribution is in [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md). Skills and workflow templates in `godot-creator` derive from upstream public sources; attribution and licenses are in [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md).

@@ -18,7 +18,6 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | 已发布 | 只提醒不中断的 token 预算看门狗 |
 | `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.0 | 已发布 | 插件安全官：能力审计（命中位置与风险类型、本地插件隐私密钥告警）、安全插件联动、宿主运行健康与双入口主页，支持一键全量扫描/更新与统一检查的全面安全更新 |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
-| `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | 内部（`private`） | Web GUI 只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | 内部（`private`） | 前缀缓存保活与过期预警 |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.1.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
@@ -59,7 +58,6 @@ node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=
 node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=37 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
-node dsh-release-notes/test/run.mjs        # RESULT dsh-release-notes: pass=22 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0
 node prompt-presets/test/client-units.mjs  # RESULT prompt-presets units: pass=37 fail=0
 node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=154 fail=0
@@ -78,4 +76,4 @@ node test/version-declarations.test.mjs     # RESULT version-declarations: pass=
 
 ## 许可证
 
-各包均为 MIT。仓库根 `LICENSE` 为 MIT 协议原文，适用于本仓库内所有未在自身目录另附 `LICENSE` 的文件夹；已在包内单独附 `LICENSE` 的目录以各自目录下的同名文件为准，内容与根协议一致：`budget-watch`、`dsh-exploration-guard`、`dsh-file-ops`、`dsh-release-notes`、`dsh-request-guard`、`dsh-security-officer`、`meta-tools`、`godot-creator/plugin`。`dsh-security-officer` 的能力审计分类与扫描方式来自 dsh-xray，归属见 [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md)；`godot-creator` 内的技能与流程模板来自上游公开来源，归属与许可见 [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md)。
+各包均为 MIT。仓库根 `LICENSE` 为 MIT 协议原文，适用于本仓库内所有未在自身目录另附 `LICENSE` 的文件夹；已在包内单独附 `LICENSE` 的目录以各自目录下的同名文件为准，内容与根协议一致：`budget-watch`、`dsh-exploration-guard`、`dsh-file-ops`、`dsh-request-guard`、`dsh-security-officer`、`meta-tools`、`godot-creator/plugin`。`dsh-security-officer` 的能力审计分类与扫描方式来自 dsh-xray，归属见 [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md)；`godot-creator` 内的技能与流程模板来自上游公开来源，归属与许可见 [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md)。
