@@ -42,7 +42,7 @@ export function describeIntegration({ name, bundle, runtime, serviceProbe, env, 
     else if (runtimeStateValue === 'waiting' || runtimeStateValue === 'unknown') compatibility = 'unverified';
     else if (runtimeStateValue === 'unhealthy') compatibility = 'unhealthy';
     else compatibility = 'unverified';
-    const data = collectIntegrationData(name, { env, profileDir, probe });
+    const data = installed ? collectIntegrationData(name, { env, profileDir, probe }) : null;
     if (installed && enabled && data && data.incompatible === true) compatibility = 'mismatch';
     const item = {
         name,

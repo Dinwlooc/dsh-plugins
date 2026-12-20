@@ -902,7 +902,7 @@ window.__ModuleLoader__.load({
       const capturedAt = state.phase === 'ready' && state.data ? state.data.capturedAt : '';
       react.useEffect(() => {
         if (!versionScanPending) return undefined;
-        const timer = setTimeout(() => { load(); }, 1200);
+        const timer = setTimeout(() => { load(); }, 3000);
         return () => clearTimeout(timer);
       }, [versionScanPending, capturedAt, load]);
 
@@ -994,9 +994,9 @@ window.__ModuleLoader__.load({
         const compatibility = airlockIntegration && airlockIntegration.compatibility ? airlockIntegration.compatibility : 'missing';
         const ready = installed && enabled && compatibility === 'compatible' && missingRpc.length === 0;
         const state = !installed ? 'missing' : !enabled ? 'disabled' : compatibility !== 'compatible' ? compatibility : 'mismatch';
-        return { ready, state, missingRpc };
+        return { ready, state, missingRpc, installed };
       })();
-      const airlockFallback = airlockDecision.ready ? null : h('div', { className: 'so-status err' }, fmt(t('decisions.fallback'), { state: t('decisions.airlockState.' + airlockDecision.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')));
+      const airlockFallback = airlockDecision.ready || !airlockDecision.installed ? null : h('div', { className: 'so-status err' }, fmt(t('decisions.fallback'), { state: t('decisions.airlockState.' + airlockDecision.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')));
       const runtime = (data.checks && data.checks.runtime) || null;
       const findingNames = new Set(findings.map((finding) => finding.name));
       const privacyNames = new Set(anomalies.filter((item) => item && item.privacy === true).map((item) => item.packageName));

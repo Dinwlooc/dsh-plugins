@@ -56,7 +56,7 @@ A plugin security officer for DeepSeek Harness: read-only capability auditing as
 | `scanExtensions` | `[".js",".cjs",".mjs",".ts"]` | File extensions treated as source |
 | `profile` | `""` | Profile name to scan when environment variables do not select one |
 | `includePrerelease` | `false` | Whether update selection allows prerelease versions |
-| `updateCheckTtlSeconds` | `60` | Cache lifetime for automatic version checks on the dashboard; 0 disables automatic checks |
+| `updateCheckTtlSeconds` | `1800` | Cache lifetime for automatic version checks on the dashboard; 0 disables automatic checks |
 | `riskWeights` | `{fs:1, env:1, shell:6, eval:8, network:{local:1, intranet:1, common:2, update:2, remote:4, unknown:3}, hostError:8}` | Low/high risk score weights; partial objects merge with defaults; each value is 0–100 |
 | `watchedPlugins` | security plugin package list | Plugin names whose install/enable state unified checks report |
 

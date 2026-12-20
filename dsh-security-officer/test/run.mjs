@@ -386,7 +386,7 @@ try {
         assert.equal(overview.checks.ok, true);
         assert.equal(overview.lastUpdate, null);
         assert.equal(overview.checks.inventory.find((item) => item.name === 'linked').updateAvailable, false);
-        assert.equal(overview.versionScan.ttlSeconds, 60);
+        assert.equal(overview.versionScan.ttlSeconds, 1800);
         if (scanState.pending) await scanState.pending;
         const refreshedRes = makeResponse();
         await overviewRoute.handler({ method: 'GET' }, refreshedRes);
@@ -557,6 +557,19 @@ try {
         assert.ok(serialized2.includes('decisions.fallback'));
         assert.ok(serialized2.includes('decisions.airlockState.mismatch'));
         assert.ok(serialized2.includes('decisions.issue'));
+        airlockItem.installed = false;
+        airlockItem.enabled = false;
+        airlockItem.compatibility = 'missing';
+        storage.set('dinwlooc.security-officer.overview.v2', JSON.stringify(cachedBody));
+        let loaded3 = null;
+        const sandbox3 = { window: { __ModuleLoader__: { load(config) { loaded3 = config; } } }, localStorage };
+        vm.runInNewContext(code, sandbox3);
+        const client3 = loaded3.factory((name) => { if (name === 'react') return { ...reactStub, useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}] }; throw new Error('unexpected require ' + name); });
+        const slotCalls3 = [];
+        client3.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls3.push({ meta, component }); } } });
+        const serialized3 = JSON.stringify(slotCalls3.find((call) => call.meta.name === 'main').component({ t: (key) => (key === 'decisions.fallback' ? 'decisions.fallback {state}' : key) }));
+        assert.equal(serialized3.includes('decisions.fallback'), false);
+        assert.equal(serialized3.includes('anomalies.privacyBadge'), true);
     });
 
     await test('collectRuntimeHealth classifies fiber states and keeps transition history', () => {

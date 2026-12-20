@@ -56,7 +56,7 @@ DeepSeek Harness 的插件安全官：以只读能力审计为基础，向操作
 | `scanExtensions` | `[".js",".cjs",".mjs",".ts"]` | 视为源码的文件后缀 |
 | `profile` | `""` | 环境变量未指定 profile 时要扫描的 profile 名 |
 | `includePrerelease` | `false` | 更新选版是否允许预发布版本 |
-| `updateCheckTtlSeconds` | `60` | 主页自动检查更新版本的缓存有效期；0 表示关闭自动检查 |
+| `updateCheckTtlSeconds` | `1800` | 主页自动检查更新版本的缓存有效期；0 表示关闭自动检查 |
 | `riskWeights` | `{fs:1, env:1, shell:6, eval:8, network:{local:1, intranet:1, common:2, update:2, remote:4, unknown:3}, hostError:8}` | 低/高风险分权重；可只传部分字段，会与默认值合并；每项取 0–100 |
 | `watchedPlugins` | 安全插件包名列表 | 统一检查中报告安装/启用状态的插件名单 |
 

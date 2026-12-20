@@ -15,7 +15,7 @@ export const DEFAULTS = Object.freeze({
     scanExtensions: Object.freeze(['.js', '.cjs', '.mjs', '.ts']),
     profile: '',
     includePrerelease: false,
-    updateCheckTtlSeconds: 60,
+    updateCheckTtlSeconds: 1800,
     riskWeights: DEFAULT_RISK_WEIGHTS,
     watchedPlugins: Object.freeze([
         'dsh-cert-mcp',
