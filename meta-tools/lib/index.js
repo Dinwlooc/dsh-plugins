@@ -113,7 +113,7 @@ export const Config = Schema.object({
     // Group → tool-name patterns, injected after a successful `skill` call (see lib/skill-visibility.js).
     skillVisibility: Schema.dict(Schema.array(Schema.string())).default({}),
     themes: Schema.dict(Schema.object({ taskTypes: Schema.array(Schema.string()) })).volatile(),
-    // v1.0.0: subagent transport provider used by meta_seat dispatch (OWLE dispatch, no preset mode).
+    // v1.0.0: subagent transport provider used by meta_seat dispatch (multi-agent collaboration dispatch, no preset mode).
     seatProvider: Schema.string().default("spawn"),
     // Business skill root for seat skill presets; relative paths resolve under `.dsh`.
     seatSkillsDir: Schema.string().default("business-skills"),

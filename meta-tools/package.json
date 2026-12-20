@@ -1,7 +1,7 @@
 {
     "name": "@dinwlooc/dsh-meta-tools",
     "version": "1.0.0",
-    "description": "Integrated meta-library tools for DeepSeek Harness (v1.0.0): routing + cold-start plan + provisioning, unified project routing declarations (meta_config), independent OWLE seat tool with ordered model candidates and parallel dispatch (meta_seat), prompt injection for the main agent and delegated children, and a vendored tool-search disclosure engine",
+    "description": "Integrated meta-library tools for DeepSeek Harness (v1.0.0): routing + cold-start plan + provisioning, unified project routing declarations (meta_config), independent seat tool with ordered model candidates and parallel dispatch (meta_seat), prompt injection for the main agent and delegated children, and a vendored tool-search disclosure engine",
     "author": "Dinwlooc",
     "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "meta-tools" },
     "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/meta-tools#readme",
@@ -48,6 +48,7 @@
         "locale/*.json",
         "icon.svg",
         "README.md",
+        "README.zh-CN.md",
         "LICENSE",
         "LICENSE.upstream",
         "THIRD_PARTY_NOTICES.md"

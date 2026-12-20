@@ -1,11 +1,11 @@
 /**
  * meta_seat — one independent seat tool (v1.0.0): browse, customize and dispatch.
  *
- * OWLE dispatch (inspired by dsh-plugin-subagent-director's model routing, but
- * without any preset director mode): the Leader dispatches seats through this
- * tool and accepts by OWLE criteria. A dispatch starts at candidate 0 by default,
- * or at `candidate` when rolling over after the default model fails; a failed
- * route/start rolls forward through the remaining candidates.
+ * Multi-agent collaboration dispatch (inspired by dsh-plugin-subagent-director's
+ * model routing, but without any preset director mode): the Leader dispatches
+ * seats through this tool and reviews their results. A dispatch starts at
+ * candidate 0 by default, or at `candidate` when rolling over after the default
+ * model fails; a failed route/start rolls forward through the remaining candidates.
  */
 import { join } from "node:path";
 import { libRoot, resolveRootCfg } from "./library.js";
@@ -73,13 +73,12 @@ export function createMetaSeatTool(ctx, cfg) {
         name: "meta_seat",
         description:
             "Browse, customize and dispatch registered seats (.dsh/meta/seats/<id>/). " +
-            "action=list (default) lists seats with ordered model candidates; action=show returns one seat and its prompt file; " +
-            "action=save creates/updates a custom seat (description, provider, models[{model,reasoning_effort,provider?}], tools whitelist, role, skills allowlist, skillUnlocks map, promptText); " +
-            "action=remove deletes a seat directory; " +
-            "action=dispatch sends a self-contained task to a seat worker under its seat-<id> preset and returns a reusable agentId (name/childId). " +
-            "Pass agentId on a later dispatch to continue that same seat session through sendMessage (OWLE same-Expert reuse) without starting a new activation. " +
-            "New-session dispatch accepts optional candidate (0-based index) to roll to a fallback model when the default fails; failed routes auto-roll forward through later candidates. " +
-            "Use run_in_background=true for parallel OWLE Worker dispatch; acceptance follows OWLE criteria and machine fixtures.",
+            "list (default) lists seats with ordered model candidates; show returns one seat and its prompt file; " +
+            "save creates/updates a custom seat (description, provider, models[{model,reasoning_effort,provider?}], tools whitelist, role, skills allowlist, skillUnlocks map, promptText); " +
+            "remove deletes a seat directory; " +
+            "dispatch sends a self-contained task to a seat worker under its seat-<id> preset and returns a reusable agentId (name/childId). " +
+            "Pass agentId on a later dispatch to continue the same seat session without starting a new activation. " +
+            "candidate selects a 0-based fallback model and failed routes roll forward; run_in_background=true runs parallel workers.",
         parameters: {
             type: "object",
             additionalProperties: false,
@@ -98,7 +97,7 @@ export function createMetaSeatTool(ctx, cfg) {
                 tools: { type: "array", items: { type: "string" }, description: "save: base tool whitelist exposed to the seat child via its seat-<id> preset." },
                 skills: { type: "array", items: { type: "string" }, description: "save: visible business-skill allowlist for this seat (kebab-case names under the configured seat skill root)." },
                 skillUnlocks: { type: "object", additionalProperties: { type: "array", items: { type: "string" } }, description: "save: map of business skill -> extra tool names it unlocks; only skills in skills are honored." },
-                role: { type: "string", enum: ["leader", "worker", "expert"], description: "save: optional OWLE role." },
+                role: { type: "string", enum: ["leader", "worker", "expert"], description: "save: optional seat role (leader, worker or expert)." },
                 think: { type: "boolean", description: "save: false closes thinking (reasoning effort off)." },
                 promptText: { type: "string", description: "save: replace the seat prompt file (SEAT.md) with this text." },
                 candidate: { type: "integer", minimum: 0, description: "dispatch: optional 0-based starting candidate index (use when the default seat model failed)." },
@@ -188,7 +187,7 @@ export function createMetaSeatTool(ctx, cfg) {
                 const continuationPrompt = () => "SEAT: " + id + "\n\n" + taskBody;
                 const signal = exec?.signal ?? new AbortController().signal;
 
-                // Reuse an existing seat session (OWLE: one Expert identity, continued by message).
+                // Reuse an existing seat session (continue the same seat identity by message).
                 if (reuseId !== "") {
                     if (typeof subagents.sendMessage !== "function") {
                         return fail("UNAVAILABLE", { hint: "host subagent service cannot continue an existing session (sendMessage missing)" });

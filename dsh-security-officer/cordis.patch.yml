@@ -1,0 +1,5 @@
+# dsh-security-officer bundle patch — inserts the security officer row into the profile tree.
+# Install: dsh plugin --profile desktop add link:<abs path of this directory>
+- insert:
+    - id: security-officer
+      name: '@dinwlooc/dsh-security-officer'

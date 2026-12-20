@@ -1,0 +1,830 @@
+// Fixtures for dsh-security-officer. Anchor: docs/plugin-rulebook.md 4.3 (positive + negative samples,
+// bad sample must fail) and rulebook 8.10 (config key changes behaviour, independent disable).
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { auditPackage, collectAudit, CATEGORIES } from '../audit.js';
+import { createDashboardActions, mountRoutes } from '../routes.js';
+import { collectRuntimeHealth, createTransitionTracker } from '../runtime.js';
+import { scanUpdates, applyUpdates, unifiedChecks, runSecurityUpdate } from '../update.js';
+import { DEFAULTS, createConfigState } from '../config.js';
+import { apply } from '../index.js';
+import { MESSAGES, render } from '../messages.js';
+import { computeRisk, riskLevelForCategory, validateRiskWeights, DEFAULT_RISK_WEIGHTS } from '../risk.js';
+import { buildReleaseNotes, compareVersions } from '../release-notes.js';
+
+let pass = 0;
+let fail = 0;
+async function test(name, fn) {
+    try {
+        await fn();
+        pass += 1;
+    } catch (error) {
+        fail += 1;
+        process.stderr.write('FAIL ' + name + ': ' + (error && error.stack ? error.stack : error) + '\n');
+    }
+}
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-security-officer-test-'));
+const savedEnv = { DSH_HOME: process.env.DSH_HOME, DSH_PROFILE_DIR: process.env.DSH_PROFILE_DIR, DSH_PROFILE: process.env.DSH_PROFILE };
+
+function write(file, text) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text, 'utf8');
+}
+function pkg(dir, name, body, extra = {}) {
+    write(path.join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', ...extra }, null, 2));
+    write(path.join(dir, 'index.js'), body);
+}
+
+try {
+    const good = path.join(tmp, 'good');
+    pkg(good, 'good-plugin', 'export const value = 1;\n');
+
+    const bad = path.join(tmp, 'bad');
+    pkg(bad, 'bad-plugin', [
+        "import fs from 'node:fs';",
+        "import cp from 'node:child_process';",
+        "export async function go() { return fetch('https://example.com'); }",
+        "export function env() { return process.env.SECRET; }",
+        "export function run() { cp.execSync('echo'); eval('1'); }",
+    ].join('\n'));
+    write(path.join(bad, 'node_modules', 'dep', 'index.js'), "fetch('https://hidden.example');\n");
+    write(path.join(bad, '.hidden.js'), "fetch('https://hidden.example');\n");
+
+    const many = path.join(tmp, 'many');
+    write(path.join(many, 'package.json'), JSON.stringify({ name: 'many-plugin', version: '1.0.0' }));
+    for (const name of ['a.js', 'b.js', 'c.js']) write(path.join(many, name), "fetch('https://example.com');\n");
+
+    const big = path.join(tmp, 'big');
+    write(path.join(big, 'package.json'), JSON.stringify({ name: 'big-plugin', version: '1.0.0' }));
+    write(path.join(big, 'index.js'), "fetch('x');\n" + 'x'.repeat(600));
+
+    const home = path.join(tmp, 'home');
+    const profileDir = path.join(home, 'profiles', 'testp');
+    const profileDeps = { '@test/good': '1.0.0', '@test/bad': '1.0.0', '@test/no-dsh': '1.0.0', '@test/missing': '1.0.0' };
+    write(path.join(profileDir, 'package.json'), JSON.stringify({ name: 'test-profile', dependencies: profileDeps }, null, 2));
+    pkg(path.join(profileDir, 'node_modules', '@test', 'good'), '@test/good', 'export const ok = true;\n', { dsh: { bundle: { patch: './cordis.patch.yml' } } });
+    pkg(path.join(profileDir, 'node_modules', '@test', 'bad'), '@test/bad', "import fs from 'node:fs';\nfetch('https://example.com');\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
+    pkg(path.join(profileDir, 'node_modules', '@test', 'no-dsh'), '@test/no-dsh', "fetch('x');\n");
+    pkg(path.join(profileDir, 'node_modules', 'dsh-score'), 'dsh-score', 'export const score = 1;\n', { author: { name: 'Score Author' } });
+
+    // Anchor: dsh-xray audit categories include network, shell, fs, env and eval.
+    await test('audit categories cover the five dsh-xray categories', () => {
+        assert.deepEqual(CATEGORIES.map((category) => category.id), ['network', 'shell', 'fs', 'env', 'eval']);
+    });
+
+    await test('good sample has no capability hits', () => {
+        const result = auditPackage(good, DEFAULTS);
+        assert.equal(result.scannedFiles, 1);
+        assert.deepEqual(result.categories, []);
+        assert.equal(result.truncated, false);
+    });
+
+    await test('bad sample reports all five categories with the offending file', () => {
+        const result = auditPackage(bad, DEFAULTS);
+        const ids = result.categories.map((category) => category.id).sort();
+        assert.deepEqual(ids, ['env', 'eval', 'fs', 'network', 'shell']);
+        for (const category of result.categories) {
+            assert.deepEqual(category.files, ['index.js']);
+            assert.equal(typeof category.label, 'string');
+        }
+    });
+
+    await test('node_modules and dot entries are excluded', () => {
+        const result = auditPackage(bad, DEFAULTS);
+        const network = result.categories.find((category) => category.id === 'network');
+        assert.deepEqual(network.files, ['index.js']);
+        assert.equal(result.scannedFiles, 1);
+    });
+
+    await test('category filter changes the reported categories', () => {
+        const result = auditPackage(bad, { ...DEFAULTS, categories: ['fs'] });
+        assert.deepEqual(result.categories.map((category) => category.id), ['fs']);
+    });
+
+    await test('maxHitsPerCategory bounds the evidence files', () => {
+        const result = auditPackage(many, { ...DEFAULTS, maxHitsPerCategory: 2 });
+        assert.equal(result.categories[0].files.length, 2);
+    });
+
+    await test('maxFiles bounds scanned files and flags truncation', () => {
+        const result = auditPackage(many, { ...DEFAULTS, maxFiles: 2 });
+        assert.equal(result.scannedFiles, 2);
+        assert.equal(result.truncated, true);
+    });
+
+    await test('maxFileBytes skips an oversized source file', () => {
+        const result = auditPackage(big, { ...DEFAULTS, maxFileBytes: 256 });
+        assert.deepEqual(result.categories, []);
+        const broad = auditPackage(big, DEFAULTS);
+        assert.deepEqual(broad.categories.map((category) => category.id), ['network']);
+    });
+
+    await test('explicit paths scope returns stable JSON-safe audit', () => {
+        const result = collectAudit({ paths: [good, bad], config: DEFAULTS, env: {} , now: new Date('2026-01-02T03:04:05.000Z') });
+        assert.equal(result.ok, true);
+        assert.equal(result.schema, 'dsh-security-officer/audit@1');
+        assert.equal(result.capturedAt, '2026-01-02T03:04:05.000Z');
+        assert.equal(result.plugins.length, 2);
+        assert.equal(result.plugins[0].name, 'good-plugin');
+        assert.equal(result.plugins[1].name, 'bad-plugin');
+        assert.deepEqual(JSON.parse(JSON.stringify(result)), result);
+    });
+
+    await test('profile scope scans dependencies carrying a dsh field', () => {
+        const saved = { home: process.env.DSH_HOME, dir: process.env.DSH_PROFILE_DIR, profile: process.env.DSH_PROFILE };
+        try {
+            process.env.DSH_HOME = home;
+            delete process.env.DSH_PROFILE_DIR;
+            delete process.env.DSH_PROFILE;
+            const result = collectAudit({ config: { ...DEFAULTS, profile: 'testp' }, env: process.env });
+            assert.equal(result.scope.kind, 'profile');
+            assert.equal(result.scope.profile, 'testp');
+            assert.equal(result.scope.source, 'config.profile');
+            assert.deepEqual(result.plugins.map((plugin) => plugin.name).sort(), ['@test/bad', '@test/good']);
+            assert.ok(result.warnings.includes('dependency not installed: @test/missing'));
+        } finally {
+            if (saved.home === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = saved.home;
+            if (saved.dir === undefined) delete process.env.DSH_PROFILE_DIR; else process.env.DSH_PROFILE_DIR = saved.dir;
+            if (saved.profile === undefined) delete process.env.DSH_PROFILE; else process.env.DSH_PROFILE = saved.profile;
+        }
+    });
+
+    await test('DSH_PROFILE_DIR env beats configured profile', () => {
+        const otherDir = path.join(home, 'profiles', 'other');
+        write(path.join(otherDir, 'package.json'), JSON.stringify({ name: 'other', dependencies: {} }));
+        const result = collectAudit({ config: { ...DEFAULTS, profile: 'testp' }, env: { DSH_HOME: home, DSH_PROFILE_DIR: otherDir } });
+        assert.equal(result.scope.profile, 'other');
+        assert.equal(result.scope.source, 'env:DSH_PROFILE_DIR');
+    });
+
+    await test('security_audit and security_officer_config register and audit works', async () => {
+        process.env.DSH_HOME = path.join(tmp, 'tool-home');
+        delete process.env.DSH_PROFILE_DIR;
+        delete process.env.DSH_PROFILE;
+        const registered = [];
+        const fakeCtx = {
+            tools: { register(definition) { registered.push(definition); return () => {}; } },
+            effect(fn) { fn(); },
+        };
+        apply(fakeCtx, {});
+        assert.deepEqual(registered.map((tool) => tool.name).sort(), ['security_audit', 'security_officer_config', 'security_officer_update']);
+        const audit = registered.find((tool) => tool.name === 'security_audit');
+        const result = await audit.execute({ paths: [good, bad] });
+        assert.equal(result.ok, true);
+        assert.deepEqual(result.plugins.map((plugin) => plugin.name), ['good-plugin', 'bad-plugin']);
+        assert.deepEqual(result.plugins[1].categories.map((category) => category.id).sort(), ['env', 'eval', 'fs', 'network', 'shell']);
+        const rendered = audit.output.render({}, result);
+        assert.equal(JSON.parse(rendered[0].text).schema, 'dsh-security-officer/audit@1');
+    });
+
+    await test('config list/set changes audit behaviour and writes persisted config', async () => {
+        process.env.DSH_HOME = path.join(tmp, 'config-home');
+        const state = createConfigState({}, process.env);
+        const registered = [];
+        const fakeCtx = {
+            tools: { register(definition) { registered.push(definition); return () => {}; } },
+            effect(fn) { fn(); },
+        };
+        apply(fakeCtx, {});
+        const configTool = registered.find((tool) => tool.name === 'security_officer_config');
+        const audit = registered.find((tool) => tool.name === 'security_audit');
+        const listed = await configTool.execute({ action: 'list' });
+        assert.equal(listed.ok, true);
+        const enabledField = listed.keys.find((field) => field.key === 'enabled');
+        assert.equal(enabledField.value, true);
+        assert.equal(enabledField.source, 'default');
+        const setHits = await configTool.execute({ action: 'set', key: 'maxHitsPerCategory', value: 1 });
+        assert.equal(setHits.ok, true);
+        assert.equal(setHits.source, 'persisted');
+        assert.ok(fs.existsSync(path.join(tmp, 'config-home', 'security-officer', 'config.json')));
+        const limited = await audit.execute({ paths: [many] });
+        assert.equal(limited.plugins[0].categories[0].files.length, 1);
+        const badRange = await configTool.execute({ action: 'set', key: 'maxHitsPerCategory', value: 101 });
+        assert.equal(badRange.ok, false);
+        const unknown = await configTool.execute({ action: 'set', key: 'nope', value: 1 });
+        assert.equal(unknown.ok, false);
+        assert.equal(state.config.enabled, true);
+        const off = await configTool.execute({ action: 'set', key: 'enabled', value: false });
+        assert.equal(off.ok, true);
+        const disabled = await audit.execute({ paths: [bad] });
+        assert.equal(disabled.ok, false);
+        assert.equal(disabled.disabled, true);
+        const backOn = await configTool.execute({ action: 'set', key: 'enabled', value: true });
+        assert.equal(backOn.ok, true);
+        const get = await configTool.execute({ action: 'get', key: 'enabled' });
+        assert.equal(get.key.value, true);
+        assert.equal(get.key.source, 'persisted');
+    });
+
+    await test('bad tool arguments are rejected with stable errors', async () => {
+        process.env.DSH_HOME = path.join(tmp, 'arg-home');
+        const registered = [];
+        apply({ tools: { register(definition) { registered.push(definition); return () => {}; } }, effect(fn) { fn(); } }, {});
+        const audit = registered.find((tool) => tool.name === 'security_audit');
+        const badCategories = await audit.execute({ paths: [good], categories: ['nope'] });
+        assert.equal(badCategories.ok, false);
+        assert.equal(badCategories.error, MESSAGES.invalidCategories);
+        const badPaths = await audit.execute({ paths: 'not-an-array' });
+        assert.equal(badPaths.ok, false);
+        const badMax = await audit.execute({ paths: [good], maxFiles: 0 });
+        assert.equal(badMax.ok, false);
+        assert.equal(render('x {a} {b}', { a: 1 }), 'x 1 {b}');
+    });
+
+    function fakeManager() {
+        const calls = [];
+        const bundles = [
+            { name: 'upd', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd@1.0.0' },
+            { name: 'gitpkg', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'git', source: 'gitpkg@1.0.0' },
+            { name: 'linked', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:D:\\tmp\\linked' },
+            { name: 'dsh-score', version: '0.2.40', enabled: true, installed: true, availability: 'profile', source: 'dsh-score@0.2.40' },
+        ];
+        return {
+            calls,
+            async listBundles() { return bundles; },
+            async listVersions(name) {
+                if (name === 'upd') {
+                    return {
+                        status: 'listed', installed: '1.0.0', registry: 'https://registry.example/', attempts: [], omitted: 0,
+                        versions: [
+                            { version: '2.0.0-beta.1', publishedAt: '2026-01-05T00:00:00Z', tags: ['next'], prerelease: true, bundle: true },
+                            { version: '1.5.0', publishedAt: '2026-01-04T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true },
+                            { version: '1.4.0', publishedAt: '2026-01-03T00:00:00Z', tags: [], prerelease: false, bundle: true },
+                            { version: '1.3.0', publishedAt: '2026-01-02T00:00:00Z', tags: [], prerelease: false, bundle: true, incompatible: { reason: 'engine' } },
+                            { version: '1.2.0', publishedAt: '2026-01-01T00:00:00Z', tags: [], prerelease: false, bundle: true, deprecated: 'old' },
+                        ],
+                    };
+                }
+                return { status: 'refused', problem: 'not-updatable', reason: 'no versions', attempts: [] };
+            },
+            async updateBundle(name, version, options) {
+                calls.push({ name, version, options });
+                return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied', stage: 'install', target: name, version } };
+            },
+        };
+    }
+
+    await test('scanUpdates delegates to host and picks the newest stable compatible version', async () => {
+        const manager = fakeManager();
+        const scan = await scanUpdates(manager, { includePrerelease: false });
+        assert.equal(scan.ok, true);
+        assert.equal(scan.schema, 'dsh-security-officer/update-scan@1');
+        const upd = scan.bundles.find((bundle) => bundle.name === 'upd');
+        assert.equal(upd.status, 'update-available');
+        assert.equal(upd.latest.version, '1.5.0');
+        assert.equal(upd.registry, 'https://registry.example/');
+        assert.equal(scan.bundles.find((bundle) => bundle.name === 'gitpkg').status, 'needs-spec');
+        assert.equal(scan.bundles.find((bundle) => bundle.name === 'linked').status, 'not-updatable');
+        assert.deepEqual(scan.summary, { totalBundles: 4, updatable: 2, updateAvailable: 1, upToDate: 0, refused: 0, needsSpec: 1, skipped: 2 });
+        const pre = await scanUpdates(manager, { includePrerelease: true });
+        assert.equal(pre.bundles.find((bundle) => bundle.name === 'upd').latest.version, '2.0.0-beta.1');
+    });
+
+    await test('applyUpdates calls host updateBundle only for update-available targets', async () => {
+        const manager = fakeManager();
+        const scan = await scanUpdates(manager, {});
+        const applied = await applyUpdates(manager, scan);
+        assert.equal(applied.ok, true);
+        assert.deepEqual(manager.calls, [{ name: 'upd', version: '1.5.0', options: { registry: 'https://registry.example/' } }]);
+        assert.equal(applied.summary.updated, 1);
+        assert.equal(applied.summary.failed, 0);
+        assert.equal(applied.updates[0].application, 'applied');
+        assert.equal(JSON.stringify(applied).includes('undefined'), false);
+    });
+
+    await test('full update runs scan, host update and unified checks with integration status', async () => {
+        const manager = fakeManager();
+        const runtimeSample = { schema: 'dsh-security-officer/runtime-health@1', capturedAt: '2026-01-02T03:04:05.000Z', healthy: ['a'], waiting: [], unhealthy: [], stopped: [], summary: { plugins: 1, fibers: 1, healthy: 1, waiting: 0, unhealthy: 0, stopped: 0 } };
+        const checks = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-score', 'dsh-defend'] },
+            env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
+            runtimeProvider: () => runtimeSample,
+        });
+        assert.equal(checks.runtime.summary.healthy, 1);
+        assert.equal(checks.ok, true);
+        assert.equal(checks.host.summary.bundles, 4);
+        assert.equal(checks.integrations.find((item) => item.name === 'dsh-score').installed, true);
+        assert.equal(checks.integrations.find((item) => item.name === 'dsh-defend').installed, false);
+        assert.equal(checks.inventory.length, 4);
+        assert.equal(checks.inventory.find((item) => item.name === 'upd').update, 'registry');
+        assert.equal(checks.inventory.find((item) => item.name === 'dsh-score').installed, true);
+        assert.equal(checks.inventory.find((item) => item.name === 'dsh-score').sourceKind, 'npm');
+        assert.equal(checks.inventory.find((item) => item.name === 'dsh-score').author, 'Score Author');
+        assert.equal(checks.inventory.find((item) => item.name === 'linked').sourceKind, 'local');
+        assert.ok(checks.capabilities.scannedPlugins.includes('@test/bad'));
+        assert.ok(checks.capabilities.findings.some((finding) => finding.name === '@test/bad'));
+        const badFinding = checks.capabilities.findings.find((finding) => finding.name === '@test/bad');
+        const riskById = Object.fromEntries(badFinding.categories.map((category) => [category.id, category.risk]));
+        assert.equal(riskById.network, 'high');
+        assert.equal(riskById.fs, 'low');
+        assert.equal(riskLevelForCategory({ id: 'shell', files: [] }, '', DEFAULTS.riskWeights), 'high');
+        assert.equal(riskLevelForCategory({ id: 'eval', files: [] }, '', DEFAULTS.riskWeights), 'high');
+        assert.equal(riskLevelForCategory({ id: 'env', files: [] }, '', DEFAULTS.riskWeights), 'low');
+        const full = await runSecurityUpdate({
+            action: 'full', pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-score'] },
+            env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
+        });
+        assert.equal(full.ok, true);
+        assert.equal(full.schema, 'dsh-security-officer/security-update@1');
+        assert.equal(full.updates.summary.updated, 1);
+        assert.equal(full.checks.integrations.length, 1);
+        assert.equal(JSON.stringify(full).includes('undefined'), false);
+    });
+
+    await test('security_officer_update handles missing host service and invalid actions', async () => {
+        const registered = [];
+        const fakeCtx = {
+            tools: { register(definition) { registered.push(definition); return () => {}; } },
+            effect(fn) { fn(); },
+        };
+        apply(fakeCtx, {});
+        const updateTool = registered.find((tool) => tool.name === 'security_officer_update');
+        const missing = await updateTool.execute({ action: 'scan' });
+        assert.equal(missing.ok, false);
+        assert.equal(missing.error, MESSAGES.pluginManagerUnavailable);
+        const invalid = await updateTool.execute({ action: 'nope' });
+        assert.equal(invalid.ok, false);
+        assert.equal(invalid.error, MESSAGES.invalidUpdateAction.replace('{action}', 'nope'));
+        const manager = fakeManager();
+        const withService = [];
+        apply({ tools: { register(definition) { withService.push(definition); return () => {}; } }, effect(fn) { fn(); }, get(name) { return name === 'pluginManager' ? manager : undefined; } }, {});
+        const updateWithService = withService.find((tool) => tool.name === 'security_officer_update');
+        const scanResult = await updateWithService.execute({ action: 'scan' });
+        assert.equal(scanResult.ok, true);
+        assert.equal(scanResult.scan.bundles.find((bundle) => bundle.name === 'upd').latest.version, '1.5.0');
+    });
+
+
+    await test('dashboard routes serve overview and perform full update', async () => {
+        const manager = fakeManager();
+        const state = createConfigState({ profile: 'testp', watchedPlugins: ['dsh-score'] }, { DSH_HOME: home });
+        const scanState = { scan: null, checkedAt: 0 };
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const overviewRoute = registrations.find((entry) => entry.path === '/security-officer/api/overview');
+        const updateRoute = registrations.find((entry) => entry.path === '/security-officer/api/update');
+        assert.ok(overviewRoute && updateRoute);
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const getRes = makeResponse();
+        await overviewRoute.handler({ method: 'GET' }, getRes);
+        const overview = JSON.parse(getRes.body);
+        assert.equal(getRes.statusCode, 200);
+        assert.equal(overview.schema, 'dsh-security-officer/overview@1');
+        assert.equal(overview.checks.ok, true);
+        assert.equal(overview.lastUpdate, null);
+        assert.equal(overview.checks.inventory.find((item) => item.name === 'linked').updateAvailable, false);
+        assert.equal(overview.versionScan.ttlSeconds, 60);
+        if (scanState.pending) await scanState.pending;
+        const refreshedRes = makeResponse();
+        await overviewRoute.handler({ method: 'GET' }, refreshedRes);
+        const refreshed = JSON.parse(refreshedRes.body);
+        assert.equal(refreshed.checks.inventory.find((item) => item.name === 'upd').updateAvailable, true);
+        assert.equal(refreshed.checks.inventory.find((item) => item.name === 'upd').latestVersion, '1.5.0');
+        const postRes2 = makeResponse();
+        const postReq2 = Readable.from([Buffer.from(JSON.stringify({ action: 'full' }))]);
+        postReq2.method = 'POST';
+        await updateRoute.handler(postReq2, postRes2);
+        const afterFullRes = makeResponse();
+        await overviewRoute.handler({ method: 'GET' }, afterFullRes);
+        const afterFull = JSON.parse(afterFullRes.body);
+        assert.equal(afterFull.checks.inventory.find((item) => item.name === 'upd').updateAvailable, false);
+        const postReq = Readable.from([Buffer.from(JSON.stringify({ action: 'full' }))]);
+        postReq.method = 'POST';
+        const postRes = makeResponse();
+        await updateRoute.handler(postReq, postRes);
+        const full = JSON.parse(postRes.body);
+        assert.equal(postRes.statusCode, 200);
+        assert.equal(full.ok, true);
+        assert.equal(full.updates.summary.updated, 1);
+        const afterRes = makeResponse();
+        await overviewRoute.handler({ method: 'GET' }, afterRes);
+        assert.equal(JSON.parse(afterRes.body).lastUpdate.action, 'full');
+        const badRes = makeResponse();
+        await overviewRoute.handler({ method: 'POST' }, badRes);
+        assert.equal(badRes.statusCode, 405);
+    });
+
+    await test('client module registers the Security Officer conversation view tab', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        let loaded = null;
+        vm.runInNewContext(code, { window: { __ModuleLoader__: { load(config) { loaded = config; } } } });
+        assert.equal(loaded.id, '@dinwlooc/dsh-security-officer');
+        const reactStub = { createElement: (...args) => args, useState: () => [], useEffect: () => {}, useCallback: (fn) => fn };
+        const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        assert.equal(typeof client.apply, 'function');
+        assert.deepEqual(Array.from(client.inject), ['slots', 'locale']);
+        const slotCalls = [];
+        const localeCalls = [];
+        client.apply({
+            effect(fn) { fn(); },
+            locale: { register(ns, dictionaries) { localeCalls.push({ ns, dictionaries }); }, bind() { return (key) => key; } },
+            slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } },
+        });
+        assert.equal(localeCalls[0].ns, 'security-officer');
+        assert.ok(localeCalls[0].dictionaries.zh && localeCalls[0].dictionaries.en);
+        assert.equal(slotCalls.length, 1);
+        assert.equal(slotCalls[0].meta.name, 'conversation.view');
+        assert.equal(slotCalls[0].meta.id, 'security-officer');
+        assert.equal(slotCalls[0].meta.label(), 'view.label');
+        assert.equal(typeof slotCalls[0].component, 'function');
+    });
+
+
+    await test('client renders the cached overview before the network refresh finishes', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        const cachedBody = {
+            ok: true,
+            schema: 'dsh-security-officer/overview@1',
+            capturedAt: '2026-01-02T03:04:05.000Z',
+            checks: {
+                ok: true,
+                capabilities: {
+                    summary: { plugins: 1, scannedFiles: 1, categories: {} },
+                    scannedPlugins: ['p'],
+                    findings: [{ name: 'p', version: '1', dir: '.', categories: [{ id: 'network', files: ['a.js'] }] }],
+                },
+                host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
+                integrations: [{ name: 'dsh-dashcam', installed: true, enabled: true, version: '2.2.0', compatibility: 'compatible', mode: 'suggested', adapter: { capability: 'ledger', surface: 'routes+overlay' } }, { name: 'dsh-score', installed: true, enabled: true, version: '0.2.39', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools' }, data: { available: true, count: 1, latest: { target: 'demo-pkg', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } }] } }],
+                inventory: [{ name: 'demo-plugin', version: '1.0.0', installed: true, enabled: true, sourceKind: 'local', availability: 'profile' }],
+                runtime: null,
+                risk: { schema: 'dsh-security-officer/risk@1', low: { score: 2, counts: {} }, high: { score: 18, counts: {} }, total: 20, counts: { network: { local: 0, intranet: 1, common: 2, update: 0, remote: 4, unknown: 1 } } },
+                decisions: [{ packageName: 'demo-pkg', version: '1.2.3', score: 72, level: 'review', reasons: ['scanner missing'], enabled: false }],
+            },
+            lastUpdate: null,
+            versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(cachedBody)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        let loaded = null;
+        const sandbox = { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage };
+        vm.runInNewContext(code, sandbox);
+        const reactStub = {
+            createElement: (...args) => args,
+            useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+            useEffect: () => {},
+            useCallback: (fn) => fn,
+        };
+        const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const slotCalls = [];
+        client.apply({
+            effect(fn) { fn(); },
+            locale: { register() {}, bind() { return (key) => key; } },
+            slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } },
+        });
+        const tree = slotCalls[0].component({ t: (key) => key });
+        const serialized = JSON.stringify(tree);
+        assert.ok(serialized.includes('pulse.title'));
+        assert.ok(serialized.includes('status.refreshing'));
+        assert.ok(serialized.includes('pulse.lowRisk'));
+        assert.ok(serialized.includes('pulse.highRisk'));
+        assert.ok(serialized.includes('"score":18'));
+        assert.ok(serialized.includes('integrations.role.ledger'));
+        assert.ok(serialized.includes('integrations.role.quality'));
+        assert.ok(serialized.includes('integrations.suggested.title'));
+        assert.ok(serialized.includes('integrations.data.score'));
+        assert.ok(serialized.includes('so-dim-chart'));
+        assert.ok(serialized.includes('score.dim.install'));
+        assert.ok(serialized.includes('pulse.networkBreakdown'));
+        assert.ok(serialized.includes('inventory.stats'));
+        assert.ok(serialized.includes('decisions.title'));
+        assert.ok(serialized.includes('decisions.confirm'));
+        assert.equal(serialized.includes('integrations.redirect.dashcam'), false);
+    });
+
+    await test('collectRuntimeHealth classifies fiber states and keeps transition history', () => {
+        const registry = new Map([
+            ['a', { name: 'healthy-plugin', callback: { inject: ['tools'] }, fibers: [{ uid: 1, state: 2 }] }],
+            ['b', { name: 'waiting-plugin', callback: { inject: ['network'] }, fibers: [{ uid: 2, state: 0 }] }],
+            ['c', { name: 'failed-plugin', callback: { inject: [] }, fibers: [{ uid: 3, state: 3 }] }],
+            ['d', { name: 'errored-plugin', callback: { inject: [] }, fibers: [{ uid: 4, state: 2, error: 'boom' }] }],
+            ['e', { name: 'disposed-plugin', callback: { inject: [] }, fibers: [{ uid: 5, state: 4 }] }],
+            ['f', { name: 'loading-plugin', callback: { inject: [] }, fibers: [{ uid: 6, state: 1 }] }],
+            ['g', { name: '', callback: { inject: [] }, fibers: [{ uid: 7, state: 2 }] }],
+        ]);
+        const transitions = new Map([['failed-plugin', [{ state: 'FAILED', at: 1 }]]]);
+        const result = collectRuntimeHealth({ registry }, transitions, new Date('2026-01-02T03:04:05.000Z'));
+        assert.equal(result.schema, 'dsh-security-officer/runtime-health@1');
+        assert.equal(result.capturedAt, '2026-01-02T03:04:05.000Z');
+        assert.deepEqual(result.healthy, ['healthy-plugin']);
+        assert.deepEqual(result.waiting.map((item) => item.name), ['waiting-plugin', 'loading-plugin']);
+        assert.deepEqual(result.waiting[0].inject, ['network']);
+        assert.deepEqual(result.unhealthy.map((item) => item.name), ['failed-plugin', 'errored-plugin']);
+        assert.equal(result.unhealthy[0].transitions.length, 1);
+        assert.deepEqual(result.stopped, ['disposed-plugin']);
+        assert.deepEqual(result.summary, { plugins: 6, fibers: 6, healthy: 1, waiting: 2, unhealthy: 2, stopped: 1 });
+        assert.equal(JSON.stringify(result).includes('undefined'), false);
+    });
+
+    await test('transition tracker keeps a bounded ring buffer and disposes its listener', () => {
+        let handler = null;
+        let disposed = 0;
+        const tracker = createTransitionTracker({ on(event, fn) { assert.equal(event, 'internal/status'); handler = fn; return () => { disposed += 1; }; } }, 2);
+        handler({ name: 'p', state: 0 });
+        handler({ name: 'p', state: 1 });
+        handler({ name: 'p', state: 2 });
+        assert.deepEqual(Array.from(tracker.transitions.get('p')).map((item) => item.state), ['LOADING', 'ACTIVE']);
+        assert.equal(tracker.transitions.get('p').length, 2);
+        tracker.dispose();
+        assert.equal(disposed, 1);
+        assert.equal(tracker.transitions.size, 0);
+        const noListener = createTransitionTracker({});
+        assert.equal(noListener.transitions.size, 0);
+        noListener.dispose();
+    });
+
+
+    await test('inventory classifies official, npm author and local sources', async () => {
+        write(path.join(profileDir, 'node_modules', 'author-a-plugin', 'package.json'), JSON.stringify({ name: 'author-a-plugin', version: '1.0.0', author: 'Author A <a@example.com>' }));
+        const manager = {
+            async listBundles() {
+                return [
+                    { name: '@deepseek-ai/dsh-base', version: '0.3.0', enabled: true, installed: false, availability: 'installation', official: false, rows: [], error: null },
+                    { name: 'author-a-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'author-a-plugin@1.0.0', rows: [], error: null },
+                    { name: 'linked-plugin', version: '0.1.0', enabled: true, installed: true, availability: 'profile', source: '@scope/linked@link:C:\\tmp\\linked', rows: [], error: null },
+                    { name: 'unknown-author-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'unknown-author-plugin@1.0.0', rows: [], error: null },
+                    { name: '@scope/noauthor-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: '@scope/noauthor-plugin@1.0.0', rows: [], error: null },
+                ];
+            },
+        };
+        const result = await unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'testp', watchedPlugins: [] }, env: { DSH_HOME: home, DSH_PROFILE: 'testp' } });
+        const byName = Object.fromEntries(result.inventory.map((item) => [item.name, item]));
+        assert.equal(byName['@deepseek-ai/dsh-base'].sourceKind, 'official');
+        assert.equal(byName['author-a-plugin'].sourceKind, 'npm');
+        assert.equal(byName['author-a-plugin'].author, 'Author A');
+        assert.equal(byName['linked-plugin'].sourceKind, 'local');
+        assert.equal(byName['unknown-author-plugin'].sourceKind, 'npm');
+        assert.equal(byName['unknown-author-plugin'].author, null);
+        assert.equal(byName['@scope/noauthor-plugin'].author, '@scope');
+    });
+
+
+    await test('updateCheckTtlSeconds=0 disables automatic version scan on overview', async () => {
+        const manager = fakeManager();
+        let listed = 0;
+        const original = manager.listVersions;
+        manager.listVersions = async (name) => { listed += 1; return original(name); };
+        const state = createConfigState({ profile: 'testp', updateCheckTtlSeconds: 0 }, { DSH_HOME: home });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
+        const overview = await actions.overview();
+        assert.equal(listed, 0);
+        assert.equal(overview.checks.inventory.find((item) => item.name === 'upd').updateAvailable, false);
+    });
+
+    await test('weighted risk splits low and high scores and weights host errors separately', () => {
+        const findings = [{
+            name: 'bad-plugin',
+            dir: bad,
+            categories: [
+                { id: 'network', files: ['index.js'] },
+                { id: 'shell', files: ['index.js'] },
+                { id: 'fs', files: ['index.js'] },
+                { id: 'env', files: ['index.js'] },
+                { id: 'eval', files: ['index.js'] },
+            ],
+        }];
+        const risk = computeRisk({ findings, errors: [] });
+        assert.equal(risk.schema, 'dsh-security-officer/risk@1');
+        assert.equal(risk.counts.fs, 1);
+        assert.equal(risk.counts.env, 1);
+        assert.equal(risk.counts.shell, 1);
+        assert.equal(risk.counts.eval, 1);
+        assert.equal(risk.counts.network.remote, 1);
+        assert.equal(risk.low.score, 1 + 1);
+        assert.equal(risk.high.score, 6 + 8 + 4);
+        assert.equal(risk.total, 20);
+        const withErrors = computeRisk({ findings, errors: [{ name: 'x', error: {} }, { name: 'y', error: {} }] });
+        assert.equal(withErrors.hostErrors, 2);
+        assert.equal(withErrors.low.score, 2);
+        assert.equal(withErrors.high.score, 18 + 2 * 8);
+        const light = computeRisk({ findings: [{ name: 'fs-only', dir: good, categories: [{ id: 'fs', files: ['index.js'] }] }], errors: [] });
+        assert.equal(light.low.score, 1);
+        assert.equal(light.high.score, 0);
+    });
+
+    await test('network findings are classified by purpose and weighted separately', () => {
+        const netDir = path.join(tmp, 'net-purpose');
+        write(path.join(netDir, 'local.js'), "fetch('http://localhost:3000/data');\n");
+        write(path.join(netDir, 'intranet.js'), "fetch('http://192.168.1.10/api');\n");
+        write(path.join(netDir, 'common.js'), "fetch('https://api.openai.com/v1/models');\n");
+        write(path.join(netDir, 'update.js'), "fetch('https://registry.npmjs.org/pkg');\n");
+        write(path.join(netDir, 'remote.js'), "fetch('https://example.com/api');\n");
+        write(path.join(netDir, 'unknown.js'), "fetch(endpoint);\n");
+        const findings = [
+            { name: 'local-net', dir: netDir, categories: [{ id: 'network', files: ['local.js'] }] },
+            { name: 'intranet-net', dir: netDir, categories: [{ id: 'network', files: ['intranet.js'] }] },
+            { name: 'common-net', dir: netDir, categories: [{ id: 'network', files: ['common.js'] }] },
+            { name: 'update-net', dir: netDir, categories: [{ id: 'network', files: ['update.js'] }] },
+            { name: 'remote-net', dir: netDir, categories: [{ id: 'network', files: ['remote.js'] }] },
+            { name: 'unknown-net', dir: netDir, categories: [{ id: 'network', files: ['unknown.js'] }] },
+        ];
+        const risk = computeRisk({ findings, errors: [] });
+        assert.deepEqual(risk.counts.network, { local: 1, intranet: 1, common: 1, update: 1, remote: 1, unknown: 1 });
+        assert.equal(risk.low.score, 1 + 1 + 2 + 2);
+        assert.equal(risk.high.score, 4 + 3);
+        assert.equal(risk.total, 13);
+    });
+
+    await test('riskWeights is configurable, validated and reflected in unified checks', async () => {
+        const state = createConfigState({ profile: 'testp', watchedPlugins: [] }, { DSH_HOME: home });
+        assert.equal(state.config.riskWeights.fs, DEFAULT_RISK_WEIGHTS.fs);
+        const set = state.set('riskWeights', { fs: 0, shell: 10, network: { local: 0 } });
+        assert.equal(set.ok, true);
+        assert.equal(state.config.riskWeights.fs, 0);
+        assert.equal(state.config.riskWeights.shell, 10);
+        assert.equal(state.config.riskWeights.network.local, 0);
+        assert.equal(state.config.riskWeights.network.remote, DEFAULT_RISK_WEIGHTS.network.remote);
+        assert.equal(state.set('riskWeights', { network: { remote: 101 } }).ok, false);
+        assert.equal(state.set('riskWeights', { nope: 1 }).ok, false);
+        assert.equal(state.set('riskWeights', 5).ok, false);
+        assert.equal(validateRiskWeights({ eval: 12 }).value.eval, 12);
+        const checks = await unifiedChecks({ pluginManager: fakeManager(), config: state.config, env: { DSH_HOME: home, DSH_PROFILE: 'testp' } });
+        assert.equal(checks.risk.schema, 'dsh-security-officer/risk@1');
+        assert.deepEqual(checks.risk, computeRisk({ findings: checks.capabilities.findings, errors: checks.host.errors, weights: state.config.riskWeights }));
+        assert.ok(checks.risk.total > 0);
+        assert.equal(JSON.stringify(checks).includes('undefined'), false);
+    });
+
+    await test('overview returns local checks before a slow version scan finishes', async () => {
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        const manager = fakeManager();
+        const original = manager.listVersions;
+        let listed = 0;
+        manager.listVersions = async (name) => { listed += 1; if (listed === 1) await gate; return original(name); };
+        const state = createConfigState({ profile: 'testp', watchedPlugins: [] }, { DSH_HOME: home });
+        const scanState = { scan: null, checkedAt: 0 };
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState });
+        const startedAt = Date.now();
+        const first = await actions.overview();
+        assert.ok(Date.now() - startedAt < 1000);
+        assert.equal(first.ok, true);
+        assert.equal(first.versionScan.pending, true);
+        assert.equal(first.checks.inventory.find((item) => item.name === 'upd').updateAvailable, false);
+        assert.ok(listed >= 1);
+        const pending = scanState.pending;
+        assert.ok(pending);
+        release();
+        await pending;
+        const second = await actions.overview();
+        assert.equal(second.versionScan.pending, false);
+        assert.equal(second.checks.inventory.find((item) => item.name === 'upd').updateAvailable, true);
+        assert.equal(second.checks.inventory.find((item) => item.name === 'upd').latestVersion, '1.5.0');
+    });
+
+    await test('integration matrix probes thin adapters and reports compatibility', async () => {
+        const manager = {
+            async listBundles() {
+                return [
+                    { name: 'dsh-defend', version: '0.5.3', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'dsh-dashcam', version: '2.2.0', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'dsh-score', version: '0.2.40', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'dsh-cert-mcp', version: '0.2.24', enabled: false, installed: true, availability: 'profile' },
+                    { name: 'demo-pkg', version: '1.2.3', enabled: false, installed: true, availability: 'profile' },
+                ];
+            },
+        };
+        const runtimeSample = { healthy: ['dsh-defend', 'dsh-plugin-airlock', 'dsh-dashcam-host', 'dsh-score', 'security-officer'], waiting: [], unhealthy: [], stopped: [], summary: {} };
+        write(path.join(profileDir, '.airlock', 'ledger.json'), JSON.stringify({ version: 1, approved: { a: {}, b: {} } }));
+        write(path.join(profileDir, '.airlock', 'reports', 'scan.json'), JSON.stringify({
+            packageName: 'demo-pkg', version: '1.2.3', score: 72, level: 'review', checkedAt: '2026-01-02T00:00:00Z', reasons: [{ en: 'missing scanner' }],
+            checks: [
+                { id: 'osv-scanner', name: 'OSV-Scanner', status: 'clean', detail: '' },
+                { id: 'trivy', name: 'Trivy', status: 'unavailable', detail: 'trivy was not found' },
+            ],
+        }));
+        write(path.join(home, 'storages', 'score.json'), JSON.stringify({ tables: { scores: { sc_demo: { scoreId: 'sc_demo', target: { kind: 'npm', spec: 'demo-pkg' }, scoredAt: '2026-01-02T03:00:00Z', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } } } } }));
+        write(path.join(profileDir, 'node_modules', 'dsh-cert-mcp', 'data', 'attestations.json'), JSON.stringify({ generatedAt: '2026-01-01', entries: [{ grade: 'A' }, { grade: 'B' }, { grade: 'A' }] }));
+        const defendService = { scan() {}, registerScanner() {}, rulePackVersion: '1.0.0', scannerIds: ['custom'] };
+        const airlockService = { registerScanner() {} };
+        const watchedPlugins = ['dsh-defend', 'dsh-plugin-airlock', 'dsh-dashcam', 'dsh-score', 'dsh-cert-mcp', 'dsh-unknown'];
+        const checks = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'testp', watchedPlugins },
+            env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
+            runtimeProvider: () => runtimeSample,
+            serviceProbe: (name) => (name === 'defend' ? defendService : name === 'airlock' ? airlockService : undefined),
+        });
+        const byName = Object.fromEntries(checks.integrations.map((item) => [item.name, item]));
+        assert.equal(byName['dsh-defend'].compatibility, 'compatible');
+        assert.equal(byName['dsh-defend'].mode, 'matrix');
+        assert.equal(byName['dsh-defend'].data.rulePackVersion, '1.0.0');
+        assert.equal(byName['dsh-defend'].data.scannerIds.length, 1);
+        assert.deepEqual(byName['dsh-defend'].adapter.tools, ['defend_report']);
+        assert.equal(byName['dsh-defend'].probe.name, 'defend');
+        assert.equal(byName['dsh-defend'].probe.rulePackVersion, '1.0.0');
+        assert.equal(byName['dsh-plugin-airlock'].compatibility, 'compatible');
+        assert.equal(byName['dsh-plugin-airlock'].adapter.slots.length, 6);
+        assert.equal(byName['dsh-plugin-airlock'].data.available, true);
+        assert.equal(byName['dsh-plugin-airlock'].data.totalScanners, 2);
+        assert.equal(byName['dsh-plugin-airlock'].data.readyScanners, 1);
+        assert.equal(byName['dsh-plugin-airlock'].data.missing[0].name, 'Trivy');
+        assert.equal(byName['dsh-plugin-airlock'].data.latestReport.packageName, 'demo-pkg');
+        assert.equal(byName['dsh-dashcam'].compatibility, 'compatible');
+        assert.equal(byName['dsh-dashcam'].mode, 'suggested');
+        assert.equal(byName['dsh-dashcam'].adapter.redirect, undefined);
+        assert.equal(byName['dsh-score'].compatibility, 'compatible');
+        assert.equal(byName['dsh-score'].mode, 'matrix');
+        assert.equal(byName['dsh-score'].data.count, 1);
+        assert.equal(byName['dsh-score'].data.latest.target, 'demo-pkg');
+        assert.equal(byName['dsh-score'].data.latest.grade, 'A');
+        assert.equal(byName['dsh-score'].data.scores.length, 1);
+        assert.equal(byName['dsh-score'].data.scores[0].dimensions.install.score, 90);
+        assert.equal(byName['dsh-score'].data.scores[0].dimensions.compliance.status, 'pass');
+        assert.equal(byName['dsh-cert-mcp'].mode, 'matrix');
+        assert.equal(byName['dsh-cert-mcp'].data.entries, 3);
+        assert.equal(byName['dsh-cert-mcp'].data.grades.A, 2);
+        assert.equal(byName['dsh-cert-mcp'].compatibility, 'disabled');
+        assert.equal(byName['dsh-cert-mcp'].probe, null);
+        assert.equal(byName['dsh-unknown'].compatibility, 'missing');
+        assert.equal(byName['dsh-unknown'].mode, 'suggested');
+        assert.equal(checks.decisions.length, 1);
+        assert.equal(checks.decisions[0].packageName, 'demo-pkg');
+        assert.equal(checks.decisions[0].level, 'review');
+        assert.equal(checks.decisions[0].enabled, false);
+        const mismatch = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-defend'] },
+            env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
+            runtimeProvider: () => runtimeSample,
+            serviceProbe: () => ({ scan() {} }),
+        });
+        assert.equal(mismatch.integrations[0].compatibility, 'mismatch');
+        assert.deepEqual(mismatch.integrations[0].probe.missingMethods, ['registerScanner']);
+        assert.equal(JSON.stringify(checks).includes('undefined'), false);
+    });
+
+    await test('release notes keep the latest entry and flag risk-related updates', async () => {
+        const cacheFile = path.join(tmp, 'rn-cache.json');
+        const releases = [
+            { tag_name: 'dsh-v1.0.0', published_at: '2026-01-01T00:00:00Z', body: '- Initial release\n- Stable baseline' },
+            { tag_name: 'dsh-v1.2.0', published_at: '2026-01-03T00:00:00Z', body: '- Breaking change: config moved\n- Security fix for CVE-2026-0001\n- Add dashboard card' },
+        ];
+        let fetches = 0;
+        const fetchImpl = async () => { fetches += 1; return { ok: true, status: 200, json: async () => releases }; };
+        const first = await buildReleaseNotes({ current: '1.0.0', cacheFile, fetchImpl, now: 1000 });
+        assert.equal(first.schema, 'dsh-security-officer/release-notes@1');
+        assert.equal(first.newest, '1.2.0');
+        assert.equal(first.behind, 1);
+        assert.equal(first.entries.length, 1);
+        assert.equal(first.entries[0].tag, '1.2.0');
+        assert.equal(first.latest.tag, '1.2.0');
+        assert.equal(first.entries[0].risk.level, 'high');
+        assert.equal(first.riskUpdates.count, 2);
+        assert.deepEqual(first.riskUpdates.releases, ['1.2.0']);
+        const cached = await buildReleaseNotes({ current: '1.2.0', cacheFile, fetchImpl, now: 2000 });
+        assert.equal(fetches, 1);
+        assert.equal(cached.cached, true);
+        assert.equal(cached.upToDate, true);
+        assert.equal(cached.behind, 0);
+        assert.equal(cached.entries.length, 1);
+        assert.equal(cached.entries[0].tag, '1.2.0');
+        assert.equal(cached.latest.tag, '1.2.0');
+        assert.equal(cached.riskUpdates.count, 2);
+        const gap = await buildReleaseNotes({ current: '1.0.0', cacheFile, fetchImpl, now: 3000, force: true });
+        assert.equal(fetches, 2);
+        assert.equal(gap.entries[0].tag, '1.2.0');
+        assert.ok(compareVersions('1.2.0', '1.1.0') > 0);
+    });
+
+    await test('scanUpdates checks npm sources first and reports progressive results', async () => {
+        const calls = [];
+        const manager = {
+            async listBundles() {
+                return [
+                    { name: 'official-bundle', version: '1.0.0', enabled: true, installed: false, availability: 'installation', official: false, update: 'registry', rows: [] },
+                    { name: 'npm-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'npm-plugin@1.0.0', update: 'registry', rows: [] },
+                ];
+            },
+            async listVersions(name) {
+                calls.push(name);
+                return { status: 'listed', installed: '1.0.0', registry: 'https://registry.example/', attempts: [], versions: [{ version: '2.0.0', bundle: true }] };
+            },
+        };
+        const progress = [];
+        const scan = await scanUpdates(manager, { onProgress: (partial) => progress.push(partial.bundles.map((row) => row.name)) });
+        assert.deepEqual(calls, ['npm-plugin', 'official-bundle']);
+        assert.equal(scan.ok, true);
+        assert.equal(progress.length, 2);
+        assert.deepEqual(progress[0], ['npm-plugin']);
+        assert.equal(scan.summary.updateAvailable, 2);
+    });
+
+} finally {
+    for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+process.stdout.write(`RESULT security-officer: pass=${pass} fail=${fail}\n`);
+process.exitCode = fail === 0 ? 0 : 1;

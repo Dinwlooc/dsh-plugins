@@ -211,7 +211,7 @@ export function createMetaRouteTool(ctx, cfg) {
                     routeMode: "type",
                     typePolicy: "reuse an existing taskType; register a new type only when no existing type fits",
                     seats: listSeats(base),
-                     // OWLE dispatch template. Copy it literally, one line per seat:
+                     // Multi-agent collaboration dispatch template. Copy it literally, one line per seat:
                      //   subagent(name=<seat.id>, agent_preset=seat-<seat.id>, provider=<seat.provider>, model=<seat.model>, prompt=<task>)
                      // agent_preset=seat-<id> is what makes seat.tools real: the plugin mounts
                      // one preset per seat whose plugin rows are exactly that list (TOOLING 6.4),
@@ -223,7 +223,7 @@ export function createMetaRouteTool(ctx, cfg) {
                      // no model field - so pass model=<seat.model> and
                      // reasoning_effort=<seat.think === false ? "off" : seat.reasoning_effort>
                      // (omit when neither applies).
-                    seatHint: "browse seats with meta_seat {action:'list'|'show'}; dispatch a seat worker with meta_seat {action:'dispatch', id, task, candidate?}. Candidate 0 is the default model; pass candidate=<index> to roll to a fallback candidate when the default fails (a failed route auto-rolls forward). The seat-<id> preset mounts the seat body and its tools whitelist; OWLE dispatch uses meta_seat and accepts by OWLE criteria.",
+                    seatHint: "browse seats with meta_seat {action:'list'|'show'}; dispatch a seat worker with meta_seat {action:'dispatch', id, task, candidate?}. Candidate 0 is the default model; pass candidate=<index> to roll to a fallback candidate when the default fails (a failed route auto-rolls forward). The seat-<id> preset mounts the seat body and its tools whitelist.",
                     knowledgeBase: KNOWLEDGE_BASE,
                     knowledgeHint: "knowledge articles are not listed here; after choosing a taskType, find them with grep or godot-files find",
                     ...(Object.keys(pcfg.taskTypeAliases ?? {}).length > 0 ? { taskTypeAliases: pcfg.taskTypeAliases } : {}),

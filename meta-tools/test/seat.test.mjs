@@ -28,7 +28,7 @@ assert.equal(readSeat(root, "high").text.trim(), "# H\nbody");
 assert.equal(readSeat(root, "aesthetic"), null);
 assert.equal(readSeat(root, "Bad Id"), null);
 
-// OWLE fields: role is enum-validated, tools is a filtered whitelist array,
+// Seat fields: role is enum-validated, tools is a filtered whitelist array,
 // think is boolean-only; invalid values read as "not provided".
 mkdirSync(join(root, "meta", "seats", "worker"), { recursive: true });
 writeFileSync(join(root, "meta", "seats", "worker", "seat.json"), JSON.stringify({ provider: "p", model: "m", role: "worker", tools: ["read", "write", "pwsh", "Bad TOOL"], think: false }));

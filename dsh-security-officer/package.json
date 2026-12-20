@@ -1,0 +1,60 @@
+{
+  "name": "@dinwlooc/dsh-security-officer",
+  "version": "0.1.15",
+  "description": "Read-only capability audit for DeepSeek Harness plugins: scans installed plugin sources for network, shell, filesystem, environment-variable and dynamic-code touchpoints; integrates the capability-audit approach from dsh-xray.",
+  "author": "Dinwlooc",
+  "keywords": [
+    "dsh-plugin",
+    "security",
+    "audit",
+    "capability-scan",
+    "supply-chain",
+    "guard"
+  ],
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "audit.js",
+    "config.js",
+    "update.js",
+    "runtime.js",
+    "risk.js",
+    "integrations.js",
+    "integration-data.js",
+    "release-notes.js",
+    "routes.js",
+    "messages.js",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "LICENSE.upstream",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "dsh-security-officer" },
+  "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/dsh-security-officer#readme",
+  "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
+  "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

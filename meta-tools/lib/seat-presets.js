@@ -17,7 +17,7 @@
  *   - the host `PresetDefinition` is { id, name?, description?, order?, plugins }
  *     only (dsh-agent-preset-registry 0.2.3-alpha.3), and no host package maps a
  *     preset to a model: a preset CANNOT state a model or a reasoning effort. The
- *     seat's provider/model/think therefore stay dispatch arguments (OWLE 3.25);
+ *     seat's provider/model/think therefore stay dispatch arguments;
  *   - the seat body (SEAT.md) is mounted as the preset persona prefix, so a child
  *     started under `seat-<id>` gets its unique prompt from the composition.
  */
@@ -300,7 +300,7 @@ export function buildSeatPresets(seats, options = {}) {
             order: orderBase + definitions.length,
             plugins: [...baseRows(seatBody).map((row) => cloneRow(row)), ...rows, ...skillRows, { ...TOOL_PTC }],
             // No model here: the host PresetDefinition has no such field, so the
-            // seat's strength travels with the dispatch (OWLE 3.25).
+            // seat's strength travels with the dispatch.
             seatBodyMounted: seatBody !== "",
             unmapped,
         });

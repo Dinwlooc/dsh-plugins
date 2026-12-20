@@ -16,6 +16,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值） |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、工具检索与提示词注入 |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | 已发布 | 只提醒不中断的 token 预算看门狗 |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.1.3 | 已安装（本地 link，未发布） | 插件安全官：能力审计、安全插件联动、宿主运行健康与会话视图主页，支持一键全量扫描/更新与统一检查的全面安全更新 |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | 内部（`private`） | Web GUI 只读版本发布说明面板 |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
@@ -55,13 +56,14 @@ node dsh-request-guard/test/rollback.mjs   # RESULT rollback.mjs: pass=17 fail=0
 node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=23 fail=0
 node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=113 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
+node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=24 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
 node dsh-release-notes/test/run.mjs        # RESULT dsh-release-notes: pass=22 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0
 node prompt-presets/test/client-units.mjs  # RESULT prompt-presets units: pass=37 fail=0
 node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=154 fail=0
-node test/version-declarations.test.mjs     # RESULT version-declarations: pass=29 fail=0
+node test/version-declarations.test.mjs     # RESULT version-declarations: pass=33 fail=0
 ```
 
 `meta-tools`：在 `meta-tools/` 下运行 `pnpm test`（或 `npm test`），各套件当前全部通过（peer 4/4、sdk-trim 19/19、run 31、tool-search 46/46、tool-lib 29、kb 8、seat 注册表、seat-presets 35、seat-skills 12、describe-augment 13）；附加套件 attention-tool 11、memory 40、names-only 5、skill-visibility 6 也全部通过。
@@ -76,7 +78,7 @@ node test/version-declarations.test.mjs     # RESULT version-declarations: pass=
 
 ### 许可证
 
-各包均为 MIT。仓库根 `LICENSE` 为 MIT 协议原文，适用于本仓库内所有未在自身目录另附 `LICENSE` 的文件夹；已在包内单独附 `LICENSE` 的目录以各自目录下的同名文件为准，内容与根协议一致：`budget-watch`、`dsh-exploration-guard`、`dsh-file-ops`、`dsh-release-notes`、`dsh-request-guard`、`meta-tools`、`godot-creator/plugin`。`godot-creator` 内的技能与流程模板来自上游公开来源，归属与许可见 [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md)。
+各包均为 MIT。仓库根 `LICENSE` 为 MIT 协议原文，适用于本仓库内所有未在自身目录另附 `LICENSE` 的文件夹；已在包内单独附 `LICENSE` 的目录以各自目录下的同名文件为准，内容与根协议一致：`budget-watch`、`dsh-exploration-guard`、`dsh-file-ops`、`dsh-release-notes`、`dsh-request-guard`、`dsh-security-officer`、`meta-tools`、`godot-creator/plugin`。`dsh-security-officer` 的能力审计分类与扫描方式来自 dsh-xray，归属见 [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md)；`godot-creator` 内的技能与流程模板来自上游公开来源，归属与许可见 [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md)。
 
 ## English
 
@@ -92,6 +94,7 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | published | Progress-gated exploration brake (soft/hard thresholds) |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | published | Warn-only token budget watchdog |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.1.3 | installed locally via link, unpublished | Plugin security officer: capability audit, security-plugin integration matrix, host runtime health and conversation-view home, with one-call full scan/update and unified checks |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `dsh-release-notes/` | `@dinwlooc/dsh-release-notes` | 0.2.0 | internal (`private`) | Read-only release-notes panel in the Web GUI |
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
@@ -131,13 +134,14 @@ node dsh-request-guard/test/rollback.mjs   # RESULT rollback.mjs: pass=17 fail=0
 node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=23 fail=0
 node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=113 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
+node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=24 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
 node dsh-release-notes/test/run.mjs        # RESULT dsh-release-notes: pass=22 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0
 node prompt-presets/test/client-units.mjs  # RESULT prompt-presets units: pass=37 fail=0
 node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=154 fail=0
-node test/version-declarations.test.mjs     # RESULT version-declarations: pass=29 fail=0
+node test/version-declarations.test.mjs     # RESULT version-declarations: pass=33 fail=0
 ```
 
 `meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 19/19, run 31, tool-search 46/46, tool-lib 29, kb 8, seat registry, seat-presets 35, seat-skills 12, describe-augment 13); extra suites attention-tool 11, memory 40, names-only 5 and skill-visibility 6 also pass.
@@ -152,4 +156,4 @@ See [docs/publishing.md](docs/publishing.md).
 
 ### License
 
-All packages are MIT. The repository-root `LICENSE` is the MIT text and covers every folder without its own `LICENSE`; packages with their own `LICENSE` file use that copy, which matches the root text: `budget-watch`, `dsh-exploration-guard`, `dsh-file-ops`, `dsh-release-notes`, `dsh-request-guard`, `meta-tools`, `godot-creator/plugin`. Skills and workflow templates in `godot-creator` derive from upstream public sources; attribution and licenses are in [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md).
+All packages are MIT. The repository-root `LICENSE` is the MIT text and covers every folder without its own `LICENSE`; packages with their own `LICENSE` file use that copy, which matches the root text: `budget-watch`, `dsh-exploration-guard`, `dsh-file-ops`, `dsh-release-notes`, `dsh-request-guard`, `dsh-security-officer`, `meta-tools`, `godot-creator/plugin`. The capability-audit categories and scanning approach in `dsh-security-officer` derive from dsh-xray; attribution is in [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md). Skills and workflow templates in `godot-creator` derive from upstream public sources; attribution and licenses are in [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md).

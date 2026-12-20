@@ -1,0 +1,1072 @@
+// Security Officer browser half: a conversation view tab under the title bar,
+// rendered with the host's design tokens and a dashboard built from the same
+// /security-officer/api/* endpoints the host half serves.
+window.__ModuleLoader__.load({
+  id: '@dinwlooc/dsh-security-officer',
+  factory: (require) => {
+    const module = { exports: {} };
+    const exports = module.exports;
+    Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+    const react = require('react');
+    const h = react.createElement;
+
+    const css = [
+      '.so-panel{container-type:inline-size;flex:1 1 auto;align-self:stretch;display:flex;flex-direction:column;gap:14px;box-sizing:border-box;width:100%;max-width:none;height:100%;min-height:0;margin:0;overflow-y:auto;padding:18px 24px 32px;color:var(--dsw-alias-label-primary);background:radial-gradient(1100px 380px at 12% -8%, color-mix(in srgb, var(--dsw-alias-state-business-primary,#4f7cff) 12%, transparent), transparent 60%),linear-gradient(180deg, color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent), var(--dsw-alias-bg-layer-1));}',
+      '.so-hero{position:relative;display:flex;align-items:center;justify-content:space-between;gap:18px;padding:18px 20px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary,#4f7cff) 22%, var(--dsw-alias-border-default,#2b3245));border-radius:16px;background:radial-gradient(circle at 8% 0%, color-mix(in srgb, #8b5cf6 15%, transparent), transparent 44%),linear-gradient(120deg, color-mix(in srgb, #22d3ee 6%, transparent), transparent 58%),var(--dsw-alias-bg-layer-2,#151923);box-shadow:0 10px 30px color-mix(in srgb, #000 24%, transparent);overflow:hidden;}',
+      '.so-hero::after{content:"";position:absolute;inset:-40% -10%;background:repeating-linear-gradient(115deg, transparent 0 18px, color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent) 18px 19px);pointer-events:none;opacity:.6;}',
+      '.so-brand{display:flex;align-items:center;gap:14px;min-width:0;z-index:1;}',
+      '.so-shield{width:46px;height:46px;filter:drop-shadow(0 0 12px color-mix(in srgb, #22d3ee 45%, transparent));flex:none;}',
+      '.so-kicker{font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:color-mix(in srgb, #22d3ee 78%, var(--dsw-alias-label-secondary));}',
+      '.so-title{margin:2px 0 0;font-size:19px;font-weight:650;letter-spacing:.01em;}',
+      '.so-sub{margin:3px 0 0;font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.45;}',
+      '.so-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;z-index:1;}',
+      '.so-btn{appearance:none;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 86%, transparent);color:var(--dsw-alias-label-primary);border-radius:9px;padding:7px 12px;font-size:12px;font-weight:550;cursor:pointer;transition:transform .16s ease, border-color .16s ease, background .16s ease;}',
+      '.so-btn:hover:not(:disabled){transform:translateY(-1px);border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4f7cff) 55%, var(--dsw-alias-border-default));}',
+      '.so-btn:disabled{opacity:.55;cursor:default;}',
+      '.so-btn-primary{border-color:color-mix(in srgb, #22d3ee 52%, var(--dsw-alias-border-default));background:linear-gradient(135deg, color-mix(in srgb, #22d3ee 26%, var(--dsw-alias-bg-layer-3)), color-mix(in srgb, #8b5cf6 24%, var(--dsw-alias-bg-layer-3)));}',
+      '.so-status{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:10px;font-size:12px;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 80%, transparent);color:var(--dsw-alias-label-secondary);}',
+      '.so-status.ok{border-color:color-mix(in srgb, #22c55e 40%, var(--dsw-alias-border-default));color:color-mix(in srgb, #86efac 82%, var(--dsw-alias-label-primary));}',
+      '.so-status.err{border-color:color-mix(in srgb, #ef4444 45%, var(--dsw-alias-border-default));color:#fca5a5;}',
+      '.so-refreshing{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-tertiary);}',
+      '.so-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}',
+      '.so-stat{position:relative;padding:12px 14px;border-radius:12px;border:1px solid var(--dsw-alias-border-default,#30384b);background:linear-gradient(160deg, color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 94%, transparent), var(--dsw-alias-bg-layer-1));overflow:hidden;}',
+      '.so-stat::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:var(--so-accent, #4f7cff);}',
+      '.so-stat-label{font-size:11px;color:var(--dsw-alias-label-secondary);}',
+      '.so-stat-value{margin-top:2px;font-size:22px;font-weight:680;letter-spacing:-.02em;font-variant-numeric:tabular-nums;}',
+      '.so-stat-hint{font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:2px;}',
+      '.so-main{display:grid;grid-template-columns:minmax(280px,1.05fr) minmax(280px,1fr);gap:12px;align-items:stretch;min-height:0;}',
+      '.so-main > .so-card{display:flex;flex-direction:column;min-height:0;max-height:480px;}',
+      '.so-card-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px;}',
+      '.so-inventory-scroll{max-height:420px;overflow-y:auto;padding-right:2px;}',
+      '.so-card{padding:14px 16px;border-radius:14px;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 88%, transparent);min-width:0;}',
+      '.so-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px;}',
+      '.so-card-title{font-size:13px;font-weight:620;letter-spacing:.01em;}',
+      '.so-card-sub{font-size:11px;color:var(--dsw-alias-label-tertiary);}',
+      '.so-pulse{display:flex;align-items:center;gap:18px;flex-wrap:wrap;}',
+      '.so-gauge-wrap{position:relative;width:126px;height:126px;flex:none;}',
+      '.so-gauge{width:126px;height:126px;display:block;}',
+      '.so-gauge-track{stroke:color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 70%, transparent);}',
+      '.so-gauge-arc{transition:stroke-dashoffset .6s cubic-bezier(.22,1,.36,1);}',
+      '.so-gauges{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}',
+      '.so-gauge-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;}',
+      '.so-gauge-num{font-size:26px;font-weight:700;letter-spacing:-.04em;font-variant-numeric:tabular-nums;}',
+      '.so-gauge-cap{font-size:10px;color:var(--dsw-alias-label-tertiary);text-transform:uppercase;letter-spacing:.12em;}',
+      '.so-bars{flex:1;min-width:170px;display:flex;flex-direction:column;gap:7px;}',
+      '.so-bar-row{display:grid;grid-template-columns:74px 1fr 22px;align-items:center;gap:8px;font-size:11px;}',
+      '.so-bar-name{color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+      '.so-bar-track{height:7px;border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 50%, transparent);overflow:hidden;}',
+      '.so-bar-fill{height:100%;border-radius:inherit;background:linear-gradient(90deg,#22d3ee,#818cf8);transition:width .45s ease;}',
+      '.so-bar-net{background:linear-gradient(90deg,#38bdf8,#818cf8);}.so-bar-shell{background:linear-gradient(90deg,#fb923c,#f472b6);}.so-bar-fs{background:linear-gradient(90deg,#34d399,#22d3ee);}.so-bar-env{background:linear-gradient(90deg,#facc15,#fb923c);}.so-bar-eval{background:linear-gradient(90deg,#f472b6,#a855f7);}',
+      '.so-bar-num{text-align:right;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);}',
+      '.so-list{display:flex;flex-direction:column;gap:7px;}',
+      '.so-int{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:9px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 55%, transparent);font-size:12px;}',
+      '.so-int-node{flex-wrap:wrap;}',
+      '.so-int.has-chart{flex-wrap:wrap;}',
+      '.so-dim-chart{flex-basis:100%;display:flex;align-items:center;gap:8px;padding-left:16px;margin-top:2px;}',
+      '.so-dim-summary{flex:none;font-size:10px;font-weight:650;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb, #22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb, #67e8f9 72%, var(--dsw-alias-label-primary));font-variant-numeric:tabular-nums;}',
+      '.so-dim-items{flex:1;min-width:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;}',
+      '.so-dim-item{display:flex;flex-direction:column;gap:2px;min-width:0;}',
+      '.so-dim-name{font-size:9px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+      '.so-dim-track{height:4px;border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 55%, transparent);overflow:hidden;}',
+      '.so-dim-fill{height:100%;border-radius:inherit;background:linear-gradient(90deg,#22d3ee,#818cf8);}',
+      '.so-dim-fill.bad{background:linear-gradient(90deg,#f59e0b,#ef4444);}',
+      '.so-dim-val{font-size:9px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;}',
+      '.so-int-desc{flex-basis:100%;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);padding-left:16px;white-space:pre-line;}',
+      '.so-card-toggle{appearance:none;width:100%;display:flex;align-items:center;gap:9px;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;}',
+      '.so-card-toggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f7cff);outline-offset:3px;border-radius:8px;}',
+      '.so-collapsible .so-card-toggle .so-group-chevron{transition:transform .24s cubic-bezier(.22,1,.36,1), color .2s ease;}',
+      '.so-collapsible.is-open .so-card-toggle .so-group-chevron{transform:rotate(90deg);color:var(--dsw-alias-state-business-primary,#4f7cff);}',
+      '.so-collapsible > .so-group-body{display:grid;grid-template-rows:0fr;opacity:0;overflow:hidden;transition:grid-template-rows .28s cubic-bezier(.22,1,.36,1), opacity .2s ease;}',
+      '.so-collapsible.is-open > .so-group-body{grid-template-rows:1fr;opacity:1;}',
+      '.so-collapsible > .so-group-body > .so-group-inner{min-height:0;overflow:hidden;padding-top:10px;}',
+      '.so-card-toggle-stats{font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;text-align:right;}',
+      '.so-int-data{flex-basis:100%;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-secondary);padding-left:16px;white-space:pre-line;}',
+      '.so-int-cap{font-size:9px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 70%, transparent);color:var(--dsw-alias-label-tertiary);white-space:nowrap;}',
+      '.so-release-list{display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;padding-right:2px;}',
+      '.so-release{border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 65%, transparent);border-radius:11px;padding:9px 11px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 42%, transparent);}',
+      '.so-release.has-risk{border-color:color-mix(in srgb, #ef4444 45%, var(--dsw-alias-border-default));}',
+      '.so-release-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;}',
+      '.so-release-tag{font-weight:650;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}',
+      '.so-release-date{font-size:10px;color:var(--dsw-alias-label-tertiary);}',
+      '.so-release-latest{font-size:9px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb, #22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb, #67e8f9 72%, var(--dsw-alias-label-primary));}',
+      '.so-release-risk{font-size:9px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb, #ef4444 50%, var(--dsw-alias-border-default));background:color-mix(in srgb, #ef4444 14%, transparent);color:color-mix(in srgb, #fca5a5 78%, var(--dsw-alias-label-primary));}',
+      '.so-release-bullets{margin:6px 0 0;padding-left:16px;font-size:11px;line-height:1.55;color:var(--dsw-alias-label-secondary);}',
+      '.so-release-bullets li.risk{color:#fca5a5;}',
+      '.so-release-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:9px;}',
+      '.so-btn-mini{padding:2px 8px;font-size:10px;border-radius:999px;}',
+      '.so-dot{width:8px;height:8px;border-radius:50%;flex:none;background:#64748b;box-shadow:0 0 0 3px color-mix(in srgb, #64748b 18%, transparent);}',
+      '.so-dot.ok{background:#22c55e;box-shadow:0 0 0 3px color-mix(in srgb, #22c55e 20%, transparent);}.so-dot.warn{background:#f59e0b;box-shadow:0 0 0 3px color-mix(in srgb, #f59e0b 20%, transparent);}',
+      '.so-int-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;}',
+      '.so-int-meta{font-size:10px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;}',
+      '.so-int-state{font-size:10px;padding:1px 6px;border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-1) 75%, transparent);color:var(--dsw-alias-label-secondary);}',
+      '.so-empty{font-size:12px;color:var(--dsw-alias-label-tertiary);padding:8px 0;}',
+      '.so-finding{border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 75%, transparent);border-radius:999px;padding:8px 12px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 42%, transparent);transition:border-radius .2s ease, background .2s ease;}',
+      '.so-finding.is-open{border-radius:14px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 55%, transparent);}',
+      '.so-finding + .so-finding{margin-top:8px;}',
+      '.so-finding-toggle{appearance:none;width:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;}',
+      '.so-finding-toggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f7cff);outline-offset:3px;border-radius:8px;}',
+      '.so-finding-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}',
+      '.so-finding-name{font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}',
+      '.so-finding-ver{font-size:10px;color:var(--dsw-alias-label-tertiary);}',
+      '.so-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;}',
+      '.so-finding-toggle .so-chips{margin-top:0;flex:1 1 auto;}',
+      '.so-finding-chevron{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;flex:none;color:var(--dsw-alias-label-secondary);background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 48%, transparent);transition:transform .24s cubic-bezier(.22,1,.36,1), color .2s ease;}',
+      '.so-finding.is-open .so-finding-chevron{transform:rotate(90deg);color:var(--dsw-alias-state-business-primary,#4f7cff);}',
+      '.so-finding-body{display:grid;grid-template-rows:0fr;opacity:0;overflow:hidden;transition:grid-template-rows .26s cubic-bezier(.22,1,.36,1), opacity .2s ease;}',
+      '.so-finding.is-open .so-finding-body{grid-template-rows:1fr;opacity:1;}',
+      '.so-finding-inner{min-height:0;overflow:hidden;}',
+      '.so-chip{font-size:10px;padding:2px 7px;border-radius:999px;border:1px solid color-mix(in srgb, #f59e0b 32%, var(--dsw-alias-border-default));background:color-mix(in srgb, #f59e0b 10%, transparent);color:color-mix(in srgb, #fde68a 60%, var(--dsw-alias-label-primary));}',
+      '.so-chip.high{border-color:color-mix(in srgb, #ef4444 50%, var(--dsw-alias-border-default));background:color-mix(in srgb, #ef4444 14%, transparent);color:color-mix(in srgb, #fca5a5 78%, var(--dsw-alias-label-primary));}',
+      '.so-files{margin-top:6px;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-word;}',
+      '.so-errors{margin:6px 0 0;padding-left:16px;font-size:11px;color:#fca5a5;}',
+      '.so-side{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0;max-height:480px;overflow-y:auto;padding-right:2px;}',
+      '.so-inv-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:7px;}',
+      '.so-groups{display:flex;flex-direction:column;gap:8px;}',
+      '.so-group{border:0;border-radius:0;background:transparent;overflow:visible;}',
+      '.so-group-toggle{appearance:none;width:100%;display:flex;align-items:center;gap:9px;padding:9px 14px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 40%, transparent);border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 58%, transparent);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;text-align:left;transition:background .2s ease, border-color .2s ease, box-shadow .2s ease;}',
+      '.so-group-toggle:hover{background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 64%, transparent);border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4f7cff) 30%, var(--dsw-alias-border-default,#30384b));}',
+      '.so-group.is-open .so-group-toggle{background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 46%, transparent);border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4f7cff) 24%, var(--dsw-alias-border-default,#30384b));}',
+      '.so-group-toggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f7cff);outline-offset:2px;}',
+      '.so-group-chevron{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;flex:none;color:var(--dsw-alias-label-secondary);background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 48%, transparent);transition:transform .24s cubic-bezier(.22,1,.36,1), color .2s ease, background .2s ease;}',
+      '.so-group.is-open .so-group-chevron{transform:rotate(90deg);color:var(--dsw-alias-state-business-primary,#4f7cff);}',
+      '.so-group-title{flex:1;min-width:0;font-size:13px;font-weight:620;letter-spacing:.01em;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+      '.so-group-count{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 44%, transparent);padding:2px 8px;border-radius:999px;}',
+      '.so-group-body{display:grid;grid-template-rows:0fr;opacity:0;overflow:hidden;transition:grid-template-rows .28s cubic-bezier(.22,1,.36,1), opacity .2s ease;}',
+      '.so-group.is-open .so-group-body{grid-template-rows:1fr;opacity:1;}',
+      '.so-group-inner{min-height:0;overflow:hidden;}',
+      '.so-group-pad{padding:8px 4px 2px;}',
+      '.so-inv-row{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:10px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 62%, transparent);background:linear-gradient(150deg, color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 55%, transparent), color-mix(in srgb, var(--dsw-alias-bg-layer-1) 70%, transparent));min-width:0;}',
+      '.so-inv-main{flex:1;min-width:0;}',
+      '.so-inv-name{font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+      '.so-inv-meta{font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+      '.so-inv-badges{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;}',
+      '.so-badge{font-size:9px;line-height:1.4;padding:1px 5px;border-radius:999px;border:1px solid var(--dsw-alias-border-default,#30384b);color:var(--dsw-alias-label-secondary);background:color-mix(in srgb, var(--dsw-alias-bg-layer-1) 70%, transparent);white-space:nowrap;}',
+      '.so-badge-on{border-color:color-mix(in srgb,#22c55e 40%, var(--dsw-alias-border-default));color:color-mix(in srgb,#86efac 70%, var(--dsw-alias-label-primary));}',
+      '.so-badge-upd{border-color:color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#67e8f9 68%, var(--dsw-alias-label-primary));}',
+      '.so-badge-find{border-color:color-mix(in srgb,#f59e0b 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fde68a 68%, var(--dsw-alias-label-primary));}',
+      '.so-int-state.on{border:1px solid color-mix(in srgb,#22c55e 40%, var(--dsw-alias-border-default));color:color-mix(in srgb,#86efac 72%, var(--dsw-alias-label-primary));}',
+      '.so-int-state.upd{border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#67e8f9 72%, var(--dsw-alias-label-primary));}',
+      '.so-int-state.find{border:1px solid color-mix(in srgb,#f59e0b 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fde68a 72%, var(--dsw-alias-label-primary));}',
+      '.so-footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:10px;color:var(--dsw-alias-label-tertiary);padding:2px 2px 0;}',
+      '.so-ack{font-size:10px;line-height:1.6;color:var(--dsw-alias-label-tertiary);padding:8px 2px 0;border-top:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 45%, transparent);}',
+      '.so-spin{display:inline-block;width:11px;height:11px;border-radius:50%;border:2px solid color-mix(in srgb, currentColor 25%, transparent);border-top-color:currentColor;animation:so-spin .8s linear infinite;}',
+      '@keyframes so-spin{to{transform:rotate(360deg)}}',
+      '@keyframes so-pulse{0%,100%{opacity:.45}50%{opacity:1}}',
+      '@container (max-width:760px){.so-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.so-main{grid-template-columns:1fr;}}',
+      '@media (max-width:640px){.so-hero{align-items:flex-start;flex-direction:column;}.so-grid{grid-template-columns:1fr;}.so-actions{justify-content:flex-start;}}',
+    ].join('\n');
+    if (typeof document !== 'undefined' && document.querySelector('style[data-plugin-css="@dinwlooc/dsh-security-officer/panel"]') === null) {
+      const tag = document.createElement('style');
+      tag.dataset.plugin = '@dinwlooc/dsh-security-officer';
+      tag.dataset.pluginCss = '@dinwlooc/dsh-security-officer/panel';
+      tag.textContent = css;
+      document.head.appendChild(tag);
+    }
+
+    const NS = 'security-officer';
+    const zh = {
+      'view.label': '安全官',
+      'panel.kicker': 'SECURITY OFFICER · 全生态态势',
+      'panel.title': '插件安全官',
+      'panel.sub': '插件生态、供应链、能力面与运行状态总览。',
+      'action.refresh': '刷新',
+      'action.scan': '扫描更新',
+      'action.update': '更新',
+      'action.full': '全面安全更新',
+      'action.working': '正在执行…',
+      'status.loading': '正在读取宿主插件生态…',
+      'status.error': '读取失败：{message}',
+      'status.refreshing': '正在刷新…',
+      'status.versionScan': '正在后台检查更新版本…',
+      'stat.findings': '能力命中插件',
+      'stat.affected': '已扫描插件',
+      'stat.scanned': '已扫描文件',
+      'stat.bundles': '宿主组合包',
+      'stat.errors': '宿主异常',
+      'pulse.title': '生态脉冲',
+      'pulse.sub': '低风险与高风险加权读数及能力分布',
+      'pulse.score': '风险分',
+      'pulse.lowRisk': '低风险',
+      'pulse.highRisk': '高风险',
+      'pulse.caption': '风险分为加权命中点数，不封顶：低风险含文件系统、环境变量、本地/内网/常用/更新源网络；高风险含 Shell、动态求值、远程/未知网络与宿主异常；权重可在 riskWeights 配置。',
+      'pulse.networkBreakdown': '网络出口：本地 {local} · 内网 {intranet} · 常用 {common} · 更新源 {update} · 远程 {remote} · 未知 {unknown}',
+      'pulse.clean': '干净',
+      'pulse.risk': '需复核',
+      'pulse.network': '网络出口',
+      'pulse.shell': '子进程/Shell',
+      'pulse.fs': '文件系统',
+      'pulse.env': '环境变量',
+      'pulse.eval': '动态求值',
+      'integrations.title': '安全官联动矩阵',
+      'integrations.sub': '受观测安全插件的安装、启用与薄适配兼容状态。',
+      'integrations.none': '未配置受观测的安全插件',
+      'integrations.installed': '运行中',
+      'integrations.disabled': '已安装未启用',
+      'integrations.missing': '未安装',
+      'integrations.capability.certification': '认证查询',
+      'integrations.capability.quality': '质量评分',
+      'integrations.capability.ledger': '审计记录',
+      'integrations.capability.defend': '注入与密钥防御',
+      'integrations.capability.airlock': '安装门禁',
+      'integrations.compat.compatible': '兼容',
+      'integrations.compat.mismatch': '接口不匹配',
+      'integrations.compat.pending': '待就绪',
+      'integrations.compat.unhealthy': '运行异常',
+      'integrations.compat.unverified': '待核验',
+      'integrations.compat.disabled': '未启用',
+      'integrations.compat.missing': '未安装',
+      'integrations.probe.service': '服务 {name}',
+      'integrations.suggested.title': '建议安装',
+      'integrations.suggested.sub': '功能独立、安全官暂无联动机制，仅建议按需安装。',
+      'integrations.role.certification': '功能：通过三件只读模型工具查询插件认证等级与五维证据。\n联动：安全官读取其内置认证库摘要（条目数、生成日期、等级分布）并在节点下统一展示。',
+      'integrations.role.quality': '功能：按五维对单个插件评分并生成报告、徽章与排行榜。\n联动：安全官读取其 score 存储域中的评分记录，并统一展示最新目标、总分与等级。',
+      'integrations.role.ledger': '功能：记录插件实际操作，提供篡改可验证审计账本与右下角可呼出面板。',
+      'integrations.role.defend': '功能：运行时检测并处置提示注入、越狱与密钥泄漏，注册 defend_report 工具与 /defend 命令。\n联动：安全官探测 defend 服务契约，并统一展示规则包版本、外部扫描器数量与兼容状态。',
+      'integrations.role.airlock': '功能：安装前扫描、门禁、安全评分与插件页标记；需外部扫描器才能完整生效。\n联动：安全官探测 airlock 服务并读取最近报告，统一展示扫描器就绪/缺失清单与最近扫描结果。',
+      'integrations.role.unadapted': '功能：未登记适配描述。',
+      'integrations.data.defend': '联动数据：规则包 {version} · 外部扫描器 {count} 个',
+      'integrations.data.airlockScanners': '联动数据：扫描器就绪 {ready}/{total}；缺失：{missing}',
+      'integrations.data.none': '无',
+      'integrations.data.airlockLatest': '最近扫描：{package}@{version} · 分数 {score} · 等级 {level}',
+      'integrations.data.airlockNoReport': '联动数据：尚无 Airlock 扫描报告。',
+      'integrations.data.airlockPlan': '构建方案：在 Airlock 设置页安装缺失扫描器，或在配置中提供可执行文件路径/添加自定义 SARIF 扫描器。',
+      'integrations.data.scoreNone': '联动数据：score 存储域暂无评分记录。',
+      'integrations.data.score': '联动数据：评分记录 {count} 条 · 最新 {target} · {total} 分 · 等级 {grade}',
+      'integrations.data.cert': '联动数据：认证库 {entries} 条 · 生成 {date} · 等级 {grades}',
+      'integrations.data.unavailable': '联动数据：暂无可用数据。',
+      'score.dim.install': '安装',
+      'score.dim.maintenance': '维护',
+      'score.dim.documentation': '文档',
+      'score.dim.security': '安全',
+      'score.dim.compliance': '规范',
+      'decisions.title': '待确认决策',
+      'decisions.sub': '集中呈现安全插件要求人工确认的插件项。',
+      'decisions.item': '{package}@{version} · 分数 {score} · 等级 {level}',
+      'decisions.reason': '原因：{reason}',
+      'decisions.disabled': '当前已停用',
+      'decisions.confirm': '请在面板集中确认，或转至 Airlock 完成扫描后再启用。',
+      'release.title': '更新日志',
+      'release.sub': '保留最新版本发布说明并监测风险更新。',
+      'release.refresh': '刷新',
+      'release.current': '当前 {v}',
+      'release.newest': '最新 {v}',
+      'release.behind': '落后 {n} 个版本',
+      'release.upToDate': '已是最新',
+      'release.cached': '缓存',
+      'release.riskBadge': '风险',
+      'release.riskSummary': '风险更新 {n}',
+      'release.riskClean': '未发现风险更新',
+      'release.none': '暂无更新日志数据。',
+      'release.empty': '该版本没有条目。',
+      'release.error': '更新日志读取失败：{message}',
+      'release.loading': '正在读取更新日志…',
+      'release.unavailable': '读取失败',
+      'host.title': '宿主运行健康',
+      'host.sub': '宿主插件管理器返回的组合包状态。',
+      'host.bundles': '组合包 {n}',
+      'host.enabled': '启用 {n}',
+      'host.missing': '缺失 {n}',
+      'host.errors': '异常 {n}',
+      'host.noErrors': '宿主未报告组合包加载异常。',
+      'runtime.title': '插件运行态健康',
+      'runtime.sub': 'Cordis fiber 状态及迁移记录。',
+      'runtime.healthy': '健康 {n}',
+      'runtime.waiting': '等待 {n}',
+      'runtime.unhealthy': '异常 {n}',
+      'runtime.stopped': '已停用 {n}',
+      'runtime.allHealthy': '没有等待或异常的插件 fiber。',
+      'runtime.waitingItem': '等待依赖：{name}（{inject}）',
+      'runtime.unhealthyItem': '异常：{name}（{detail}）',
+      'runtime.none': '暂无运行态快照。',
+      'runtime.captured': '快照时间 {time}',
+      'inventory.title': '全部插件清单',
+      'inventory.sub': '涵盖全部已安装与已加载插件。',
+      'inventory.count': '共 {n} 个插件',
+      'inventory.stats': '共 {total} · 已安装 {installed} · 启用 {enabled} · 可更新 {update} · 异常 {errors} · 能力命中 {findings}',
+      'inventory.installed': '已安装',
+      'inventory.enabled': '启用',
+      'inventory.official': '官方',
+      'inventory.update': '可更新',
+      'inventory.error': '异常',
+      'inventory.finding': '能力命中',
+      'inventory.empty': '宿主未返回插件清单',
+      'inventory.group.official': '官方插件（随宿主打包）',
+      'inventory.group.author': '作者：{author}',
+      'inventory.group.local': '本地插件',
+      'inventory.unknownAuthor': '未署名作者',
+      'inventory.group.count': '{n} 项',
+      'findings.title': '能力审计发现',
+      'findings.sub': '只读静态模式匹配；命中仅为源码中存在对应模式的证据。',
+      'findings.clean': '当前扫描范围未发现敏感能力触点。',
+      'findings.files': '证据文件：',
+      'updates.title': '最近一次更新动作',
+      'updates.none': '尚未执行扫描或更新。',
+      'updates.scan': '扫描更新',
+      'updates.update': '应用更新',
+      'updates.full': '全面安全更新',
+      'updates.summary': '可更新 {available} · 已更新 {updated} · 失败 {failed}',
+      'updates.error': '错误：{message}',
+      'footer.updated': '数据时间 {time}',
+      'footer.mode': '能力面 · 供应链 · 运行状态',
+      'footer.ack': '鸣谢：dsh-xray 0.11.0 [能力审计与运行态健康思路来源]',
+    };
+    const en = {
+      'view.label': 'Security Officer',
+      'panel.kicker': 'SECURITY OFFICER · ECOSYSTEM PULSE',
+      'panel.title': 'Plugin Security Officer',
+      'panel.sub': 'Overview of the plugin ecosystem, supply chain, capability surface and runtime state.',
+      'action.refresh': 'Refresh',
+      'action.scan': 'Scan updates',
+      'action.update': 'Update',
+      'action.full': 'Comprehensive update',
+      'action.working': 'Working…',
+      'status.loading': 'Reading host plugin ecosystem…',
+      'status.error': 'Load failed: {message}',
+      'status.refreshing': 'Refreshing…',
+      'status.versionScan': 'Checking published versions in the background…',
+      'stat.findings': 'Plugins with findings',
+      'stat.affected': 'Plugins scanned',
+      'stat.scanned': 'Files scanned',
+      'stat.bundles': 'Host bundles',
+      'stat.errors': 'Host errors',
+      'pulse.title': 'Ecosystem pulse',
+      'pulse.sub': 'Weighted low-risk and high-risk readings plus capability distribution',
+      'pulse.score': 'Risk',
+      'pulse.lowRisk': 'Low risk',
+      'pulse.highRisk': 'High risk',
+      'pulse.caption': 'Risk scores are weighted hit points without a cap: low risk covers filesystem, environment and local/intranet/common/update-source network; high risk covers shell, dynamic evaluation, remote/unknown network and host errors; configure via riskWeights.',
+      'pulse.networkBreakdown': 'Network egress: local {local} · intranet {intranet} · common {common} · update {update} · remote {remote} · unknown {unknown}',
+      'pulse.clean': 'clean',
+      'pulse.risk': 'review',
+      'pulse.network': 'Network egress',
+      'pulse.shell': 'Subprocess / shell',
+      'pulse.fs': 'Filesystem',
+      'pulse.env': 'Environment',
+      'pulse.eval': 'Dynamic code',
+      'integrations.title': 'Security integration matrix',
+      'integrations.sub': 'Installation, enablement and thin-adapter compatibility of watched security plugins.',
+      'integrations.none': 'No watched security plugins configured',
+      'integrations.installed': 'running',
+      'integrations.disabled': 'installed, disabled',
+      'integrations.missing': 'missing',
+      'integrations.capability.certification': 'Certification lookup',
+      'integrations.capability.quality': 'Quality score',
+      'integrations.capability.ledger': 'Audit ledger',
+      'integrations.capability.defend': 'Injection & secret defense',
+      'integrations.capability.airlock': 'Install gate',
+      'integrations.compat.compatible': 'compatible',
+      'integrations.compat.mismatch': 'interface mismatch',
+      'integrations.compat.pending': 'pending',
+      'integrations.compat.unhealthy': 'unhealthy',
+      'integrations.compat.unverified': 'unverified',
+      'integrations.compat.disabled': 'disabled',
+      'integrations.compat.missing': 'missing',
+      'integrations.probe.service': 'service {name}',
+      'integrations.suggested.title': 'Suggested installs',
+      'integrations.suggested.sub': 'Independent capabilities with no current security-officer linkage; suggested for installation when needed.',
+      'integrations.role.certification': 'Function: read-only certification grade and five-dimension evidence through three model tools.\nLinkage: the officer reads the bundled certification registry summary (entries, generated date, grade distribution) for the unified node view.',
+      'integrations.role.quality': 'Function: five-dimension scoring for one plugin with reports, badges and leaderboards.\nLinkage: the officer reads score records from its score storage domain and shows the latest target, total and grade.',
+      'integrations.role.ledger': 'Function: records actual plugin activity with a tamper-evident audit ledger and a bottom-right openable panel.',
+      'integrations.role.defend': 'Function: runtime detection and handling of prompt injection, jailbreak and secret leaks; registers the defend_report tool and /defend command.\nLinkage: the officer probes the defend service contract and shows rule-pack version, external scanner count and compatibility.',
+      'integrations.role.airlock': 'Function: pre-install scanning, install gate, security scores and plugin-page badges; external scanners are required for full coverage.\nLinkage: the officer probes the airlock service and reads its latest report to show scanner readiness/missing list and the latest scan result.',
+      'integrations.role.unadapted': 'Function: no adapter description registered.',
+      'integrations.data.defend': 'Linked data: rule pack {version} · {count} external scanner(s)',
+      'integrations.data.airlockScanners': 'Linked data: scanners ready {ready}/{total}; missing: {missing}',
+      'integrations.data.none': 'none',
+      'integrations.data.airlockLatest': 'Latest scan: {package}@{version} · score {score} · level {level}',
+      'integrations.data.airlockNoReport': 'Linked data: no Airlock scan report yet.',
+      'integrations.data.airlockPlan': 'Build plan: install the missing scanners from Airlock settings, or provide executable paths / add custom SARIF scanners in configuration.',
+      'integrations.data.scoreNone': 'Linked data: no score records in the score storage domain.',
+      'integrations.data.score': 'Linked data: {count} score record(s) · latest {target} · {total} · grade {grade}',
+      'integrations.data.cert': 'Linked data: certification registry {entries} entries · generated {date} · grades {grades}',
+      'integrations.data.unavailable': 'Linked data: no available data.',
+      'score.dim.install': 'Install',
+      'score.dim.maintenance': 'Maint.',
+      'score.dim.documentation': 'Docs',
+      'score.dim.security': 'Security',
+      'score.dim.compliance': 'Compliance',
+      'decisions.title': 'Pending decisions',
+      'decisions.sub': 'Centralized list of plugin items awaiting operator confirmation from security plugins.',
+      'decisions.item': '{package}@{version} · score {score} · level {level}',
+      'decisions.reason': 'Reason: {reason}',
+      'decisions.disabled': 'currently disabled',
+      'decisions.confirm': 'Confirm centrally here, or rescan in Airlock before enabling.',
+      'release.title': 'Release notes',
+      'release.sub': 'Keeps the latest release notes and monitors risk-related updates.',
+      'release.refresh': 'Refresh',
+      'release.current': 'current {v}',
+      'release.newest': 'latest {v}',
+      'release.behind': '{n} versions behind',
+      'release.upToDate': 'up to date',
+      'release.cached': 'cached',
+      'release.riskBadge': 'risk',
+      'release.riskSummary': '{n} risk updates',
+      'release.riskClean': 'No risk-related updates',
+      'release.none': 'No release notes available.',
+      'release.empty': 'No entries in this release.',
+      'release.error': 'Release notes unavailable: {message}',
+      'release.loading': 'Loading release notes…',
+      'release.unavailable': 'unavailable',
+      'host.title': 'Host runtime health',
+      'host.sub': 'Bundle state reported by the host plugin manager.',
+      'host.bundles': '{n} bundles',
+      'host.enabled': '{n} enabled',
+      'host.missing': '{n} missing',
+      'host.errors': '{n} errors',
+      'host.noErrors': 'The host reports no bundle load errors.',
+      'runtime.title': 'Plugin runtime health',
+      'runtime.sub': 'Cordis fiber states and transition history.',
+      'runtime.healthy': '{n} healthy',
+      'runtime.waiting': '{n} waiting',
+      'runtime.unhealthy': '{n} unhealthy',
+      'runtime.stopped': '{n} stopped',
+      'runtime.allHealthy': 'No waiting or unhealthy plugin fibers.',
+      'runtime.waitingItem': 'Waiting: {name} ({inject})',
+      'runtime.unhealthyItem': 'Unhealthy: {name} ({detail})',
+      'runtime.none': 'No runtime snapshot available.',
+      'runtime.captured': 'Snapshot {time}',
+      'inventory.title': 'Full plugin inventory',
+      'inventory.sub': 'Covers all installed and loaded plugins.',
+      'inventory.count': '{n} plugins',
+      'inventory.stats': '{total} total · {installed} installed · {enabled} enabled · {update} update · {errors} errors · {findings} findings',
+      'inventory.installed': 'installed',
+      'inventory.enabled': 'enabled',
+      'inventory.official': 'official',
+      'inventory.update': 'update',
+      'inventory.error': 'error',
+      'inventory.finding': 'findings',
+      'inventory.empty': 'The host returned no plugin inventory',
+      'inventory.group.official': 'Official plugins (bundled with host)',
+      'inventory.group.author': 'Author: {author}',
+      'inventory.group.local': 'Local plugins',
+      'inventory.unknownAuthor': 'Unattributed author',
+      'inventory.group.count': '{n} items',
+      'findings.title': 'Capability audit findings',
+      'findings.sub': 'Read-only static pattern matching; a hit is evidence that the pattern appears in source.',
+      'findings.clean': 'No sensitive capability touchpoints in the scanned scope.',
+      'findings.files': 'Evidence files: ', 
+      'updates.title': 'Latest update action',
+      'updates.none': 'No scan or update has been performed.',
+      'updates.scan': 'Scan updates',
+      'updates.update': 'Apply updates',
+      'updates.full': 'Comprehensive security update',
+      'updates.summary': '{available} available · {updated} updated · {failed} failed',
+      'updates.error': 'Error: {message}',
+      'footer.updated': 'Data time {time}',
+      'footer.mode': 'Capability · supply chain · runtime',
+      'footer.ack': 'Acknowledgments: dsh-xray 0.11.0 [source for capability-audit and runtime-health ideas]',
+    };
+
+    const CATEGORIES = [
+      ['network', 'pulse.network', 'so-bar-net'],
+      ['shell', 'pulse.shell', 'so-bar-shell'],
+      ['fs', 'pulse.fs', 'so-bar-fs'],
+      ['env', 'pulse.env', 'so-bar-env'],
+      ['eval', 'pulse.eval', 'so-bar-eval'],
+    ];
+    function fmt(template, values) {
+      return String(template).replace(/\{(\w+)\}/g, (match, key) => (Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : match));
+    }
+    function categoryCounts(findings) {
+      const counts = { network: 0, shell: 0, fs: 0, env: 0, eval: 0 };
+      for (const finding of findings || []) {
+        for (const category of finding.categories || []) if (Object.prototype.hasOwnProperty.call(counts, category.id)) counts[category.id] += 1;
+      }
+      return counts;
+    }
+    function summaryOf(data) {
+      const checks = data && data.checks ? data.checks : {};
+      const capabilities = checks.capabilities || {};
+      const host = checks.host || {};
+      const findings = capabilities.findings || [];
+      const errors = host.errors || [];
+      const summary = capabilities.summary || { plugins: 0, scannedFiles: 0, categories: {} };
+      const hostSummary = host.summary || { bundles: 0, enabled: 0, missing: 0, errors: 0 };
+      const risk = checks.risk || null;
+      const lowRisk = risk && risk.low && typeof risk.low.score === 'number' ? risk.low.score : 0;
+      const highRisk = risk && risk.high && typeof risk.high.score === 'number' ? risk.high.score : 0;
+      return { checks, capabilities, host, findings, errors, summary, hostSummary, risk, lowRisk, highRisk };
+    }
+
+    function Shield() {
+      return h('svg', { className: 'so-shield', viewBox: '0 0 64 64', 'aria-hidden': 'true' },
+        h('defs', null, h('linearGradient', { id: 'soShieldGrad', x1: '0', y1: '0', x2: '1', y2: '1' },
+          h('stop', { offset: '0%', stopColor: '#22d3ee' }), h('stop', { offset: '100%', stopColor: '#8b5cf6' }))),
+        h('path', { d: 'M32 5 55 13v18c0 14.4-9.6 24.1-23 28C18.6 55.1 9 45.4 9 31V13z', fill: 'url(#soShieldGrad)', stroke: 'color-mix(in srgb, #ffffff 34%, transparent)', strokeWidth: '1.5' }),
+        h('path', { d: 'M21 32.5l7.6 7.6L43.5 24', fill: 'none', stroke: '#ffffff', strokeWidth: '3.2', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      );
+    }
+
+    function Gauge({ score, label, tone = 'low' }) {
+      const radius = 46;
+      const circumference = 2 * Math.PI * radius;
+      const offset = circumference * (1 - Math.max(0, Math.min(100, Number(score) || 0)) / 100);
+      const gradientId = 'soGaugeGrad-' + tone;
+      const colors = tone === 'high' ? ['#f59e0b', '#ef4444'] : ['#22c55e', '#22d3ee'];
+      return h('div', { className: 'so-gauge-wrap' },
+        h('svg', { className: 'so-gauge', viewBox: '0 0 126 126', role: 'img', 'aria-label': label },
+          h('defs', null, h('linearGradient', { id: gradientId, x1: '0', y1: '0', x2: '1', y2: '1' },
+            h('stop', { offset: '0%', stopColor: colors[0] }), h('stop', { offset: '100%', stopColor: colors[1] }))),
+          h('circle', { className: 'so-gauge-track', cx: '63', cy: '63', r: radius, fill: 'none', strokeWidth: '9' }),
+          h('circle', { className: 'so-gauge-arc', cx: '63', cy: '63', r: radius, fill: 'none', strokeWidth: '9', strokeLinecap: 'round', strokeDasharray: String(circumference), strokeDashoffset: String(offset), transform: 'rotate(-90 63 63)', style: { stroke: 'url(#' + gradientId + ')' } }),
+        ),
+        h('div', { className: 'so-gauge-center' },
+          h('b', { className: 'so-gauge-num' }, String(score)),
+          h('span', { className: 'so-gauge-cap' }, label),
+        ),
+      );
+    }
+
+    function CollapsibleGroup({ title, count, defaultOpen = false, children }) {
+      const [open, setOpen] = react.useState(defaultOpen);
+      return h('div', { className: 'so-group' + (open ? ' is-open' : '') },
+        h('button', {
+          type: 'button',
+          className: 'so-group-toggle',
+          'aria-expanded': open,
+          onClick: () => setOpen((value) => !value),
+        },
+          h('span', { className: 'so-group-chevron', 'aria-hidden': 'true' },
+            h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+              h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+            ),
+          ),
+          h('span', { className: 'so-group-title' }, title),
+          h('span', { className: 'so-group-count' }, count),
+        ),
+        h('div', { className: 'so-group-body', 'aria-hidden': !open },
+          h('div', { className: 'so-group-inner' },
+            h('div', { className: 'so-group-pad' },
+              h('div', { className: 'so-list so-inv-list' }, children),
+            ),
+          ),
+        ),
+      );
+    }
+
+    function FindingCapsule({ finding, t }) {
+      const [open, setOpen] = react.useState(false);
+      const categories = Array.isArray(finding.categories) ? finding.categories : [];
+      return h('div', { className: 'so-finding' + (open ? ' is-open' : '') },
+        h('button', {
+          type: 'button',
+          className: 'so-finding-toggle',
+          'aria-expanded': open,
+          onClick: () => setOpen((value) => !value),
+        },
+          h('span', { className: 'so-finding-chevron', 'aria-hidden': 'true' },
+            h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+              h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+            ),
+          ),
+          h('span', { className: 'so-finding-name' }, finding.name),
+          h('span', { className: 'so-finding-ver' }, finding.version || ''),
+          h('span', { className: 'so-chips' }, categories.map((category) => h('span', { className: 'so-chip' + (category.risk === 'high' ? ' high' : ''), key: category.id }, t('pulse.' + category.id) + ' · ' + category.files.length))),
+        ),
+        h('div', { className: 'so-finding-body', 'aria-hidden': !open },
+          h('div', { className: 'so-finding-inner' },
+            h('div', { className: 'so-files' }, t('findings.files') + categories.flatMap((category) => category.files).slice(0, 6).join(' · ')),
+          ),
+        ),
+      );
+    }
+
+    function statusClass(item) {
+      if (item.installed && item.enabled) return 'ok';
+      if (item.installed) return 'warn';
+      return 'off';
+    }
+
+    const CACHE_KEY = 'dinwlooc.security-officer.overview.v2';
+    function readCachedOverview() {
+      try {
+        if (typeof localStorage === 'undefined') return null;
+        const raw = localStorage.getItem(CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && parsed.schema === 'dsh-security-officer/overview@1' ? parsed : null;
+      } catch { return null; }
+    }
+    function writeCachedOverview(value) {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(CACHE_KEY, JSON.stringify(value));
+      } catch { /* storage may be unavailable or full */ }
+    }
+
+    const RELEASE_CACHE_KEY = 'dinwlooc.security-officer.release-notes.v1';
+    function readReleaseCache() {
+      try {
+        if (typeof localStorage === 'undefined') return null;
+        const raw = localStorage.getItem(RELEASE_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && parsed.schema === 'dsh-security-officer/release-notes@1' ? parsed : null;
+      } catch { return null; }
+    }
+    function writeReleaseCache(value) {
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify(value)); } catch { /* storage unavailable */ }
+    }
+
+    function ReleaseNotesCard({ t }) {
+      const [open, setOpen] = react.useState(false);
+      const [state, setState] = react.useState(() => {
+        const cached = readReleaseCache();
+        return cached ? { phase: 'ready', data: cached, refreshing: true } : { phase: 'loading' };
+      });
+      const load = react.useCallback((force) => {
+        setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: true, error: null } : { phase: 'loading' }));
+        const url = '/security-officer/api/release-notes' + (force ? '?force=1' : '');
+        return fetch(url, { headers: { accept: 'application/json' } })
+          .then(async (response) => {
+            const body = await response.json().catch(() => null);
+            if (!response.ok || !body || body.ok === false) throw new Error((body && (body.detail || body.error)) || ('HTTP ' + response.status));
+            writeReleaseCache(body);
+            setState({ phase: 'ready', data: body, refreshing: false, error: null });
+          })
+          .catch((error) => {
+            const message = error instanceof Error ? error.message : String(error);
+            setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: false, error: message } : { phase: 'error', message }));
+          });
+      }, []);
+      react.useEffect(() => { load(false); }, [load]);
+      const data = state.data || {};
+      let summary = t('release.loading');
+      let summaryClass = '';
+      if (state.phase === 'error') { summary = t('release.unavailable'); summaryClass = 'find'; }
+      else if (state.phase === 'ready') {
+        if (typeof data.behind === 'number') {
+          summary = data.behind === 0 ? t('release.upToDate') : fmt(t('release.behind'), { n: data.behind });
+          summaryClass = data.behind === 0 ? 'on' : 'find';
+        } else { summary = t('release.unavailable'); summaryClass = 'find'; }
+        if (data.current) summary = fmt(t('release.current'), { v: data.current }) + ' · ' + summary;
+      }
+      const head = h('div', { className: 'so-card-head', style: { marginBottom: 0 } },
+        h('button', { type: 'button', className: 'so-card-toggle', 'aria-expanded': open, onClick: () => setOpen((value) => !value) },
+          h('span', { className: 'so-group-chevron', 'aria-hidden': 'true' },
+            h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+              h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+            ),
+          ),
+          h('span', { className: 'so-card-title' }, t('release.title')),
+          h('span', { className: 'so-int-state ' + summaryClass }, summary),
+        ),
+      );
+      let bodyContent = null;
+      if (state.phase === 'loading') bodyContent = h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('release.loading'));
+      else if (state.phase === 'error') bodyContent = h('div', { className: 'so-status err' }, fmt(t('release.error'), { message: state.message }));
+      else {
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+        const riskCount = data.riskUpdates && typeof data.riskUpdates.count === 'number' ? data.riskUpdates.count : 0;
+        const meta = h('div', { className: 'so-release-meta' },
+          h('span', { className: 'so-card-sub' }, t('release.sub')),
+          data.newest ? h('span', { className: 'so-int-state upd' }, fmt(t('release.newest'), { v: data.newest })) : null,
+          data.cached ? h('span', { className: 'so-int-state' }, t('release.cached')) : null,
+          h('span', { className: 'so-int-state ' + (riskCount > 0 ? 'find' : 'on') }, riskCount > 0 ? fmt(t('release.riskSummary'), { n: riskCount }) : t('release.riskClean')),
+          h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: state.refreshing, onClick: () => load(true) }, state.refreshing ? t('status.refreshing') : t('release.refresh')),
+        );
+        if (entries.length === 0) bodyContent = h('div', null, meta, h('div', { className: 'so-empty' }, t('release.none')));
+        else {
+          const list = h('div', { className: 'so-release-list' }, entries.map((entry) => {
+            const riskMatches = entry.risk && Array.isArray(entry.risk.matches) ? entry.risk.matches : [];
+            const bullets = Array.isArray(entry.bullets) ? entry.bullets : [];
+            return h('div', { className: 'so-release' + (riskMatches.length ? ' has-risk' : ''), key: entry.tag },
+              h('div', { className: 'so-release-head' },
+                h('span', { className: 'so-release-tag' }, entry.tag),
+                h('span', { className: 'so-release-date' }, entry.at || ''),
+                entry.tag === data.newest ? h('span', { className: 'so-release-latest' }, fmt(t('release.newest'), { v: entry.tag })) : null,
+                riskMatches.length ? h('span', { className: 'so-release-risk' }, t('release.riskBadge') + ' ' + riskMatches.length) : null,
+              ),
+              bullets.length === 0
+                ? h('div', { className: 'so-empty' }, t('release.empty'))
+                : h('ul', { className: 'so-release-bullets' }, bullets.map((bullet, index) => h('li', { key: index, className: riskMatches.includes(bullet) ? 'risk' : '' }, bullet))),
+            );
+          }));
+          bodyContent = h('div', null, meta, state.error ? h('div', { className: 'so-status err', style: { marginBottom: '8px' } }, fmt(t('release.error'), { message: state.error })) : null, list);
+        }
+      }
+      return h('div', { className: 'so-card so-collapsible' + (open ? ' is-open' : '') },
+        head,
+        h('div', { className: 'so-group-body', 'aria-hidden': !open }, h('div', { className: 'so-group-inner' }, bodyContent)),
+      );
+    }
+
+    function SecurityOfficerPanel({ t }) {
+      const [state, setState] = react.useState(() => {
+        const cached = readCachedOverview();
+        return cached ? { phase: 'ready', data: cached, refreshing: true, cached: true } : { phase: 'loading' };
+      });
+      const [busy, setBusy] = react.useState(null);
+      const [notice, setNotice] = react.useState(null);
+      const [inventoryOpen, setInventoryOpen] = react.useState(false);
+
+      const load = react.useCallback(() => {
+        setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: true, error: null } : { phase: 'loading' }));
+        return fetch('/security-officer/api/overview', { headers: { accept: 'application/json' } })
+          .then(async (response) => {
+            const body = await response.json().catch(() => null);
+            if (!response.ok || !body) throw new Error((body && body.error) || ('HTTP ' + response.status));
+            writeCachedOverview(body);
+            setState({ phase: 'ready', data: body, refreshing: false, cached: false, error: null });
+          })
+          .catch((error) => {
+            const message = error instanceof Error ? error.message : String(error);
+            setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: false, error: message } : { phase: 'error', message }));
+          });
+      }, []);
+
+      react.useEffect(() => { load(); }, [load]);
+      const versionScanPending = state.phase === 'ready' && Boolean(state.data && state.data.versionScan && state.data.versionScan.pending);
+      const capturedAt = state.phase === 'ready' && state.data ? state.data.capturedAt : '';
+      react.useEffect(() => {
+        if (!versionScanPending) return undefined;
+        const timer = setTimeout(() => { load(); }, 1200);
+        return () => clearTimeout(timer);
+      }, [versionScanPending, capturedAt, load]);
+
+      const run = react.useCallback(async (action) => {
+        setBusy(action);
+        setNotice(null);
+        try {
+          const response = await fetch('/security-officer/api/update', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ action }),
+          });
+          const body = await response.json().catch(() => null);
+          if (!response.ok || !body) throw new Error((body && body.error) || ('HTTP ' + response.status));
+          if (body.ok === false) throw new Error(body.error || 'action failed');
+          setNotice({ ok: true, action, scan: body.scan ? body.scan.summary : null, updates: body.updates ? body.updates.summary : null });
+          await load();
+        } catch (error) {
+          setNotice({ ok: false, action, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          setBusy(null);
+        }
+      }, [load]);
+
+      const header = h('div', { className: 'so-hero' },
+        h('div', { className: 'so-brand' },
+          h(Shield),
+          h('div', null,
+            h('div', { className: 'so-kicker' }, t('panel.kicker')),
+            h('h2', { className: 'so-title' }, t('panel.title')),
+            h('p', { className: 'so-sub' }, t('panel.sub')),
+          ),
+        ),
+        h('div', { className: 'so-actions' },
+          state.phase === 'ready' && state.refreshing ? h('span', { className: 'so-refreshing' }, h('span', { className: 'so-spin' }), t('status.refreshing')) : null,
+          h('button', { type: 'button', className: 'so-btn', disabled: busy !== null, onClick: () => load() }, t('action.refresh')),
+          h('button', { type: 'button', className: 'so-btn', disabled: busy !== null, onClick: () => run('scan') }, busy === 'scan' ? t('action.working') : t('action.scan')),
+          h('button', { type: 'button', className: 'so-btn so-btn-primary', disabled: busy !== null, onClick: () => run('full') }, busy === 'full' ? t('action.working') : t('action.full')),
+        ),
+      );
+
+      if (state.phase === 'loading') {
+        return h('div', { className: 'so-panel' }, header, h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('status.loading')));
+      }
+      if (state.phase === 'error') {
+        return h('div', { className: 'so-panel' }, header, h('div', { className: 'so-status err' }, fmt(t('status.error'), { message: state.message })));
+      }
+      const data = state.data;
+      const { capabilities, host, findings, errors, summary, hostSummary, risk, lowRisk, highRisk } = summaryOf(data);
+      const decisions = (data.checks && data.checks.decisions) || [];
+      const counts = categoryCounts(findings);
+      const maxCount = Math.max(1, ...Object.values(counts));
+      const integrations = (data.checks && data.checks.integrations) || [];
+      const inventory = (data.checks && data.checks.inventory) || [];
+      const scoreIntegration = integrations.find((item) => item.name === 'dsh-score');
+      const scoreSnapshots = scoreIntegration && scoreIntegration.data && Array.isArray(scoreIntegration.data.scores) ? scoreIntegration.data.scores : [];
+      const scoreByTarget = new Map();
+      for (const snapshot of scoreSnapshots) {
+        if (snapshot && typeof snapshot.target === 'string' && !scoreByTarget.has(snapshot.target)) scoreByTarget.set(snapshot.target, snapshot);
+      }
+      const runtime = (data.checks && data.checks.runtime) || null;
+      const findingNames = new Set(findings.map((finding) => finding.name));
+
+      const stats = [
+        ['stat.findings', findings.length, findings.length ? t('pulse.risk') : t('pulse.clean'), '#f59e0b'],
+        ['stat.affected', summary.plugins, t('stat.affected'), '#22d3ee'],
+        ['stat.scanned', summary.scannedFiles, t('stat.findings'), '#818cf8'],
+        ['stat.bundles', hostSummary.bundles, fmt(t('host.errors'), { n: errors.length }), errors.length ? '#ef4444' : '#22c55e'],
+      ];
+
+      const pulseCard = h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('pulse.title')), h('span', { className: 'so-card-sub' }, t('pulse.sub'))),
+        h('div', { className: 'so-pulse' },
+          h('div', { className: 'so-gauges' },
+            h(Gauge, { score: lowRisk, label: t('pulse.lowRisk'), tone: 'low' }),
+            h(Gauge, { score: highRisk, label: t('pulse.highRisk'), tone: 'high' }),
+          ),
+          h('div', { className: 'so-bars' },
+            CATEGORIES.map(([id, key, cls]) => h('div', { className: 'so-bar-row', key: id },
+              h('span', { className: 'so-bar-name' }, t(key)),
+              h('div', { className: 'so-bar-track' }, h('div', { className: 'so-bar-fill ' + cls, style: { width: String(Math.max(5, Math.round((counts[id] / maxCount) * 100))) + '%' } })),
+              h('span', { className: 'so-bar-num' }, String(counts[id])),
+            )),
+          ),
+        ),
+        h('div', { className: 'so-card-sub', style: { marginTop: '8px' } }, t('pulse.caption')),
+        risk && risk.counts && risk.counts.network ? h('div', { className: 'so-card-sub', style: { marginTop: '6px' } }, fmt(t('pulse.networkBreakdown'), { local: risk.counts.network.local || 0, intranet: risk.counts.network.intranet || 0, common: risk.counts.network.common || 0, update: risk.counts.network.update || 0, remote: risk.counts.network.remote || 0, unknown: risk.counts.network.unknown || 0 })) : null,
+      );
+
+      const compatClass = (compatibility) => (compatibility === 'compatible' ? 'on' : (compatibility === 'mismatch' || compatibility === 'unhealthy' ? 'find' : ''));
+      const renderIntegrationData = (item) => {
+        const data = item.data;
+        if (!data) return null;
+        const lines = [];
+        if (item.name === 'dsh-defend') {
+          if (data.available) lines.push(fmt(t('integrations.data.defend'), { version: data.rulePackVersion || '—', count: Array.isArray(data.scannerIds) ? data.scannerIds.length : 0 }));
+          else lines.push(t('integrations.data.unavailable'));
+        } else if (item.name === 'dsh-plugin-airlock') {
+          if (!data.available && !data.latestReport) lines.push(t('integrations.data.airlockNoReport'));
+          else {
+            const missing = Array.isArray(data.missing) && data.missing.length > 0 ? data.missing.map((scanner) => scanner.name).join(', ') : t('integrations.data.none');
+            lines.push(fmt(t('integrations.data.airlockScanners'), { ready: data.readyScanners || 0, total: data.totalScanners || 0, missing }));
+            if (data.latestReport && data.latestReport.packageName) lines.push(fmt(t('integrations.data.airlockLatest'), { package: data.latestReport.packageName, version: data.latestReport.version || '—', score: data.latestReport.score ?? '—', level: data.latestReport.level || '—' }));
+            lines.push(t('integrations.data.airlockPlan'));
+          }
+        } else if (item.name === 'dsh-score') {
+          if (data.available && data.latest) lines.push(fmt(t('integrations.data.score'), { count: data.count, target: data.latest.target, total: data.latest.total, grade: data.latest.grade }));
+          else lines.push(t('integrations.data.scoreNone'));
+        } else if (item.name === 'dsh-cert-mcp') {
+          if (data.available) {
+            const grades = Object.keys(data.grades || {}).sort().map((grade) => grade + ':' + data.grades[grade]).join(' · ');
+            lines.push(fmt(t('integrations.data.cert'), { entries: data.entries, date: data.generatedAt || '—', grades: grades || '—' }));
+          } else lines.push(t('integrations.data.unavailable'));
+        }
+        return lines.length > 0 ? h('div', { className: 'so-int-data' }, lines.join('\n')) : null;
+      };
+      const renderIntegrationRow = (item, showLinkage) => {
+        const adapter = item.adapter || null;
+        const compatibility = item.compatibility || 'unverified';
+        const tooltip = adapter
+          ? [t('integrations.capability.' + adapter.capability), adapter.surface, adapter.testedVersion ? ('tested ' + adapter.testedVersion) : '', item.probe ? t('integrations.probe.service').replace('{name}', item.probe.name) : ''].filter(Boolean).join(' · ')
+          : '';
+        return h('div', { className: 'so-int so-int-node', key: item.name, title: tooltip },
+          h('span', { className: 'so-dot ' + statusClass(item) }),
+          h('span', { className: 'so-int-name' }, item.name),
+          h('span', { className: 'so-int-meta' }, item.version || '—'),
+          adapter ? h('span', { className: 'so-int-cap' }, t('integrations.capability.' + adapter.capability)) : null,
+          h('span', { className: 'so-int-state' }, item.installed ? (item.enabled ? t('integrations.installed') : t('integrations.disabled')) : t('integrations.missing')),
+          showLinkage && adapter ? h('span', { className: 'so-int-state ' + compatClass(compatibility) }, t('integrations.compat.' + compatibility)) : null,
+          h('div', { className: 'so-int-desc' }, t(adapter ? 'integrations.role.' + adapter.capability : 'integrations.role.unadapted')),
+          renderIntegrationData(item),
+        );
+      };
+      const matrixIntegrations = integrations.filter((item) => item.mode === 'matrix');
+      const suggestedIntegrations = integrations.filter((item) => item.mode !== 'matrix');
+      const integrationCard = h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('integrations.title')), h('span', { className: 'so-card-sub' }, t('integrations.sub'))),
+        matrixIntegrations.length === 0
+          ? h('div', { className: 'so-empty' }, t('integrations.none'))
+          : h('div', { className: 'so-list' }, matrixIntegrations.map((item) => renderIntegrationRow(item, true))),
+      );
+      const suggestedCard = suggestedIntegrations.length === 0
+        ? null
+        : h('div', { className: 'so-card' },
+            h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('integrations.suggested.title')), h('span', { className: 'so-card-sub' }, t('integrations.suggested.sub'))),
+            h('div', { className: 'so-list' }, suggestedIntegrations.map((item) => renderIntegrationRow(item, false))),
+          );
+
+      const hostCard = h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('host.title')), h('span', { className: 'so-card-sub' }, t('host.sub'))),
+        h('div', { className: 'so-list' },
+          h('div', { className: 'so-int' }, h('span', { className: 'so-dot ok' }), h('span', { className: 'so-int-name' }, fmt(t('host.bundles'), { n: hostSummary.bundles })), h('span', { className: 'so-int-meta' }, fmt(t('host.enabled'), { n: hostSummary.enabled })), h('span', { className: 'so-int-meta' }, fmt(t('host.missing'), { n: hostSummary.missing }))),
+          h('div', { className: 'so-int' }, h('span', { className: 'so-dot ' + (errors.length ? 'warn' : 'ok') }), h('span', { className: 'so-int-name' }, fmt(t('host.errors'), { n: errors.length })), h('span', { className: 'so-int-meta' }, host.ok ? t('host.title') : String(host.error || ''))),
+        ),
+        errors.length === 0
+          ? h('div', { className: 'so-empty' }, t('host.noErrors'))
+          : h('ul', { className: 'so-errors' }, errors.map((item) => h('li', { key: item.name }, item.name + ': ' + String((item.error && (item.error.diagnostic || item.error.code)) || item.error)))),
+      );
+
+      const findingsCard = h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('findings.title')), h('span', { className: 'so-card-sub' }, t('findings.sub'))),
+        findings.length === 0
+          ? h('div', { className: 'so-empty' }, t('findings.clean'))
+          : h('div', { className: 'so-card-scroll' }, findings.map((finding) => h(FindingCapsule, { key: finding.name, finding, t })),
+            ),
+      );
+
+      const officialItems = inventory.filter((item) => item.sourceKind === 'official' || item.official === true || item.availability === 'installation' || String(item.name || '').startsWith('@deepseek-ai/'));
+      const localItems = inventory.filter((item) => !officialItems.includes(item) && item.sourceKind === 'local');
+      const npmBuckets = new Map();
+      for (const item of inventory) {
+        if (officialItems.includes(item) || localItems.includes(item)) continue;
+        const author = item.author && String(item.author).trim() ? String(item.author).trim() : '';
+        const key = author || '__unknown__';
+        if (!npmBuckets.has(key)) npmBuckets.set(key, []);
+        npmBuckets.get(key).push(item);
+      }
+      const inventoryGroups = [];
+      if (officialItems.length > 0) inventoryGroups.push({ key: 'official', title: t('inventory.group.official'), items: officialItems });
+      const authorKeys = Array.from(npmBuckets.keys()).sort((a, b) => (a === '__unknown__' ? 1 : b === '__unknown__' ? -1 : a.localeCompare(b)));
+      for (const key of authorKeys) {
+        inventoryGroups.push({
+          key: 'author:' + key,
+          title: key === '__unknown__' ? t('inventory.unknownAuthor') : fmt(t('inventory.group.author'), { author: key }),
+          items: npmBuckets.get(key),
+        });
+      }
+      if (localItems.length > 0) inventoryGroups.push({ key: 'local', title: t('inventory.group.local'), items: localItems });
+      const renderScoreChart = (snapshot) => h('div', { className: 'so-dim-chart', title: snapshot.target + ' · ' + snapshot.total + ' / ' + snapshot.grade },
+        h('span', { className: 'so-dim-summary' }, snapshot.grade + ' ' + snapshot.total),
+        h('div', { className: 'so-dim-items' }, ['install', 'maintenance', 'documentation', 'security', 'compliance'].map((id) => {
+          const dim = snapshot.dimensions && snapshot.dimensions[id] ? snapshot.dimensions[id] : {};
+          const value = typeof dim.score === 'number' ? Math.max(0, Math.min(100, dim.score)) : null;
+          return h('div', { className: 'so-dim-item', key: id, title: t('score.dim.' + id) + ': ' + (dim.status || 'no-evidence') },
+            h('span', { className: 'so-dim-name' }, t('score.dim.' + id)),
+            h('div', { className: 'so-dim-track' }, h('div', { className: 'so-dim-fill' + (dim.status === 'fail' ? ' bad' : ''), style: { width: (value === null ? 0 : value) + '%' } })),
+            h('span', { className: 'so-dim-val' }, value === null ? '—' : String(value)),
+          );
+        })),
+      );
+      const renderInventoryRow = (item) => {
+        const snapshot = scoreByTarget.get(item.name) || null;
+        return h('div', { className: 'so-int' + (snapshot ? ' has-chart' : ''), key: item.name },
+          h('span', { className: 'so-dot ' + (item.error ? 'warn' : item.enabled ? 'ok' : item.installed ? 'warn' : 'off') }),
+          h('span', { className: 'so-int-name', title: item.name }, item.name),
+          h('span', { className: 'so-int-meta' }, (item.version || '—') + (item.rows ? ' · ' + item.rows + ' rows' : '')),
+          h('span', { className: 'so-inv-badges' },
+            item.installed ? h('span', { className: 'so-int-state on' }, t('inventory.installed')) : null,
+            item.official ? h('span', { className: 'so-int-state' }, t('inventory.official')) : null,
+            item.enabled ? h('span', { className: 'so-int-state on' }, t('inventory.enabled')) : null,
+            item.updateAvailable ? h('span', { className: 'so-int-state upd', title: item.latestVersion ? '→ ' + item.latestVersion : '' }, t('inventory.update')) : null,
+            findingNames.has(item.name) ? h('span', { className: 'so-int-state find' }, t('inventory.finding')) : null,
+            item.error ? h('span', { className: 'so-int-state find' }, t('inventory.error')) : null,
+          ),
+          snapshot ? renderScoreChart(snapshot) : null,
+        );
+      };
+      const renderInventoryGroup = (group) => h(CollapsibleGroup, {
+        key: group.key,
+        title: group.title,
+        count: fmt(t('inventory.group.count'), { n: group.items.length }),
+      }, group.items.map(renderInventoryRow));
+      const runtimeSummary = runtime && runtime.summary ? runtime.summary : { plugins: 0, fibers: 0, healthy: 0, waiting: 0, unhealthy: 0, stopped: 0 };
+      const runtimeIssues = [];
+      if (runtime) {
+        for (const item of runtime.waiting || []) {
+          runtimeIssues.push({ key: 'wait-' + item.name, text: fmt(t('runtime.waitingItem'), { name: item.name, inject: (item.inject || []).join(', ') || '—' }) });
+        }
+        for (const item of runtime.unhealthy || []) {
+          const detail = (item.fibers || []).map((fiber) => fiber.state + (fiber.error ? ':' + fiber.error : '')).join(', ') + ((item.transitions || []).length ? ' · ' + item.transitions.length + ' transitions' : '');
+          runtimeIssues.push({ key: 'bad-' + item.name, text: fmt(t('runtime.unhealthyItem'), { name: item.name, detail: detail || 'unknown' }) });
+        }
+      }
+      const runtimeCard = h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('runtime.title')), h('span', { className: 'so-card-sub' }, t('runtime.sub'))),
+        runtime === null
+          ? h('div', { className: 'so-empty' }, t('runtime.none'))
+          : h('div', { className: 'so-card-scroll' },
+              h('div', { className: 'so-list' },
+                h('div', { className: 'so-int' }, h('span', { className: 'so-dot ok' }), h('span', { className: 'so-int-name' }, fmt(t('runtime.healthy'), { n: runtimeSummary.healthy })), h('span', { className: 'so-int-meta' }, runtimeSummary.plugins + ' plugins')),
+                h('div', { className: 'so-int' }, h('span', { className: 'so-dot ' + (runtimeSummary.waiting ? 'warn' : 'ok') }), h('span', { className: 'so-int-name' }, fmt(t('runtime.waiting'), { n: runtimeSummary.waiting })), h('span', { className: 'so-int-meta' }, runtimeSummary.fibers + ' fibers')),
+                h('div', { className: 'so-int' }, h('span', { className: 'so-dot ' + (runtimeSummary.unhealthy ? 'warn' : 'ok') }), h('span', { className: 'so-int-name' }, fmt(t('runtime.unhealthy'), { n: runtimeSummary.unhealthy })), h('span', { className: 'so-int-meta' }, fmt(t('runtime.stopped'), { n: runtimeSummary.stopped }))),
+              ),
+              runtimeIssues.length === 0
+                ? h('div', { className: 'so-empty' }, t('runtime.allHealthy'))
+                : h('ul', { className: 'so-errors' }, runtimeIssues.map((issue) => h('li', { key: issue.key }, issue.text))),
+              h('div', { className: 'so-card-sub', style: { marginTop: '8px' } }, fmt(t('runtime.captured'), { time: runtime.capturedAt || '' })),
+            ),
+      );
+
+      const inventoryStats = {
+        total: inventory.length,
+        installed: inventory.filter((item) => item.installed === true).length,
+        enabled: inventory.filter((item) => item.enabled === true).length,
+        update: inventory.filter((item) => item.updateAvailable === true).length,
+        errors: inventory.filter((item) => Boolean(item.error)).length,
+        findings: inventory.filter((item) => findingNames.has(item.name)).length,
+      };
+      const inventoryChevron = h('span', { className: 'so-group-chevron', 'aria-hidden': 'true' },
+        h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+          h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        ),
+      );
+      const inventoryCard = h('div', { className: 'so-card so-collapsible' + (inventoryOpen ? ' is-open' : '') },
+        h('div', { className: 'so-card-head', style: { marginBottom: 0 } },
+          h('button', { type: 'button', className: 'so-card-toggle', 'aria-expanded': inventoryOpen, onClick: () => setInventoryOpen((value) => !value) },
+            inventoryChevron,
+            h('span', { className: 'so-card-title' }, t('inventory.title')),
+            h('span', { className: 'so-card-toggle-stats' }, fmt(t('inventory.stats'), inventoryStats)),
+          ),
+        ),
+        h('div', { className: 'so-group-body', 'aria-hidden': !inventoryOpen },
+          h('div', { className: 'so-group-inner' },
+            inventory.length === 0
+              ? h('div', { className: 'so-empty' }, t('inventory.empty'))
+              : h('div', { className: 'so-groups so-inventory-scroll' }, inventoryGroups.map(renderInventoryGroup)),
+          ),
+        ),
+      );
+
+      const last = data.lastUpdate;
+      const updateCard = h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('updates.title')), h('span', { className: 'so-card-sub' }, last ? last.capturedAt : '')),
+        last
+          ? h('div', { className: 'so-empty' },
+              (last.action === 'scan' ? t('updates.scan') : last.action === 'update' ? t('updates.update') : last.action === 'full' ? t('updates.full') : last.action) +
+              (last.error ? ' · ' + fmt(t('updates.error'), { message: last.error }) : ' · ' + fmt(t('updates.summary'), { available: (last.scanSummary && last.scanSummary.updateAvailable) || 0, updated: (last.updateSummary && last.updateSummary.updated) || 0, failed: (last.updateSummary && last.updateSummary.failed) || 0 })))
+          : h('div', { className: 'so-empty' }, t('updates.none')),
+      );
+
+      const noticeNode = notice ? h('div', { className: 'so-status ' + (notice.ok ? 'ok' : 'err') },
+        notice.ok ? (notice.action === 'scan' ? t('updates.scan') : notice.action === 'update' ? t('updates.update') : t('updates.full')) + ' · ' + fmt(t('updates.summary'), { available: (notice.scan && notice.scan.updateAvailable) || 0, updated: (notice.updates && notice.updates.updated) || 0, failed: (notice.updates && notice.updates.failed) || 0 }) : fmt(t('updates.error'), { message: notice.error }),
+      ) : null;
+
+      const decisionsCard = decisions.length === 0 ? null : h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('decisions.title')), h('span', { className: 'so-card-sub' }, t('decisions.sub'))),
+        h('div', { className: 'so-list' }, decisions.map((item) => {
+          const version = item.version || '—';
+          const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('decisions.reason'), { reason: item.reasons.join(' / ') }) : '';
+          return h('div', { className: 'so-int so-int-node', key: item.packageName },
+            h('span', { className: 'so-dot warn' }),
+            h('span', { className: 'so-int-name' }, item.packageName),
+            h('span', { className: 'so-int-meta' }, version),
+            h('span', { className: 'so-int-state find' }, fmt(t('decisions.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
+            item.enabled === false ? h('span', { className: 'so-int-state find' }, t('decisions.disabled')) : null,
+            h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('decisions.confirm')),
+          );
+        })),
+      );
+
+      return h('div', { className: 'so-panel' },
+        header,
+        state.error ? h('div', { className: 'so-status err' }, fmt(t('status.error'), { message: state.error })) : null,
+        versionScanPending ? h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('status.versionScan')) : null,
+        noticeNode,
+        h('div', { className: 'so-grid' }, stats.map(([labelKey, value, hintKey, accent]) => h('div', { className: 'so-stat', key: labelKey, style: { '--so-accent': accent } },
+          h('div', { className: 'so-stat-label' }, t(labelKey)),
+          h('div', { className: 'so-stat-value' }, String(value)),
+          h('div', { className: 'so-stat-hint' }, hintKey),
+        ))),
+        h('div', { className: 'so-main' }, pulseCard, runtimeCard),
+        decisionsCard,
+        h(ReleaseNotesCard, { t }),
+        inventoryCard,
+        h('div', { className: 'so-main' }, findingsCard, h('div', { className: 'so-side' }, hostCard, integrationCard, suggestedCard, updateCard)),
+        h('div', { className: 'so-ack' }, t('footer.ack')),
+        h('div', { className: 'so-footer' },
+          h('span', { className: 'so-card-sub' }, t('footer.mode')),
+          h('span', { className: 'so-card-sub' }, fmt(t('footer.updated'), { time: data.capturedAt || '' })),
+        ),
+      );
+    }
+
+    const inject = ['slots', 'locale'];
+    function apply(ctx) {
+      ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'security-officer: dictionaries');
+      const t = ctx.locale.bind(NS);
+      ctx.slots.inject('conversation.view', () => ctx.slots.register({
+        name: 'conversation.view',
+        id: 'security-officer',
+        order: 21,
+        label: () => t('view.label'),
+        locale: NS,
+      }, SecurityOfficerPanel));
+    }
+    exports.apply = apply;
+    exports.inject = inject;
+    return module.exports;
+  },
+});

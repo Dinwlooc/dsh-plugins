@@ -17,6 +17,7 @@
         "index.js",
         "cordis.patch.yml",
         "README.md",
+        "README.zh-CN.md",
         "client.js",
         "settings.js",
         "rates.js"
