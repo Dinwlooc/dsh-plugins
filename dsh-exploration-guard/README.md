@@ -2,6 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@dinwlooc/dsh-exploration-guard.svg)](https://www.npmjs.com/package/@dinwlooc/dsh-exploration-guard)
 [![license](https://img.shields.io/npm/l/@dinwlooc/dsh-exploration-guard.svg)](LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 
 **English** | [简体中文](README.zh-CN.md)
 

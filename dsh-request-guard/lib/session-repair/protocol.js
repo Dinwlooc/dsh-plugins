@@ -15,6 +15,8 @@ export const DIAGNOSTIC = Object.freeze({
     SOURCE_KIND_UNCLASSIFIED: 'source-kind-unclassified',
     SOURCE_FIELD_UNEXPECTED: 'source-field-unexpected',
     USAGE_NULL_TOKEN: 'usage-null-token',
+    PTC_DISPATCH_OUTSIDE_TURN: 'ptc-dispatch-outside-turn',
+    SYSTEM_HEAD_MISSING: 'system-head-missing',
 });
 /**
  * The installed engine's session format version. A stored header naming any

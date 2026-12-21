@@ -2,6 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@dinwlooc/dsh-meta-tools.svg)](https://www.npmjs.com/package/@dinwlooc/dsh-meta-tools)
 [![license](https://img.shields.io/npm/l/@dinwlooc/dsh-meta-tools.svg)](LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 
 [English](README.md) | **简体中文**
 

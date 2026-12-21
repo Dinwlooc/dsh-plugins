@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/dsh-request-guard",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Integrated request guard for DeepSeek Harness: fills empty tool-call ids, repairs outbound messages, retries repairable failures, rolls the context back one step with a warning on unrepairable loop errors, stops repeated rollbacks with goal blocking, and bundles the dsh-session-repair engine.",
   "author": "Dinwlooc",
   "license": "MIT",
@@ -43,7 +43,7 @@
     "settings.js"
   ],
   "scripts": {
-    "test": "node test/run.mjs && node test/rollback.mjs"
+    "test": "node test/run.mjs && node test/rollback.mjs && node test/auto-repair.mjs"
   },
   "dsh": {
     "bundle": {

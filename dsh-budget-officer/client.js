@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
     const react = require('react');
     const h = react.createElement;
     const NS = '@dinwlooc/dsh-budget-officer';
-    const CACHE_KEY = 'dinwlooc.budget-officer.overview.v1';
+    const CACHE_KEY = 'dinwlooc.budget-officer.overview.v2';
 
     const css = [
 '.bo-panel{container-type:inline-size;flex:1 1 auto;align-self:stretch;display:flex;flex-direction:column;gap:14px;box-sizing:border-box;width:100%;max-width:none;height:100%;min-height:0;margin:0;overflow-y:auto;padding:18px 24px 32px;color:var(--dsw-alias-label-primary);background:radial-gradient(1100px 380px at 12% -8%, color-mix(in srgb, var(--dsw-alias-state-business-primary,#4f7cff) 12%, transparent), transparent 60%),linear-gradient(180deg, color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent), var(--dsw-alias-bg-layer-1));}',
@@ -36,8 +36,10 @@ window.__ModuleLoader__.load({
 '.bo-stat-label{font-size:11px;color:var(--dsw-alias-label-secondary);}',
 '.bo-stat-value{margin-top:2px;font-size:22px;font-weight:680;letter-spacing:-.02em;font-variant-numeric:tabular-nums;}',
 '.bo-stat-hint{font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:2px;}',
-'.bo-main{display:grid;grid-template-columns:minmax(280px,1.05fr) minmax(280px,1fr);gap:12px;align-items:stretch;min-height:0;}',
+      '.bo-main{display:grid;grid-template-columns:minmax(280px,1.05fr) minmax(280px,1fr);gap:12px;align-items:stretch;min-height:0;}',
+      '.bo-main.bo-main-single{grid-template-columns:minmax(0,1fr);}',
 '.bo-main > .bo-card{display:flex;flex-direction:column;min-height:0;max-height:480px;}',
+      '.bo-main.bo-main-single > .bo-card{max-height:760px;}',
 '.bo-card-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px;}',
 '.bo-inventory-scroll{max-height:420px;overflow-y:auto;padding-right:2px;}',
 '.bo-card{padding:14px 16px;border-radius:14px;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 88%, transparent);min-width:0;}',
@@ -199,10 +201,37 @@ window.__ModuleLoader__.load({
       '.bo-model-row{display:grid;grid-template-columns:minmax(0,1fr) 92px 110px;gap:8px;align-items:center;font-size:11px;padding:4px 0;}',
       '.bo-spark{display:flex;align-items:flex-end;gap:3px;height:72px;padding-top:6px;}',
       '.bo-spark-bar{flex:1;min-width:4px;border-radius:3px 3px 0 0;background:linear-gradient(180deg,color-mix(in srgb,#22d3ee 80%, transparent),color-mix(in srgb,#4f7cff 50%, transparent));}',
+      '.bo-chart-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 4px;}',
+      '.bo-chart{border:1px solid color-mix(in srgb,var(--dsw-alias-border-default,#2b3245) 70%,transparent);border-radius:10px;padding:8px 10px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,#151923) 60%,transparent);}',
+      '.bo-chart-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--dsw-alias-label-secondary,#9aa4b8);margin-bottom:4px;}',
+      '.bo-chart-axis{display:flex;justify-content:space-between;font-size:10px;color:var(--dsw-alias-label-tertiary,#6b7488);margin-top:2px;}',
+      '.bo-chart-bars{display:flex;align-items:flex-end;gap:2px;height:64px;}',
+      '.bo-chart-bar{flex:1;min-width:2px;border-radius:2px 2px 0 0;opacity:.88;}',
+      '.bo-chart-bar.usage{background:linear-gradient(180deg,#22d3ee,#4f7cff);}',
+      '.bo-chart-bar.cost{background:linear-gradient(180deg,#f59e0b,#ef4444);}',
       '.bo-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 45%, transparent);font-size:12px;}',
       '.bo-row:last-child{border-bottom:0;}',
       '.bo-name{font-weight:560;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       '.bo-meta{font-size:11px;color:var(--dsw-alias-label-tertiary);}',
+      '.bo-rec-row{display:flex;flex-direction:column;gap:4px;}',
+      '.bo-rec-head{display:flex;align-items:center;gap:7px;width:100%;}',
+      '.bo-rec-toggle{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;border:0;padding:0;background:color-mix(in srgb, var(--dsw-alias-bg-layer-3,#1d2330) 48%, transparent);color:var(--dsw-alias-label-secondary);cursor:pointer;flex:none;transition:transform .2s ease;}',
+      '.bo-rec-toggle.is-open{transform:rotate(90deg);}',
+      '.bo-rec-children{display:flex;flex-direction:column;gap:6px;margin:4px 0 2px 18px;padding-left:10px;border-left:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 55%, transparent);}',
+      '.bo-rec-ring{flex:none;width:22px;height:22px;border-radius:50%;background:conic-gradient(#22d3ee 0 100%);box-shadow:inset 0 0 0 3px color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 88%, transparent);}',
+      '.bo-rec-ring-wrap{position:relative;flex:none;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;}',
+      '.bo-rec-ring-hole{position:absolute;inset:5px;border-radius:50%;background:var(--dsw-alias-bg-layer-2,#151923);}',
+      '.bo-rec-badge{font-size:9px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb, #22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb, #67e8f9 72%, var(--dsw-alias-label-primary));white-space:nowrap;}',
+      '.bo-rec-bar{position:relative;}',
+      '.bo-rec-tick{position:absolute;top:-2px;bottom:-2px;width:2px;border-radius:1px;background:color-mix(in srgb,#f59e0b 82%,transparent);opacity:.9;}',
+      '.bo-rec-tick.reached{background:#ef4444;}',
+      '.bo-rec-thresholds{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:3px;}',
+      '.bo-rec-details{display:flex;flex-direction:column;gap:4px;padding:2px 0 4px 25px;}',
+      '.bo-rec-detail{font-size:10px;line-height:1.5;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;}',
+      '.bo-rec-threshold{font-size:9px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-default,#30384b) 75%,transparent);white-space:nowrap;font-variant-numeric:tabular-nums;}',
+      '.bo-rec-threshold.reached{border-color:color-mix(in srgb,#ef4444 55%,var(--dsw-alias-border-default));color:#fca5a5;}',
+      '.bo-rec-remain{font-weight:650;color:color-mix(in srgb,#67e8f9 78%,var(--dsw-alias-label-primary));font-variant-numeric:tabular-nums;}',
+      '.bo-rec-remain.over{color:#fca5a5;}',
       '@container (max-width:760px){.bo-form{grid-template-columns:minmax(0,1fr);}}',
     ].join('\n');
 
@@ -267,6 +296,13 @@ window.__ModuleLoader__.load({
       'usage.cost.divergent': '口径偏离',
       'usage.cost.verified': '核验通过',
       'usage.cacheHit': '缓存命中',
+      'usage.peakBlended': '峰谷混合口径',
+      'usage.peakNote': '账本费用来自 cost-meter，已按调用时刻计入峰谷档位（峰谷混合口径）；交叉核验的 models.dev 估算为单档基准，峰谷差会造成偏差。',
+      'chart.usageTitle': '按日用量趋势',
+      'chart.costTitle': '按日计费趋势',
+      'chart.days': '{n} 天',
+      'chart.tokens': 'Tokens',
+      'chart.cost': '费用（CNY）',
       'usage.matched': '真身',
       'usage.antigravity': 'Antigravity 用量补充',
       'usage.antigravitySub': '来自会话事件折叠，与 dsh-usage 台账交叉核验',
@@ -287,15 +323,29 @@ window.__ModuleLoader__.load({
       'quota.antigravity': 'Antigravity 5h / 7d',
       'quota.gemini': 'Gemini 号池 / 额度',
       'quota.geminiActual': 'Gemini 实际模型降级守卫',
+      'quota.antigravityNative': '反重力额度（dsh-antigravity-native）',
       'quota.noExternal': '暂无同源路由数据或对应插件未安装。',
       'quota.title': '额度与余额',
       'quota.sub': '来自已安装额度插件的只读记录',
       'quota.balances': '余额',
       'quota.plans': '套餐窗口',
-      'records.title': '预算控制记录',
-      'records.sub': 'budget-watch 每会话账本（未命中缓存等价 token）',
+      'records.title': '会话预算控制现状',
+      'records.sub': 'budget-watch：每会话覆盖式发放 · 剩余预算与行为阈值',
+      'records.remaining': '剩余 {remaining} / 发放 {granted} · 已用 {pct}%',
+      'records.remainingOver': '已超 {over} / 发放 {granted} · 已用 {pct}%',
+      'records.noGrant': '未登记预算 · 已用 {used}',
+      'records.thresholdAt': '分界 {pct}% @ {at}',
+      'records.reached': '已触发',
+      'records.caliber': '口径：发放额为覆盖式重计，剩余=发放额-已用；已用=折算计费+套餐差额。',
       'records.empty': '暂无预算控制记录。',
       'records.stats': '{shown} / {total} 条',
+      'records.children': '{n} 个子会话',
+      'records.passThrough': '透传',
+      'records.subagentShare': '子会话 {pct}%',
+      'records.expand': '展开详情',
+      'records.collapse': '收起详情',
+      'records.detail': '已用 {used} · 剩余 {remaining} / 发放 {granted}',
+      'records.detailOver': '已用 {used} · 超支 {over} / 发放 {granted}',
       'matrix.title': '联动矩阵',
       'matrix.sub': '已支持的联动源与安装状态；未安装项默认建议选装',
       'matrix.installed': '已安装',
@@ -363,6 +413,13 @@ window.__ModuleLoader__.load({
       'usage.cost.divergent': 'divergent',
       'usage.cost.verified': 'verified',
       'usage.cacheHit': 'cache hit',
+      'usage.peakBlended': 'peak/off-peak blended',
+      'usage.peakNote': 'Ledger cost comes from cost-meter and is tiered at call time (peak/off-peak blended); models.dev cross-check estimates use a single flat price, so peak differences can create deviation.',
+      'chart.usageTitle': 'Daily usage trend',
+      'chart.costTitle': 'Daily billing trend',
+      'chart.days': '{n} days',
+      'chart.tokens': 'Tokens',
+      'chart.cost': 'Cost (CNY)',
       'usage.matched': 'identity',
       'usage.antigravity': 'Antigravity usage supplement',
       'usage.antigravitySub': 'folded from session events, cross-checked against dsh-usage ledger',
@@ -383,15 +440,29 @@ window.__ModuleLoader__.load({
       'quota.antigravity': 'Antigravity 5h / 7d',
       'quota.gemini': 'Gemini account pool / quota',
       'quota.geminiActual': 'Gemini actual-model downgrade guard',
+      'quota.antigravityNative': 'Antigravity quota (dsh-antigravity-native)',
       'quota.noExternal': 'No same-origin route data or plugin not installed.',
       'quota.title': 'Quotas & balances',
       'quota.sub': 'Read-only records from installed quota plugins',
       'quota.balances': 'Balances',
       'quota.plans': 'Plan windows',
-      'records.title': 'Budget control records',
-      'records.sub': 'budget-watch per-session ledgers (miss-equivalent tokens)',
+      'records.title': 'Session budget control status',
+      'records.sub': 'budget-watch: per-session overwrite grants · remaining budget and behavior thresholds',
+      'records.remaining': 'remaining {remaining} / grant {granted} · used {pct}%',
+      'records.remainingOver': 'over by {over} / grant {granted} · used {pct}%',
+      'records.noGrant': 'no grant registered · used {used}',
+      'records.thresholdAt': 'threshold {pct}% @ {at}',
+      'records.reached': 'reached',
+      'records.caliber': 'Caliber: each grant re-baselines; remaining = grant - used; used = weighted delta + quota delta.',
       'records.empty': 'No budget control records.',
       'records.stats': '{shown} / {total} records',
+      'records.children': '{n} sub-session(s)',
+      'records.passThrough': 'pass-through',
+      'records.subagentShare': 'sub-sessions {pct}%',
+      'records.expand': 'Expand details',
+      'records.collapse': 'Collapse details',
+      'records.detail': 'used {used} · remaining {remaining} / grant {granted}',
+      'records.detailOver': 'used {used} · over by {over} / grant {granted}',
       'matrix.title': 'Integration matrix',
       'matrix.sub': 'Supported linkage sources; uninstalled entries are suggested optional installs',
       'matrix.installed': 'installed',
@@ -520,6 +591,72 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function budgetRingGradient(record) {
+      const total = Number(record.usedWeighted) || 0;
+      if (!(total > 0)) return 'conic-gradient(#64748b 0 100%)';
+      const colors = ['#818cf8', '#f59e0b', '#34d399', '#f472b6', '#facc15', '#a855f7'];
+      const parts = [];
+      let cursor = 0;
+      const own = Math.max(0, Number(record.ownUsedWeighted) || 0);
+      const ownEnd = Math.min(100, (own / total) * 100);
+      if (ownEnd > 0) { parts.push('#22d3ee ' + cursor.toFixed(2) + '% ' + ownEnd.toFixed(2) + '%'); cursor = ownEnd; }
+      const children = Array.isArray(record.children) ? record.children : [];
+      children.forEach((child, index) => {
+        const share = Math.max(0, (Number(child.usedWeighted) || 0) / total) * 100;
+        if (share <= 0) return;
+        const end = Math.min(100, cursor + share);
+        parts.push(colors[index % colors.length] + ' ' + cursor.toFixed(2) + '% ' + end.toFixed(2) + '%');
+        cursor = end;
+      });
+      if (cursor < 100) parts.push('#64748b ' + cursor.toFixed(2) + '% 100%');
+      return 'conic-gradient(' + parts.join(',') + ')';
+    }
+
+    function BudgetRecordRow({ record: r, t, depth = 0, passThrough = false }) {
+      const [open, setOpen] = react.useState(false);
+      const children = Array.isArray(r.children) ? r.children : [];
+      const hasChildren = children.length > 0;
+      const pctValue = r.pct === null || r.pct === undefined ? 0 : Number(r.pct);
+      const pct = Math.min(100, pctValue);
+      const tone = r.overBudget || pctValue >= 100 ? 'bad' : (r.overThreshold || pctValue >= 60 ? 'warn' : '');
+      const granted = Number(r.granted) || 0;
+      const used = Number(r.usedWeighted) || 0;
+      const remaining = Number(r.remaining) || 0;
+      const overage = Number(r.overage) || 0;
+      const thresholdPoints = Array.isArray(r.thresholds) ? r.thresholds : [];
+      const sharePct = used > 0 ? Math.round(((Number(r.subagentUsedWeighted) || 0) / used) * 100) : 0;
+      const metaText = granted > 0
+        ? (overage > 0 ? fmt(t('records.remainingOver'), { over: tokens(overage), granted: tokens(granted), pct: pctValue.toFixed(0) }) : fmt(t('records.remaining'), { remaining: tokens(remaining), granted: tokens(granted), pct: pctValue.toFixed(0) }))
+        : fmt(t('records.noGrant'), { used: tokens(used) });
+      const chevron = h('svg', { viewBox: '0 0 16 16', width: '12', height: '12' }, h('path', { d: 'M5 3.5 10.5 8 5 12.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.7', strokeLinecap: 'round', strokeLinejoin: 'round' }));
+      const detailText = granted > 0
+        ? (overage > 0 ? fmt(t('records.detailOver'), { used: tokens(used), over: tokens(overage), granted: tokens(granted) }) : fmt(t('records.detail'), { used: tokens(used), remaining: tokens(remaining), granted: tokens(granted) }))
+        : fmt(t('records.noGrant'), { used: tokens(used) });
+      return h('div', { className: 'bo-rec-row' },
+        h('div', { className: 'bo-rec-head' },
+          h('button', { type: 'button', className: 'bo-rec-toggle' + (open ? ' is-open' : ''), 'aria-expanded': open, 'aria-label': t(open ? 'records.collapse' : 'records.expand'), onClick: () => setOpen((value) => !value) }, chevron),
+          hasChildren ? h('span', { className: 'bo-rec-ring-wrap', title: fmt(t('records.subagentShare'), { pct: sharePct }) }, h('span', { className: 'bo-rec-ring', style: { background: budgetRingGradient(r) } }), h('span', { className: 'bo-rec-ring-hole' })) : null,
+          h('span', { className: 'bo-dot ' + (r.overBudget ? 'err' : r.overThreshold ? 'warn' : 'ok') }),
+          h('span', { className: 'bo-int-name', title: r.sessionId }, (r.title ? r.title : '会话 ' + String(r.sessionId).slice(0, 8)) + (r.overBudget ? ' · 超预算' : r.overThreshold ? ' · 已告警' : '')),
+          passThrough && depth > 0 ? h('span', { className: 'bo-rec-badge' }, t('records.passThrough')) : null,
+          hasChildren ? h('span', { className: 'bo-rec-badge' }, fmt(t('records.children'), { n: children.length })) : null,
+          hasChildren && sharePct > 0 ? h('span', { className: 'bo-rec-badge' }, fmt(t('records.subagentShare'), { pct: sharePct })) : null,
+          h('span', { className: 'bo-int-meta' + (overage > 0 ? ' bo-rec-remain over' : '') }, metaText)
+        ),
+        h('div', { className: 'bo-inv-details' },
+          h('div', { className: 'bo-bar bo-rec-bar' },
+            h('div', { className: 'bo-bar-fill ' + tone, style: { width: pct + '%' } }),
+            thresholdPoints.map((point, index) => h('span', { key: index, className: 'bo-rec-tick' + (point.reached ? ' reached' : ''), title: fmt(t('records.thresholdAt'), { pct: Math.round(point.ratio * 100), at: tokens(point.atWeighted || 0) }) + (point.reached ? ' · ' + t('records.reached') : ''), style: { left: Math.max(0, Math.min(100, point.ratio * 100)) + '%' } }))
+          )
+        ),
+        open ? h('div', { className: 'bo-rec-details' },
+          h('div', { className: 'bo-rec-detail' }, detailText),
+          thresholdPoints.length > 0 ? h('div', { className: 'bo-rec-thresholds' }, thresholdPoints.map((point, index) => h('span', { key: index, className: 'bo-rec-threshold' + (point.reached ? ' reached' : '') }, fmt(t('records.thresholdAt'), { pct: Math.round(point.ratio * 100), at: point.atWeighted === null || point.atWeighted === undefined ? '—' : tokens(point.atWeighted) }) + (point.reached ? ' · ' + t('records.reached') : '')))) : null,
+          hasChildren ? h('div', { className: 'bo-rec-children' }, children.map((child, index) => h(BudgetRecordRow, { key: String(child.sessionId || index) + index, record: child, t, depth: depth + 1, passThrough }))) : null
+        ) : null
+      );
+    }
+
     function BudgetOfficerPanel({ t, host: entryHost, sessionId }) {
       const panelClass = 'bo-panel' + (entryHost === 'main' ? ' bo-panel-main' : '');
       const [state, setState] = react.useState(() => {
@@ -532,6 +669,7 @@ window.__ModuleLoader__.load({
       const [preview, setPreview] = react.useState(null);
       const [notice, setNotice] = react.useState(null);
       const [cliNotice, setCliNotice] = react.useState(null);
+      const [agQuota, setAgQuota] = react.useState(null);
       const [busy, setBusy] = react.useState(null);
 
       const load = react.useCallback(() => {
@@ -550,7 +688,14 @@ window.__ModuleLoader__.load({
           });
       }, []);
 
-      react.useEffect(() => { load(); }, [load]);
+      const loadAgQuota = react.useCallback(() => {
+        if (typeof fetch !== 'function') return;
+        fetch('/api/antigravity-native/quota', { headers: { accept: 'application/json' } })
+          .then(async (response) => { const body = await response.json().catch(() => null); setAgQuota(body ? { status: response.status, ...body } : { ok: false, code: 'HTTP_' + response.status, message: 'HTTP ' + response.status }); })
+          .catch((error) => setAgQuota({ ok: false, code: 'FETCH', message: error instanceof Error ? error.message : String(error) }));
+      }, []);
+
+      react.useEffect(() => { load(); loadAgQuota(); }, [load, loadAgQuota]);
 
       const runPreview = react.useCallback(async () => {
         setBusy('preview'); setNotice(null);
@@ -597,7 +742,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'bo-actions' },
           state.phase === 'ready' && state.refreshing ? h('span', { className: 'bo-refreshing' }, h('span', { className: 'bo-spin' }), t('status.refreshing')) : null,
-          h('button', { type: 'button', className: 'bo-btn', disabled: busy !== null, onClick: () => { load(); } }, t('action.refresh'))
+          h('button', { type: 'button', className: 'bo-btn', disabled: busy !== null, onClick: () => { load(); loadAgQuota(); } }, t('action.refresh'))
         )
       );
       if (state.phase === 'loading') return h('div', { className: panelClass }, header, h('div', { className: 'bo-status' }, h('span', { className: 'bo-spin' }), t('status.loading')));
@@ -664,6 +809,8 @@ window.__ModuleLoader__.load({
         ) : null
       );
 
+      const agQuotaInfo = agQuota && agQuota.ok === true && agQuota.quota ? agQuota.quota : null;
+      const agGroups = agQuotaInfo && Array.isArray(agQuotaInfo.groups) ? agQuotaInfo.groups : [];
       const quotaCard = h('div', { className: 'bo-card' },
         h('div', { className: 'bo-card-head' }, h('span', { className: 'bo-card-title' }, t('quota.title')), h('span', { className: 'bo-card-sub' }, t('quota.sub'))),
         h('div', { className: 'bo-card-scroll' },
@@ -678,11 +825,25 @@ window.__ModuleLoader__.load({
             h('span', { className: 'bo-dot ' + (p.planError ? 'warn' : 'ok') }),
             h('span', { className: 'bo-int-name' }, p.displayName || p.provider),
             h('span', { className: 'bo-int-state ' + (p.planError ? 'find' : 'on') }, p.planError ? p.planError : 'supported')
-          )))
+          ))),
+          agGroups.length > 0 ? h('div', null,
+            h('div', { className: 'bo-card-sub', style: { margin: '10px 0 4px' } }, t('quota.antigravityNative')),
+            h('div', { className: 'bo-list' }, agGroups.map((g, gi) => h('div', { className: 'bo-int', key: gi },
+              h('span', { className: 'bo-dot ok' }),
+              h('span', { className: 'bo-int-name' }, g.name || '—'),
+              h('span', { className: 'bo-int-state on' }, (g.buckets || []).map((b) => (b.name || b.id || '') + ' ' + b.remainingPercent + '%').join(' · '))
+            )))
+          ) : null
         )
       );
 
-      const cliItems = Array.isArray(data.cliChecklist) ? data.cliChecklist : [];
+      const cliItems = (Array.isArray(data.cliChecklist) ? data.cliChecklist : []).map((item) => {
+        if (item.key !== 'antigravity' || !agQuota) return item;
+        if (agQuota.ok === true && agGroups.length > 0) return { ...item, state: 'ready', message: '来自 dsh-antigravity-native 的 agy 配额：' + agGroups.map((g) => g.name).join('、'), commands: [] };
+        if (agQuota.ok === true) return { ...item, state: 'unconfigured', message: 'agy 已调用但未返回配额分组', commands: [] };
+        const msg = agQuota.message || agQuota.code || 'query failed';
+        return { ...item, state: /login|auth|登录/i.test(msg) ? 'login-required' : 'error', message: 'dsh-antigravity-native：' + msg, commands: [] };
+      });
       const cliCard = h('div', { className: 'bo-card' },
         h('div', { className: 'bo-card-head' }, h('span', { className: 'bo-card-title' }, t('cli.title')), h('span', { className: 'bo-card-sub' }, t('cli.sub'))),
         h('div', { className: 'bo-card-scroll' },
@@ -717,9 +878,24 @@ window.__ModuleLoader__.load({
           h('span', { className: 'bo-int-state ' + tone }, money(m.costFinalCny !== undefined && m.costFinalCny !== null ? m.costFinalCny : m.cost, 'CNY') + (status === 'supplemented' ? ' ≈' : '')),
           h('span', { className: 'bo-int-state ' + tone }, t(stateKey)),
           m.cacheHitRate !== null && m.cacheHitRate !== undefined ? h('span', { className: 'bo-int-state' }, t('usage.cacheHit') + ' ' + (m.cacheHitRate * 100).toFixed(0) + '%') : null,
+          m.peakTiered ? h('span', { className: 'bo-int-state upd' }, t('usage.peakBlended') + (m.peakAdjusted ? ' · ✓' : '')) : null,
           m.pricingMatch ? h('div', { className: 'bo-int-data' }, t('usage.matched') + ': ' + m.pricingMatch.providerId + '/' + m.pricingMatch.modelId + ' · ' + m.pricingMatch.confidence + (m.estimateCostCny !== null && m.estimateCostCny !== undefined ? ' · ≈' + money(m.estimateCostCny, 'CNY') : '')) : null
         );
       };
+      const maxDailyTokens = daily.reduce((n, d) => Math.max(n, Number(d.tokens) || 0), 0) || 1;
+      const usageTimeChart = daily.length > 0 ? h('div', { className: 'bo-chart-grid' },
+        h('div', { className: 'bo-chart' },
+          h('div', { className: 'bo-chart-head' }, h('span', null, t('chart.usageTitle') + ' · ' + t('chart.tokens')), h('span', null, fmt(t('chart.days'), { n: daily.length }))),
+          h('div', { className: 'bo-chart-bars' }, daily.map((d, i) => h('div', { key: i, className: 'bo-chart-bar usage', title: d.day + ' · ' + tokens(d.tokens || 0) + ' · ' + (d.calls || 0) + ' calls', style: { height: Math.max(3, Math.round(((Number(d.tokens) || 0) / maxDailyTokens) * 60)) + 'px' } }))),
+          h('div', { className: 'bo-chart-axis' }, h('span', null, daily[0].day), h('span', null, daily[daily.length - 1].day))
+        ),
+        h('div', { className: 'bo-chart' },
+          h('div', { className: 'bo-chart-head' }, h('span', null, t('chart.costTitle') + ' · ' + t('chart.cost')), h('span', null, fmt(t('chart.days'), { n: daily.length }))),
+          h('div', { className: 'bo-chart-bars' }, daily.map((d, i) => h('div', { key: i, className: 'bo-chart-bar cost', title: d.day + ' · ' + money(d.cost, 'CNY') + ((d.apiCostCny || 0) > 0 ? ' · API ' + money(d.apiCostCny, 'CNY') : ''), style: { height: Math.max(3, Math.round(((Number(d.cost) || 0) / maxDaily) * 60)) + 'px' } }))),
+          h('div', { className: 'bo-chart-axis' }, h('span', null, daily[0].day), h('span', null, daily[daily.length - 1].day))
+        )
+      ) : null;
+
       const usageCard = h('div', { className: 'bo-card' },
         h('div', { className: 'bo-card-head' }, h('span', { className: 'bo-card-title' }, t('usage.title')), h('span', { className: 'bo-card-sub' }, t('usage.sub'))),
         h('div', { className: 'bo-card-scroll' },
@@ -727,7 +903,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'bo-int' }, h('span', { className: 'bo-int-name' }, t('usage.total')), h('span', { className: 'bo-int-state on' }, money(usage.totalCostCny || 0, 'CNY'))),
           h('div', { className: 'bo-int' }, h('span', { className: 'bo-int-name' }, t('usage.today')), h('span', { className: 'bo-int-state on' }, money((usage.today && usage.today.cost) || 0, 'CNY'))),
           h('div', { className: 'bo-int' }, h('span', { className: 'bo-int-name' }, t('usage.tokens')), h('span', { className: 'bo-int-state on' }, tokens(usage.totalTokens || 0))),
-          daily.length > 0 ? h('div', { className: 'bo-spark' }, daily.map((d, i) => h('div', { key: i, className: 'bo-spark-bar', title: d.day + ' · ' + money(d.cost, 'CNY'), style: { height: Math.max(4, Math.round(((Number(d.cost) || 0) / maxDaily) * 64)) + 'px' } }))) : null,
+          usageTimeChart,
+          usage.pricingCaliber && usage.pricingCaliber.peakEnabled ? h('div', { className: 'bo-int-data', style: { paddingLeft: 0, margin: '4px 0' } }, t('usage.peakNote')) : null,
           h('div', { className: 'bo-int-data', style: { paddingLeft: 0, margin: '6px 0' } }, fmt(t('usage.crossCheck'), { verified: usageCross.verified || 0, supplemented: usageCross.supplemented || 0, divergent: usageCross.divergent || 0, ledgerOnly: usageCross.ledgerOnly || 0, insufficient: usageCross.insufficient || 0 })),
           h('div', { className: 'bo-card-sub', style: { margin: '10px 0 4px' } }, t('usage.top')),
           (usage.topModels || []).length === 0 ? h('div', { className: 'bo-empty' }, '—') : h('div', { className: 'bo-list' }, (usage.topModels || []).map(renderModelRow)),
@@ -740,20 +917,11 @@ window.__ModuleLoader__.load({
         )
       );
 
+      const passThroughMode = Boolean(bw.fold && bw.fold.mode === 'pass-through');
       const recordsCard = h('div', { className: 'bo-card' },
-        h('div', { className: 'bo-card-head' }, h('span', { className: 'bo-card-title' }, t('records.title')), h('span', { className: 'bo-card-sub' }, t('records.sub'))),
-        records.length === 0 ? h('div', { className: 'bo-empty' }, t('records.empty')) : h('div', { className: 'bo-card-scroll' }, records.slice(0, 12).map((r, i) => {
-          const pct = r.pct === null ? 0 : Math.min(100, r.pct);
-          const tone = r.pct !== null && r.pct >= 100 ? 'bad' : (r.pct !== null && r.pct >= 60 ? 'warn' : '');
-          return h('div', { className: 'bo-int bo-inv-item', key: r.sessionId + i, title: r.sessionId },
-            h('div', { className: 'bo-inv-head' },
-              h('span', { className: 'bo-dot ' + (r.overBudget ? 'err' : r.overThreshold ? 'warn' : 'ok') }),
-              h('span', { className: 'bo-int-name', title: r.sessionId }, (r.title ? r.title : '会话 ' + String(r.sessionId).slice(0, 8)) + (r.overBudget ? ' · 超预算' : r.overThreshold ? ' · 已告警' : '')),
-              h('span', { className: 'bo-int-meta' }, tokens(r.usedWeighted) + ' / ' + tokens(r.granted) + ' · ' + (r.pct === null ? '—' : r.pct.toFixed(0) + '%'))
-            ),
-            h('div', { className: 'bo-inv-details' }, h('div', { className: 'bo-bar' }, h('div', { className: 'bo-bar-fill ' + tone, style: { width: pct + '%' } })))
-          );
-        }))
+        h('div', { className: 'bo-card-head' }, h('span', { className: 'bo-card-title' }, t('records.title')), h('span', { className: 'bo-card-sub' }, t('records.sub') + (bw.fold && bw.fold.mode ? ' · ' + bw.fold.mode : ''))),
+        h('div', { className: 'bo-card-sub', style: { marginBottom: '8px' } }, t('records.caliber')),
+        records.length === 0 ? h('div', { className: 'bo-empty' }, t('records.empty')) : h('div', { className: 'bo-card-scroll bo-list' }, records.slice(0, 12).map((r, i) => h(BudgetRecordRow, { key: String(r.sessionId) + i, record: r, t, depth: 0, passThrough: passThroughMode })))
       );
 
       const matrixCard = h('div', { className: 'bo-card' },
@@ -785,8 +953,8 @@ window.__ModuleLoader__.load({
         ))),
         anomaliesCard,
         h('div', { className: 'bo-main' }, pulseCard, quotaCard),
-        h('div', { className: 'bo-main' }, schemeCard, usageCard),
-        h('div', { className: 'bo-main' }, recordsCard),
+        h('div', { className: 'bo-main' }, schemeCard, recordsCard),
+        h('div', { className: 'bo-main bo-main-single' }, usageCard),
         cliCard,
         h('div', { className: 'bo-main' }, matrixCard, suggestedCard),
         h('div', { className: 'bo-ack' }, t('footer.mode')),

@@ -1,4 +1,5 @@
 import { AGENT_MESSAGE_SOURCE_KEYS, DIAGNOSTIC, MESSAGE_BEARING_TYPES, SOURCE_KINDS, severityFor, } from './protocol.js';
+import { findOrphanPtcDispatchPlan } from './auto-repair.js';
 function check(code, severity, message, seqs = [], details = {}) {
     return { code, severity, message, seqs, details };
 }
@@ -157,6 +158,12 @@ export function validateEvents(events, requestedSessionId, artifact = {}, option
     for (const item of structuralChecks(events, options))
         checks.push(item);
     const deduped = [];
+    const relationshipPlan = findOrphanPtcDispatchPlan(events);
+    if (relationshipPlan !== null) {
+        const code = relationshipPlan.kind === 'system-message-protected-head' ? DIAGNOSTIC.SYSTEM_HEAD_MISSING : DIAGNOSTIC.PTC_DISPATCH_OUTSIDE_TURN;
+        const message = relationshipPlan.kind === 'system-message-protected-head' ? 'system/message requires a protected first surface head; move it before the leading surface node' : 'PTC dispatch events occur outside an open turn';
+        checks.push(check(code, 'repairable', message, relationshipPlan.seqs, { kinds: relationshipPlan.kinds, droppedTypes: relationshipPlan.droppedTypes, moved: relationshipPlan.moved }));
+    }
     const keys = new Set();
     for (const item of checks) {
         const key = item.code + ':' + item.seqs.join(',') + ':' + item.message;

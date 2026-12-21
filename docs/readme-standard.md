@@ -16,9 +16,10 @@
 2.1 标题下依次放徽章行，徽章之间不空行；徽章之后空一行写语言切换行，语言切换行之后空一行开始正文。
 2.2 npm 版本徽章格式为 `[![npm](https://img.shields.io/npm/v/<package>.svg)](https://www.npmjs.com/package/<package>)`，仅用于已发布的 npm 包；`<package>` 取本包 `package.json` 的 `name`，不得引用其他仓库或包的链接。
 2.3 许可证徽章链接到本包适用的 `LICENSE` 文件：已发布包用 `[![license](https://img.shields.io/npm/l/<package>.svg)](<相对路径>)`，内部私有包与非 npm 文档用 `[![license](https://img.shields.io/github/license/<owner>/<repo>.svg)](<相对路径>)`。
-2.4 仅当本仓库存在对应工作流文件时方可添加 CI 或发布流程徽章，其链接须指向本仓库的实际工作流路径。
-2.5 语言切换行：英文文件写 `**English** | [简体中文](README.zh-CN.md)`；中文文件写 `[English](README.md) | **简体中文**`。
-2.6 示例中的 `<owner>`、`<repo>`、`<package>` 为占位符，不得照抄其他项目的仓库或包链接。
+2.4 所有包 README（含内部包）必填仓库徽章，紧接许可证徽章之后；链接指向本仓库 `https://github.com/Dinwlooc/dsh-plugins`，格式为 `[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)`，不得引用其他仓库或写成空链接。
+2.5 仅当本仓库存在对应工作流文件时方可添加 CI 或发布流程徽章，其链接须指向本仓库的实际工作流路径。
+2.6 语言切换行：英文文件写 `**English** | [简体中文](README.zh-CN.md)`；中文文件写 `[English](README.md) | **简体中文**`。
+2.7 示例中的 `<owner>`、`<repo>`、`<package>` 为占位符，不得照抄其他项目的仓库或包链接。
 
 ## 3 事实口径
 
@@ -43,7 +44,7 @@
 
 ## 6 验收
 
-6.1 每个 README 含 `README.md` 与 `README.zh-CN.md` 两个文件，标题、徽章与语言切换行符合第 2 章，正文不含 `## 中文` 或 `## English` 包装标题。
+6.1 每个 README 含 `README.md` 与 `README.zh-CN.md` 两个文件，标题、徽章（npm 版本、许可证、仓库徽章按各自适用）与语言切换行符合第 2 章，正文不含 `## 中文` 或 `## English` 包装标题。
 6.2 草稿中任一侧不得残留版本沿革、日期署名、已删除/已退役条目及无关插件名称。
 6.3 发布包 `package.json` 的 `files` 同时包含 `README.md` 与 `README.zh-CN.md`。
 6.4 交付前回读改动文件，并运行对应测试或文本检查，在会话内上报结果与未验证项。

@@ -94,6 +94,16 @@ export async function collect({ env = process.env, config = {}, priceCatalog = n
     const ledgerPath = path.join(homeDir(env), 'storages', 'cost-meter', 'ledger.json');
     const ledger = readJson(ledgerPath);
     const cnyPerUsd = Number.isFinite(Number(config.cnyPerUsd)) ? Number(config.cnyPerUsd) : 7.2;
+    const ledgerConfig = ledger && ledger.config && typeof ledger.config === 'object' ? ledger.config : {};
+    const peakEnabled = ledgerConfig.peakEnabled === true;
+    const priceModels = ledgerConfig.prices && ledgerConfig.prices.models && typeof ledgerConfig.prices.models === 'object' ? ledgerConfig.prices.models : {};
+    const peakRatioFor = (modelName) => {
+        const key = Object.keys(priceModels).find((k) => modelName === k || modelName.startsWith(k + '-'));
+        const entry = key ? priceModels[key] : null;
+        if (!entry || !entry.peak || !entry.offPeak) return 1;
+        const ratios = ['cacheMiss', 'cacheHit', 'output'].map((field) => Number(entry.offPeak[field]) > 0 ? Number(entry.peak[field]) / Number(entry.offPeak[field]) : 1).filter((n) => Number.isFinite(n) && n > 1);
+        return ratios.length ? Math.max(...ratios) : 1;
+    };
     const balances = [];
     const plans = [];
     const cliChecklist = [];
@@ -124,7 +134,7 @@ export async function collect({ env = process.env, config = {}, priceCatalog = n
         const dayCostUsd = num(day.cost), dayApiUsd = num(day.apiCost);
         const dayTokens = num(day.input) + num(day.output) + num(day.cacheRead) + num(day.cacheWrite);
         const dayCalls = num(day.calls);
-        daily.push({ day: dayKey, cost: dayCostUsd * cnyPerUsd, costUsd: dayCostUsd, tokens: dayTokens, calls: dayCalls });
+        daily.push({ day: dayKey, cost: dayCostUsd * cnyPerUsd, costUsd: dayCostUsd, apiCostCny: dayApiUsd * cnyPerUsd, tokens: dayTokens, calls: dayCalls });
         totalCostUsd += dayCostUsd; totalApiCostUsd += dayApiUsd; totalTokens += dayTokens; totalCalls += dayCalls;
         const models = day.byProviderModel && typeof day.byProviderModel === 'object' ? day.byProviderModel : {};
         for (const [key, bucket] of Object.entries(models)) {
@@ -137,8 +147,11 @@ export async function collect({ env = process.env, config = {}, priceCatalog = n
             modelMap.set(key, prev);
         }
     }
-    const rawModels = [...modelMap.values()].sort((a, b) => (b.tokens - a.tokens) || (b.costUsd - a.costUsd)).slice(0, 12).map((m) => ({ ...m, cost: m.costUsd * cnyPerUsd }));
-    const checked = crossCheckModels(rawModels, priceCatalog, config);
+    const rawModels = [...modelMap.values()].sort((a, b) => (b.tokens - a.tokens) || (b.costUsd - a.costUsd)).slice(0, 12).map((m) => {
+        const peakRatio = peakRatioFor(m.model);
+        return { ...m, cost: m.costUsd * cnyPerUsd, peakTiered: peakRatio > 1, peakRatio };
+    });
+    const checked = crossCheckModels(rawModels, priceCatalog, { ...config, peakEnabled });
     const topModels = checked.models.map((m) => ({ ...m, cost: m.costFinalCny !== null && m.costFinalCny !== undefined ? m.costFinalCny : m.cost }));
     const today = (() => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); })();
     const todayRow = daily.find((d) => d.day === today) || { day: today, cost: 0, tokens: 0, calls: 0 };
@@ -151,7 +164,8 @@ export async function collect({ env = process.env, config = {}, priceCatalog = n
                 days: daily.length, totalCostCny: totalCostUsd * cnyPerUsd, totalApiCostCny: totalApiCostUsd * cnyPerUsd, totalTokens, totalCalls,
                 today: todayRow,
                 last7: { cost: last7.reduce((n, d) => n + d.cost, 0), tokens: last7.reduce((n, d) => n + d.tokens, 0), calls: last7.reduce((n, d) => n + d.calls, 0) },
-                daily: daily.slice(-14), topModels, crossCheck: checked.summary,
+                daily: daily.slice(-30), topModels, crossCheck: checked.summary,
+                pricingCaliber: { source: 'dsh-cost-meter ledger cost (tier at call time)', peakEnabled, peakWindows: Array.isArray(ledgerConfig.peakWindows) ? ledgerConfig.peakWindows : [], peakHolidays: Array.isArray(ledgerConfig.peakHolidays) ? ledgerConfig.peakHolidays : [], peakEffectiveAt: typeof ledgerConfig.peakEffectiveAt === 'string' ? ledgerConfig.peakEffectiveAt : '', peakTimeZone: typeof ledgerConfig.peakTimeZone === 'string' ? ledgerConfig.peakTimeZone : '', blended: true },
                 costNote: 'ledger costs are stored in USD and displayed in CNY via configured fx; Plan equivalents remain separate in cost-meter',
             },
         },

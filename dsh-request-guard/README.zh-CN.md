@@ -2,6 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@dinwlooc/dsh-request-guard.svg)](https://www.npmjs.com/package/@dinwlooc/dsh-request-guard)
 [![license](https://img.shields.io/npm/l/@dinwlooc/dsh-request-guard.svg)](LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 
 [English](README.md) | **简体中文**
 
@@ -21,8 +22,8 @@
 - **D 小步回退（`agent/request-error`，修复无预案或重试耗尽后）**：从当前 `session.surface.nodes` 取最后一个 `assistant/message` 及其同一 turn+step 连续的 `tool/result`，校验工具调用/结果配对完整后，以一条警告消息作为 `surfaceOp: { op:'replace', startSeq, endSeq }` 事件追加到会话日志（`sourceEventSeqs` 列全被遮蔽节点）。日志仍是追加式；`startSeq` 之前的 surface 节点与前缀缓存不变。随后返回 `{ kind:'retry' }` 让当前 loop 继续。
 - **警告注入**：警告节点本身即替换节点，`noticeChannel=context` 写 `developer/message`（带当前打开的 `turn`/`step`），`user` 写 `user/message`；内容含失败码与截断失败文案、被移除范围、默认附带诱发警告的工具调用片段（名字+参数），并做控制字符清理、空白折叠与常见密钥/token/URL 凭据脱敏。片段与失败文案长度分别由 `toolCallSnippetMaxChars`、`failureMessageMaxChars` 配置。
 - **连续回退熔断**：按会话计数，成功请求或进入新 `agent/pre-step` 时清零；连续回退达到 `maxConsecutiveRollbacks`（默认 2）或回退无法执行（无上一步、配对不完整、宿主拒绝 append）时不再重试：当前 loop 自然以错误结束，`ctx.goals.block` 中止 active goal（paused 则 disarm），计数写入 stats 等待 Owner。
-- **E 会话修复引擎**：内置 `dsh-session-repair` 的 `protocol`/`repair`/`doctor-core`/`raw-storage`/`backup-store`/`index` 模块；活会话修复检查用 `findEmptyToolChains`，离线体检/备份/确定性修复通过 `POST /request-guard/session-repair` (`{endpoint, payload}`) 暴露，仍保留原有 live-session 只读守卫与 pre-repair backup 语义。原独立 `dsh-session-repair` 插件暂不双写，待面板迁移验收后下架。
-- 各机制可独立启停：`repairRequests`、`healOnRetry`、`rollbackOnError`、`sessionRepair`；`enabled=false` 时全部直通。
+- **E 会话修复引擎**：内置 `dsh-session-repair` 的 `protocol`/`repair`/`doctor-core`/`raw-storage`/`backup-store`/`index` 模块；活会话修复检查用 `findEmptyToolChains`，离线体检/备份/确定性修复通过 `POST /request-guard/session-repair` (`{endpoint, payload}`) 暴露，仍保留原有 live-session 只读守卫与 pre-repair backup 语义。**会话加载自动修复**包装 `sessionPersistence.open`：遇可确定性修复的 V4 关系损坏（turn 外孤立 PTC dispatch，或位于先行表面节点之后的 `system/message`）时，先备份原始日志，重写事件并重排 seq 引用、保证首帧仅 header，再经宿主加载器重试校验；校验失败则还原原文件。
+- 各机制可独立启停：`repairRequests`、`healOnRetry`、`rollbackOnError`、`sessionRepair`、`sessionAutoRepair`；`enabled=false` 时全部直通。
 
 ## 接口与配置
 
@@ -44,6 +45,7 @@
 | `toolCallSnippetMaxChars` | `800` | 工具调用片段截断长度（0 不截断） |
 | `failureMessageMaxChars` | `400` | 失败文案截断长度（0 不截断） |
 | `sessionRepair` | `true` | 启用内置 `dsh-session-repair` 引擎/端点与活会话修复计划检查 |
+| `sessionAutoRepair` | `true` | 会话加载（`sessionPersistence.open`）遇可确定性修复的 V4 关系损坏时自动备份、重写、经宿主重校验，失败还原 |
 
 - `GET /request-guard/api/stats`：返回当前开关/配置与计数 `filledIds`、`repairedRequests`、`droppedNamelessCalls`、`droppedOrphanResults`、`droppedStrandedResults`、`synthesizedResults`、`normalizedArguments`、`droppedAssistants`、`retries`、`streams`、`rollbacks`、`warningsInjected`、`rollbackFailures`、`circuitBreakerTrips`、`loopsAborted`、`goalsStopped`、`sessionRepairPlans`、`lastRepairAt`、`lastRollbackAt`、`lastRollback`、`lastRollbackError`、`lastError`。
 - `GET/POST /api/request-guard/config`：读取或整对象补丁写入设置字段；非法枚举/越界值 400 拒绝。
@@ -68,8 +70,9 @@ dsh plugin --profile desktop add link:<插件目录绝对路径>   # 本地源�
 
 ```bash
 npm test            # 依次运行两个夹具集
-node test/run.mjs       # RESULT run.mjs: pass=11 fail=0
-node test/rollback.mjs  # RESULT rollback.mjs: pass=17 fail=0
+node test/run.mjs         # RESULT run.mjs: pass=11 fail=0
+node test/rollback.mjs    # RESULT rollback.mjs: pass=17 fail=0
+node test/auto-repair.mjs # RESULT auto-repair.mjs: pass=11 fail=0
 ```
 
-`run.mjs` 覆盖既有 R1–R5 修复、宿主真实字符串 `arguments` 形状与非法类型矩阵、A 层合成 id；`rollback.mjs` 覆盖回退切点、坏样本拒绝、警告/双通道/脱敏/截断、配置改变行为、连续回退熔断与 goal 阻止、失败升级、pre-step 计数清零、B 层 `streamWithRegistration` 包装与多轮宿主形状参数保持、修复优先于回退、内置 session-repair 引擎与端点注册、枚举校验。
+`run.mjs` 覆盖既有 R1–R5 修复、宿主真实字符串 `arguments` 形状与非法类型矩阵、A 层合成 id；`rollback.mjs` 覆盖回退切点、坏样本拒绝、警告/双通道/脱敏/截断、配置改变行为、连续回退熔断与 goal 阻止、失败升级、pre-step 计数清零、B 层 `streamWithRegistration` 包装与多轮宿主形状参数保持、修复优先于回退、内置 session-repair 引擎与端点注册、枚举校验；`auto-repair.mjs` 覆盖会话加载时的自动修复：删除 turn 外孤立 PTC dispatch、把位于先行表面节点之后的 `system/message` 前移到受保护首节点、seq 与引用重排、首帧仅 header 的 Zstd 编码、修复前备份与校验失败还原。

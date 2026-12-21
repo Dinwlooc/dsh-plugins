@@ -2,6 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@dinwlooc/dsh-budget-watch.svg)](https://www.npmjs.com/package/@dinwlooc/dsh-budget-watch)
 [![license](https://img.shields.io/npm/l/@dinwlooc/dsh-budget-watch.svg)](LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 
 **English** | [简体中文](README.zh-CN.md)
 

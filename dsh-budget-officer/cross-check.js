@@ -23,10 +23,14 @@ export function crossCheckModels(models = [], catalog = [], config = {}) {
         let status;
         let finalCost = ledgerCost;
         let deltaPct = null;
+        let peakAdjusted = false;
         if (ledgerCost > 0) {
             if (estimate) {
                 deltaPct = ledgerCost > 0 ? ((estimate.cny - ledgerCost) / ledgerCost) * 100 : null;
+                const high = config.peakEnabled === true && model.peakTiered === true ? estimate.cny * Math.max(1, Number(model.peakRatio) || 1) : estimate.cny;
+                const inPeakRange = high > estimate.cny && ledgerCost >= estimate.cny * 0.9 && ledgerCost <= high * 1.1;
                 if (Math.abs(deltaPct) <= 50) status = 'verified';
+                else if (inPeakRange) { status = 'verified'; peakAdjusted = true; }
                 else status = 'divergent';
             } else status = 'ledger-only';
         } else if (estimate) {
@@ -48,6 +52,7 @@ export function crossCheckModels(models = [], catalog = [], config = {}) {
             estimateConfidence: estimate ? estimate.confidence : null,
             costFinalCny: finalCost,
             costDeltaPct: deltaPct,
+            peakAdjusted,
             crossCheck: status,
         };
     });

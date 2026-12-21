@@ -26,6 +26,7 @@ import { applyRollback, buildReplacement, buildWarningText, planRollback } from 
 import { MESSAGES, render } from './messages.js';
 import { createHandler as createSessionRepairHandler } from './lib/session-repair/index.js';
 import { findEmptyToolChains } from './lib/session-repair/repair.js';
+import { installSessionAutoRepair } from './lib/session-repair/auto-repair.js';
 
 export const name = 'request-guard';
 export const inject = ['webServer'];
@@ -43,6 +44,7 @@ const DEFAULTS = Object.freeze({
     toolCallSnippetMaxChars: 800,
     failureMessageMaxChars: 400,
     sessionRepair: true,
+    sessionAutoRepair: true,
 });
 
 /** pairing/adjacency failure texts that stage B can actually fix. */
@@ -61,6 +63,7 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'toolCallSnippetMaxChars', type: 'number', min: 0, max: 4000, label: '片段字符上限', hint: '工具调用片段截断长度（0 表示不截断）。' },
     { key: 'failureMessageMaxChars', type: 'number', min: 0, max: 2000, label: '失败文案上限', hint: '警告里失败信息的截断长度（0 表示不截断）。' },
     { key: 'sessionRepair', type: 'boolean', label: '会话修复引擎', hint: '启用内置 dsh-session-repair 诊断/修复端点与活会话修复计划检查。' },
+    { key: 'sessionAutoRepair', type: 'boolean', label: '会话加载自动修复', hint: '会话日志加载因可确定的孤立 PTC dispatch 事件失败时，先备份原文件并自动修复后重试加载。' },
 ]);
 
 function normalizeConfig(config = {}) {
@@ -78,6 +81,7 @@ function normalizeConfig(config = {}) {
         toolCallSnippetMaxChars: Math.max(0, finite(config.toolCallSnippetMaxChars, DEFAULTS.toolCallSnippetMaxChars)),
         failureMessageMaxChars: Math.max(0, finite(config.failureMessageMaxChars, DEFAULTS.failureMessageMaxChars)),
         sessionRepair: config.sessionRepair !== false,
+        sessionAutoRepair: config.sessionAutoRepair !== false,
     };
 }
 
@@ -159,6 +163,9 @@ export function apply(ctx, config = {}) {
         loopsAborted: 0,
         goalsStopped: 0,
         sessionRepairPlans: 0,
+        sessionsRepaired: 0,
+        lastSessionRepairAt: null,
+        lastSessionRepair: null,
         lastRepairAt: null,
         lastRollbackAt: null,
         lastRollback: null,
@@ -325,6 +332,18 @@ export function apply(ctx, config = {}) {
         return { kind: 'retry' };
     });
 
+    if (cfg.sessionRepair) {
+        installSessionAutoRepair(ctx, {
+            isEnabled: () => cfg.enabled && cfg.sessionRepair && cfg.sessionAutoRepair,
+            onRepaired: (info) => {
+                stats.sessionsRepaired += 1;
+                stats.lastSessionRepairAt = Date.now();
+                stats.lastSessionRepair = info;
+            },
+            onError: (error) => { stats.lastError = String(error && error.message ? error.message : error); },
+            logger: ctx.logger,
+        });
+    }
     // ---- E: vendored session-repair endpoint (no conflict with the old plugin) ---
     if (cfg.sessionRepair) {
         const sessionRepair = createSessionRepairHandler(ctx);
@@ -431,4 +450,5 @@ function sendJson(res, status, payload) {
 }
 
 export { repairMessages, toolCallIds, resultIds } from './lib/repair.js';
+export { findOrphanPtcDispatchPlan, applyOrphanPtcDispatchPlan, encodeJsonlEvents, isRepairableSessionCorruption } from './lib/session-repair/auto-repair.js';
 export { DEFAULTS };

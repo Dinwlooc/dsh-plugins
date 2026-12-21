@@ -2,6 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@dinwlooc/dsh-file-ops.svg)](https://www.npmjs.com/package/@dinwlooc/dsh-file-ops)
 [![license](https://img.shields.io/npm/l/@dinwlooc/dsh-file-ops.svg)](LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 
 [English](README.md) | **简体中文**
 

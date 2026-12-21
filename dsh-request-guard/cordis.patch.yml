@@ -22,3 +22,4 @@
         toolCallSnippetMaxChars: 800
         failureMessageMaxChars: 400
         sessionRepair: true
+        sessionAutoRepair: true

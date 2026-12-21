@@ -6,6 +6,7 @@ import { CHANNEL, badRequest, err, ok, toError, validId } from './protocol.js';
 import { readArtifact } from './raw-storage.js';
 import { validateEvents } from './doctor-core.js';
 import { applyEmptyToolChains, atomicWrite, findEmptyToolChains, repairJsonlFrames } from './repair.js';
+import { applyOrphanPtcDispatchPlan, encodeJsonlEvents, findOrphanPtcDispatchPlan, locateArtifactPath } from './auto-repair.js';
 import { backupDirectory, clearSafetySlots, stableCopy } from './backup-store.js';
 export const name = 'dsh-session-repair';
 // Optional services are resolved through ctx.get so a missing capability becomes a reportable
@@ -106,35 +107,15 @@ function sessionRefOf(snapshot) {
  */
 async function locate(ctx, sessionId) {
     const p = persistenceOf(ctx);
-    const snapshots = p === undefined ? [] : await p.list();
-    const ref = snapshots.map(sessionRefOf).find(candidate => candidate?.id === sessionId);
-    // 1. Backend-provided location, when this DSH still exposes it.
     if (p?.locate !== undefined) {
-        const direct = p.locate({ id: sessionId });
-        if (direct?.path !== undefined)
-            return direct.path;
-    }
-    if (ref === undefined)
-        return undefined;
-    // 2. Recompute from the snapshot (the rc.1 path).
-    const candidates = [
-        join(sessionsRoot(), projectKey(ref.cwd ?? ''), encodeSegment(ref.id), 'session.jsonl.zstd'),
-        join(sessionsRoot(), '_no-cwd', encodeSegment(ref.id), 'session.jsonl.zstd'),
-    ];
-    for (const candidate of candidates) {
-        if (await exists(candidate))
-            return candidate;
-    }
-    // 3. Last resort: scan one level of project dirs for the encoded id.
-    try {
-        for (const entry of await readdir(sessionsRoot())) {
-            const candidate = join(sessionsRoot(), entry, encodeSegment(ref.id), 'session.jsonl.zstd');
-            if (await exists(candidate))
-                return candidate;
+        try {
+            const direct = p.locate({ id: sessionId });
+            if (direct?.path !== undefined && await exists(direct.path))
+                return direct.path;
         }
+        catch { /* fall through to snapshot and disk lookup */ }
     }
-    catch { /* an unreadable root stays unreported here; inspect() reports it */ }
-    return undefined;
+    return locateArtifactPath(p, sessionId);
 }
 /** Existence probe that never throws for a missing path. */
 async function exists(path) {
@@ -147,9 +128,10 @@ async function exists(path) {
     }
 }
 function projectKeyOf(path) {
+    const normalized = String(path).replaceAll('\\', '/');
     const marker = '/sessions/';
-    const index = path.indexOf(marker);
-    return index < 0 ? 'unknown-project' : path.slice(index + marker.length).split('/')[0] || 'unknown-project';
+    const index = normalized.indexOf(marker);
+    return index < 0 ? 'unknown-project' : normalized.slice(index + marker.length).split('/')[0] || 'unknown-project';
 }
 async function writeAudit(entry) {
     await mkdir(join(root, 'audit'), { recursive: true, mode: 0o700 });
@@ -176,7 +158,7 @@ async function inspectSession(ctx, sessionId) {
     const merged = report;
     merged.sessionId = sessionId;
     merged.path = path;
-    merged.repairPlans = findEmptyToolChains(artifact.events);
+    merged.repairPlans = [...findEmptyToolChains(artifact.events), ...(findOrphanPtcDispatchPlan(artifact.events) ? [findOrphanPtcDispatchPlan(artifact.events)] : [])];
     merged.generatedAt = new Date().toISOString();
     merged.live = live;
     merged.cleanedBackups = [];
@@ -320,9 +302,29 @@ export function createHandler(ctx) {
                 const backupDir = backupDirectory(root, projectKey, batch.sessionId);
                 await clearSafetySlots(backupDir); // single-slot: replace the previous pre-repair rollback point
                 const pre = await stableCopy(batch.path, backupDir, { sessionId: batch.sessionId, projectKey, cwd: null, maxSeq: Math.max(0, ...current.events.map(event => event.seq ?? 0)), trigger: 'pre-repair', validation: { kind: 'pre-repair' }, kind: 'pre-repair', trusted: false });
-                const fixed = applyEmptyToolChains(current.events, batch.plans);
-                const changedSeqs = batch.plans.flatMap(plan => plan.seqs);
-                const bytes = repairJsonlFrames(current.bytes, fixed.events, changedSeqs);
+                // repair plans: empty-tool-chain edits or orphan PTC dispatch removal
+                const isRelationshipPlan = plan => plan.kind === 'ptc-dispatch-outside-turn' || plan.kind === 'system-message-protected-head' || plan.kind === 'session-relationship-repair';
+                const ptcPlans = batch.plans.filter(isRelationshipPlan);
+                const emptyPlans = batch.plans.filter(plan => !isRelationshipPlan(plan));
+                let fixed;
+                let bytes;
+                let changedSeqs;
+                if (ptcPlans.length > 0) {
+                    if (emptyPlans.length > 0)
+                        return err('repair-blocked', 'mixed repair plans are applied in separate batches');
+                    let nextEvents = current.events;
+                    for (const plan of ptcPlans) {
+                        const applied = applyOrphanPtcDispatchPlan(nextEvents, plan);
+                        nextEvents = applied.events;
+                    }
+                    changedSeqs = ptcPlans.flatMap(plan => plan.seqs);
+                    bytes = encodeJsonlEvents(nextEvents);
+                }
+                else {
+                    fixed = applyEmptyToolChains(current.events, emptyPlans);
+                    changedSeqs = emptyPlans.flatMap(plan => plan.seqs);
+                    bytes = repairJsonlFrames(current.bytes, fixed.events, changedSeqs);
+                }
                 await atomicWrite(batch.path, bytes);
                 const repaired = await readArtifact(batch.path);
                 const afterReport = validateEvents(repaired.events, batch.sessionId, repaired);

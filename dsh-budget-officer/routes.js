@@ -17,8 +17,17 @@ function readJsonBody(request, limit = 64 * 1024) {
     });
 }
 
+function flattenBudgetRecords(list, out = []) {
+    for (const record of Array.isArray(list) ? list : []) {
+        if (!record || typeof record !== 'object') continue;
+        out.push(record);
+        if (Array.isArray(record.children) && record.children.length > 0) flattenBudgetRecords(record.children, out);
+    }
+    return out;
+}
+
 async function attachSessionTitles(budgetWatch, sessionQuery) {
-    const records = budgetWatch && Array.isArray(budgetWatch.records) ? budgetWatch.records : [];
+    const records = flattenBudgetRecords(budgetWatch && Array.isArray(budgetWatch.records) ? budgetWatch.records : []);
     const diag = { attempted: records.length, requested: 0, fulfilled: 0, rejected: 0, titles: 0, firstError: null, sample: [] };
     if (records.length === 0 || !sessionQuery || typeof sessionQuery.readTitleSnapshots !== 'function') return diag;
     const variants = new Map();
@@ -63,7 +72,26 @@ export function createDashboardActions({ state, envProvider, serviceProbe } = {}
         const env = resolveEnv();
         env._home = state.home;
         const priceCatalog = await loadPriceCatalog({ env, config: state.config, allowFetch: state.config.enableModelsDev === true });
-        const collected = await collectAdapters({ env, config: state.config, serviceProbe, priceCatalog });
+        const workspaceRegistry = typeof serviceProbe === 'function' ? serviceProbe('workspaceRegistry') : undefined;
+        const variantsOf = (id) => { const s = String(id || ''); return s.startsWith('session-') ? [s, s.slice(8)] : [s, 'session-' + s]; };
+        const archivedSet = new Set(Array.isArray(workspaceRegistry && workspaceRegistry.archivedSessionIds) ? workspaceRegistry.archivedSessionIds : []);
+        const activeSet = new Set();
+        let hasActiveList = false;
+        try {
+            if (workspaceRegistry && typeof workspaceRegistry.list === 'function') {
+                hasActiveList = true;
+                for (const workspace of workspaceRegistry.list()) {
+                    for (const id of (workspace && Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [])) for (const v of variantsOf(id)) activeSet.add(v);
+                }
+            }
+        } catch { hasActiveList = false; }
+        const sessionFilter = (id) => {
+            const variants = variantsOf(id);
+            if (variants.some((v) => archivedSet.has(v))) return false;
+            if (hasActiveList && activeSet.size > 0) return variants.some((v) => activeSet.has(v));
+            return true;
+        };
+        const collected = await collectAdapters({ env, config: state.config, serviceProbe, priceCatalog, sessionFilter });
         const bw = collected.data['budget-watch'] || { summary: {} };
         const sessionQuery = typeof serviceProbe === 'function' ? serviceProbe('sessionQuery') : undefined;
         const sessionTitleDiag = await attachSessionTitles(bw, sessionQuery);
@@ -119,9 +147,10 @@ export function createDashboardActions({ state, envProvider, serviceProbe } = {}
     async function openCliTerminal(payload = {}) {
         const key = typeof payload.key === 'string' ? payload.key : '';
         const agents = typeof serviceProbe === 'function' ? serviceProbe('agents') : undefined;
-        const tools = typeof serviceProbe === 'function' ? serviceProbe('tools') : undefined;
+        const terminals = typeof serviceProbe === 'function' ? serviceProbe('terminals') : undefined;
+        const workingDirectory = typeof serviceProbe === 'function' ? serviceProbe('workingDirectory') : undefined;
         if (!agents || typeof agents.list !== 'function') return { ok: false, error: 'agents service unavailable' };
-        if (!tools || typeof tools.execute !== 'function') return { ok: false, error: 'tools service unavailable' };
+        if (!terminals || typeof terminals.spawn !== 'function') return { ok: false, error: 'terminals service unavailable; refusing the unsafe tools.execute path' };
         let agent = payload.sessionId && typeof agents.get === 'function' ? agents.get(payload.sessionId) : undefined;
         if (!agent) {
             const list = agents.list().filter((item) => item && item.session && !(item.session.header && item.session.header.origin === 'subagent'));
@@ -129,31 +158,24 @@ export function createDashboardActions({ state, envProvider, serviceProbe } = {}
         }
         if (!agent) return { ok: false, error: 'no active session agent for terminal' };
         const title = ('预算官 CLI' + (key ? ' · ' + key : '')).slice(0, 120);
-        const callId = 'budget-officer-cli-' + Date.now();
-        const program = [
-            'const opened = await tools.terminal_open(' + JSON.stringify({ type: 'shell', name: title }) + ');',
-            'inspect(JSON.stringify(opened));',
-        ].join('\n');
-        const batch = await tools.execute({
-            calls: [{ type: 'tool-call', id: callId, name: 'run_code', arguments: JSON.stringify({ code: program, description: '预算官：打开 CLI 持久化终端 ' + title }) }],
-            signal: new AbortController().signal,
-            agent,
-        });
-        const first = batch && Array.isArray(batch.results) ? batch.results[0] : undefined;
-        if (!first || !first.result || first.result.isError) {
-            const failure = first && first.result && first.result.error;
-            return { ok: false, error: 'terminal_open failed: ' + (failure ? String(failure.message || JSON.stringify(failure)) : 'no result') };
+        let cwd;
+        try {
+            if (workingDirectory && typeof workingDirectory.ensure === 'function')
+                cwd = await workingDirectory.ensure(agent, new AbortController().signal);
+            else if (typeof agent.session?.header?.cwd === 'string')
+                cwd = agent.session.header.cwd;
+            else if (typeof agent.session?.cwd === 'string')
+                cwd = agent.session.cwd;
+        } catch { cwd = undefined; }
+        let opened;
+        try {
+            opened = await terminals.spawn(agent, { type: 'shell', name: title, ...(typeof cwd === 'string' && cwd.length > 0 ? { cwd } : {}) }, new AbortController().signal);
+        } catch (error) {
+            return { ok: false, error: 'terminal_open failed: ' + String(error && error.message ? error.message : error) };
         }
-        const value = first.result.value && typeof first.result.value === 'object' ? first.result.value : {};
-        let opened = {};
-        for (const line of Array.isArray(value.logs) ? value.logs : []) {
-            try {
-                let parsed = JSON.parse(String(line));
-                if (typeof parsed === 'string') parsed = JSON.parse(parsed);
-                if (parsed && typeof parsed === 'object') { opened = parsed; break; }
-            } catch { /* keep looking for the terminal_open JSON log */ }
-        }
-        return { ok: true, key, sessionId: agent.sessionId || (agent.session && agent.session.id) || '', terminalId: opened.sessionId || opened.id || '', terminalTitle: opened.name || title };
+        const openedValue = opened || {};
+        if (openedValue.sessionId === undefined && openedValue.id === undefined) return { ok: false, error: 'terminal_open returned no session id' };
+        return { ok: true, key, sessionId: agent.sessionId || (agent.session && agent.session.id) || '', terminalId: openedValue.sessionId || openedValue.id || '', terminalTitle: openedValue.name || title };
     }
     return { overview, preview, apply, configList, configSet, openCliTerminal };
 }

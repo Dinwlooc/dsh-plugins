@@ -2,6 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@dinwlooc/dsh-request-guard.svg)](https://www.npmjs.com/package/@dinwlooc/dsh-request-guard)
 [![license](https://img.shields.io/npm/l/@dinwlooc/dsh-request-guard.svg)](LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -21,8 +22,8 @@ Integrated request guard for DeepSeek Harness: it repairs malformed model stream
 - **Layer D (small-step rollback)**: on a request error with no repair plan or exhausted retries, selects the last `assistant/message` plus its contiguous same-turn/step `tool/result` nodes from `session.surface.nodes`, validates tool pairing, appends one warning event with `surfaceOp: {op:'replace', startSeq, endSeq}` and complete `sourceEventSeqs`, then returns `{kind:'retry'}`. The log stays append-only and the surface prefix before the cut is preserved.
 - **Warning injection**: the replacement node itself is the warning; `noticeChannel=context` writes `developer/message` at the open turn/step, `user` writes `user/message`. It includes the failure code/truncated message, removed range, and by default the triggering tool-call snippet (name + arguments) with control-char cleanup, whitespace flattening and common secret/token/URL credential redaction. Lengths are configured by `toolCallSnippetMaxChars` and `failureMessageMaxChars`.
 - **Rollback circuit breaker**: consecutive count per session, reset on a successful model finish or a new `agent/pre-step`. Reaching `maxConsecutiveRollbacks` (default 2) or an impossible rollback (no previous step, broken pairing, invalid coordinates, rejected append) stops retrying: the loop ends with the error and `ctx.goals.block` stops the active goal (paused goals are disarmed).
-- **Layer E (session-repair engine)**: vendored `dsh-session-repair` modules; live repair checks use `findEmptyToolChains`, and offline inspect/backup/deterministic repair are exposed at `POST /request-guard/session-repair` (`{endpoint, payload}`) with the original live-session read-only guard and pre-repair backup semantics.
-- Independent switches: `repairRequests`, `healOnRetry`, `rollbackOnError`, `sessionRepair`; `enabled=false` passes everything through.
+- **Layer E (session-repair engine)**: vendored `dsh-session-repair` modules; live repair checks use `findEmptyToolChains`, and offline inspect/backup/deterministic repair are exposed at `POST /request-guard/session-repair` (`{endpoint, payload}`) with the original live-session read-only guard and pre-repair backup semantics. **Session auto-repair** wraps `sessionPersistence.open`: on deterministic V4 relationship corruptions (orphan PTC dispatch outside an open turn, or a `system/message` after a leading surface node) it backs up the raw log, rewrites it with renumbered seq references and a header-only first Zstd frame, retries through the host loader, and restores the original artifact when verification fails.
+- Independent switches: `repairRequests`, `healOnRetry`, `rollbackOnError`, `sessionRepair`, `sessionAutoRepair`; `enabled=false` passes everything through.
 
 ## Interfaces and configuration
 
@@ -44,6 +45,7 @@ Configuration (`request-guard` row in `cordis.patch.yml`; `$DSH_HOME/request-gua
 | `toolCallSnippetMaxChars` | `800` | Snippet truncation length (0 = no truncation) |
 | `failureMessageMaxChars` | `400` | Failure message truncation length (0 = no truncation) |
 | `sessionRepair` | `true` | Enable the bundled session-repair engine/endpoint and live plan check |
+| `sessionAutoRepair` | `true` | Auto-repair repairable V4 session relationship corruptions when `sessionPersistence.open` loads them (backup, rewrite, host re-validation, restore on failure) |
 
 - `GET /request-guard/api/stats`: returns switches/config and counters `filledIds`, `repairedRequests`, `droppedNamelessCalls`, `droppedOrphanResults`, `droppedStrandedResults`, `synthesizedResults`, `normalizedArguments`, `droppedAssistants`, `retries`, `streams`, `rollbacks`, `warningsInjected`, `rollbackFailures`, `circuitBreakerTrips`, `loopsAborted`, `goalsStopped`, `sessionRepairPlans`, `lastRepairAt`, `lastRollbackAt`, `lastRollback`, `lastRollbackError`, `lastError`.
 - `GET/POST /api/request-guard/config`: read or patch settings fields; invalid enums/ranges return 400.
@@ -68,8 +70,9 @@ dsh plugin --profile desktop add link:<absolute path to plugin>   # local source
 
 ```bash
 npm test                # runs both fixture suites
-node test/run.mjs       # RESULT run.mjs: pass=11 fail=0
-node test/rollback.mjs  # RESULT rollback.mjs: pass=17 fail=0
+node test/run.mjs         # RESULT run.mjs: pass=11 fail=0
+node test/rollback.mjs    # RESULT rollback.mjs: pass=17 fail=0
+node test/auto-repair.mjs # RESULT auto-repair.mjs: pass=11 fail=0
 ```
 
-`run.mjs` covers existing R1–R5 repairs and layer A synthetic ids; `rollback.mjs` covers rollback span selection, bad-sample refusal, warning/two channels/redaction/truncation, config-driven behavior, consecutive rollback circuit breaker and goal blocking, failure escalation, pre-step counter reset, layer B `streamWithRegistration` wrapping, repair-before-rollback, bundled session-repair engine/endpoint registration, and enum validation.
+`run.mjs` covers existing R1–R5 repairs and layer A synthetic ids; `rollback.mjs` covers rollback span selection, bad-sample refusal, warning/two channels/redaction/truncation, config-driven behavior, consecutive rollback circuit breaker and goal blocking, failure escalation, pre-step counter reset, layer B `streamWithRegistration` wrapping, repair-before-rollback, bundled session-repair engine/endpoint registration, and enum validation. `auto-repair.mjs` covers session-level auto repair at `sessionPersistence.open`: orphan PTC dispatch removal outside an open turn, relocating a leading surface node before a protected-head `system/message`, seq reference remapping, header-only first Zstd frame encoding, backup-on-repair and restore-on-verification-failure.

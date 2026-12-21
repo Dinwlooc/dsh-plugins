@@ -1,6 +1,7 @@
 # @dinwlooc/dsh-cache-keepalive
 
 [![license](https://img.shields.io/github/license/Dinwlooc/dsh-plugins.svg)](../LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 
 **English** | [简体中文](README.zh-CN.md)
 

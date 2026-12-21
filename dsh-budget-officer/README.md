@@ -1,29 +1,50 @@
 # @dinwlooc/dsh-budget-officer
 
-Budget Officer for DeepSeek Harness：只读聚合套餐额度、余额与预算控制记录，提供联动矩阵、建议安装项与统一预算输入的方案预览/记录。
+[![license](https://img.shields.io/github/license/Dinwlooc/dsh-plugins.svg)](LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 
-## 定位
+**English** | [简体中文](README.zh-CN.md)
 
-- 不做第二个计费器，不做第二个阻断器；
-- 不重复 `dsh-cost-meter` 与 `dsh-context` 已联动的上下文计费/分类口径，预算官只读取 `dsh-cost-meter` 账本用于预算治理；
-- 不直接抓取 provider 套餐接口或保存凭据；
-- 优先读取已装插件暴露的只读记录；无联动数据时按本地会话记录与价格假设估算；
-- 控制方案在目标适配器通过运行时契约测试前只作预览与记录，不假称已写入目标插件。
+Budget Officer for DeepSeek Harness: read-only aggregation of plan quotas, balances and budget control records, with a linkage matrix, suggested installs, and preview/record of schemes from a unified budget input.
 
-## 已完成适配器
+## Positioning
 
-- `dsh-cost-meter`：读取 `$DSH_HOME/storages/cost-meter/ledger.json`（含模型成本交叉核验）与 `costMeter.getState()`（余额、套餐额度、网关额度；缺失/未启用时显示原因），dsh-context 的上下文计费口径由 cost-meter 自身联动，不在预算官重复；
-- `@dinwlooc/dsh-budget-watch`：读取每会话 budget ledger；
-- `dsh-gemini-quota`、`dsh-os-quota`：安装探测与专用联动/硬控制骨架。
+- Not a second cost meter and not a second blocker.
+- Does not duplicate the context billing/classification calibers already linked by `dsh-cost-meter` and `dsh-context`; Budget Officer only reads the `dsh-cost-meter` ledger for budget governance.
+- Does not scrape provider plan endpoints or store credentials.
+- Prefers read-only records exposed by installed plugins; without linked data it estimates from local session records and price assumptions.
+- Control schemes are preview/record only until the target adapter passes runtime contract tests; it does not claim to have written to the target plugin.
 
-## 接口
+## Supported adapters
 
-- 模型工具：`budget_officer_status`、`budget_officer_convert`、`budget_officer_config`
-- HTTP 路由：`/budget-officer/api/overview`、`/budget-officer/api/scheme/preview`、`/budget-officer/api/scheme/apply`、`/budget-officer/api/cli/terminal`、`/budget-officer/api/config`
-- CLI 登录清单：从 `costMeter.getState()` 推导 qwen、反重力 ACP 等 CLI 的未安装/未登录/未配置状态与操作命令；前端每项提供“打开终端”，后端经 `ctx.tools.execute` 执行 PTC `run_code` 程序并在程序内调用 `tools.terminal_open`（由 `@deepseek-ai/dsh-experimental-terminal-bundle` 的 tool-terminal/terminal-panel 注册到侧栏与持久化终端注册表）呼出持久化终端，助手可用 `terminal_list`/`terminal_send` 接管，用户可接管并交还控制权。PTC 模式下根工具仅直接暴露 `run_code`，不能直接出现 `terminal_open` 调用。
-- 前端入口：会话内“预算官”标签页、Harness 左侧“预算官”面板。
+- `dsh-cost-meter`: reads `$DSH_HOME/storages/cost-meter/ledger.json` (including model cost cross-check) and `costMeter.getState()` (balance, plan quota, gateway quota; shows the reason when missing or disabled); the context billing caliber of dsh-context is linked by cost-meter itself and is not repeated here.
+- `@dinwlooc/dsh-budget-watch`: reads each session's budget ledger; collection filters through `workspaceRegistry` first — drops archived sessions in `archivedSessionIds` and keeps only active sessions present in any workspace `sessionIds` (including the `session-` prefix variant) — then takes the top 30 entries and computes summary and anomalies.
+- `dsh-gemini-quota`, `dsh-os-quota`: install probing and dedicated linkage/hard-control scaffolding.
 
-## 测试
+## Antigravity quota linkage
+
+- The frontend reads `dsh-antigravity-native`'s `/api/antigravity-native/quota` same-origin, reusing its existing `agy` configuration and login state without reconfiguring the gateway source in cost-meter; when quota is available it overrides Antigravity's state in the checklist and shows grouped remaining quota in the quota card.
+
+## Peak/off-peak billing and time series
+
+- Ledger costs come from cost-meter's per-call tiering (mixed peak/off-peak); the adapter outputs `pricingCaliber` and model `peakTiered/peakRatio`, and cross-check marks `peakAdjusted` within the peak/off-peak multiplier range.
+- `daily` provides the last 30 days of per-day data (cost, API cost, tokens, call count); the frontend splits "daily usage trend" and "daily billing trend" into two bar charts; usage and cost cards occupy a full-width large panel (max height 760px), while budget control records and scheme cards share a row of small panels.
+
+## Interfaces and configuration
+
+- Model tools: `budget_officer_status`, `budget_officer_convert`, `budget_officer_config`
+- HTTP routes: `/budget-officer/api/overview`, `/budget-officer/api/scheme/preview`, `/budget-officer/api/scheme/apply`, `/budget-officer/api/cli/terminal`, `/budget-officer/api/config`
+- CLI login checklist: derives uninstalled/unlogged-in/unconfigured states and action commands for qwen, Antigravity ACP and other CLIs from `costMeter.getState()`; each frontend item offers "Open terminal", and the backend opens a persistent terminal via `ctx.terminals.spawn` (registered in the sidebar and persistent terminal registry by the terminal-panel of `@deepseek-ai/dsh-experimental-terminal-bundle`), which the assistant can take over with `terminal_list`/`terminal_send` and the user can take over and hand back. Under PTC the root tool only directly exposes `run_code`, so `terminal_open` calls cannot appear directly.
+- Frontend entry: in-session "Budget Officer" tab and the Harness left-side "Budget Officer" panel.
+
+## Storage and boundaries
+
+- Control scheme state is written under `$DSH_HOME/budget-officer/`; other data is read-only aggregation from mounted plugins and session records.
+- No provider credentials are persisted; `dsh-cost-meter`, `dsh-antigravity-native` and other linked plugins own their own storage and credentials.
+
+## Install and tests
+
+Install the local bundle with `dsh plugin --profile desktop add link:<absolute path to plugin>`.
 
 ```sh
 node test/run.mjs
