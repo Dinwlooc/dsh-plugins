@@ -5,11 +5,30 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-### Positioning
+## For users
+
+### Overview
 
 Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, session budget ledgers and funding amortization, with a linkage matrix, suggested installs and advisory control-scheme switching. It does not scrape provider plan endpoints, store credentials, duplicate dsh-cost-meter billing calibers or act as a second blocker.
 
-### Behaviour
+### Out of the box
+
+- The Budget Officer UI gives a read-only overview that aggregates quotas, costs, session budget ledgers and funding amortization from linked adapters, with a linkage matrix, suggested installs, advisory control-scheme switching and an anomalies card; model tools `budget_officer_status`, `budget_officer_convert` and `budget_officer_config` expose the same view and configuration.
+- With no extra configuration it reads linked plugins when present and degrades safely when they or their CLIs are absent; it never stores credentials, scrapes provider plan endpoints, duplicates cost-meter billing or blocks requests.
+
+### Interaction with other plugins
+
+- Links to `dsh-cost-meter` (local ledger and `costMeter.getState()`), `@dinwlooc/dsh-budget-watch` (per-session ledgers filtered by workspace activity; grants forwarded through the `budgetWatch.grant` service, falling back to loopback HTTP with a reported degradation) and probe-only `dsh-os-quota` (compatibility marked unverified); its frontend also reads `/api/antigravity-native/quota` same-origin.
+- It is read-only toward linked plugins except explicit compatibility actions and budget-watch grants; it publishes the `officerPlatform` service and `GET /budget-officer/api/read-model` for other plugins. Suggested installs are informational only and never installed automatically; control-scheme switching stays advisory until an adapter reports a runtime-writable contract.
+
+### Customisation
+
+- Use `budget_officer_config` (`list`/`get`/`set`) or `GET/POST /budget-officer/api/config` to change currency, rate, refresh interval, conversion policy, weighted token pricing, watched plugins, pricing catalog fetch and funding plans; configuration persists at `$DSH_HOME/budget-officer/config.json`.
+- Per-session grants use the session row form or `POST /budget-officer/api/grant`, accepting units such as `1M` or `100 CNY`; funding plans support aliases, monthly refresh anchors, discount factors and contiguous segments; control schemes are previewed/applied through `/budget-officer/api/scheme/preview` and `/apply`. The optional calibration probe (`POST /budget-officer/api/probe` or the UI button) works only with a locally logged-in supported CLI and rejects incomplete results; all POST routes require same-origin requests.
+
+## For developers
+
+### Features and behavior
 
 - Linked adapters: `dsh-cost-meter` reads the local ledger and `costMeter.getState()` (balances, plan quota windows, gateway quotas, pricing cross-check); `@dinwlooc/dsh-budget-watch` reads per-session budget ledgers filtered by workspace activity; `dsh-os-quota` is probe-only with compatibility marked `unverified` and scheme preview only. The frontend reads `/api/antigravity-native/quota` same-origin and degrades silently when absent/404; stale cached quotas neither feed hints nor suppress anomalies.
 - Session budget grants: each session row under Session budget control status expands into a grant form; amount inputs accept plain numbers or unit suffixes such as `1M`, `500k`, `100 CNY`, `50 USD`, `1M weightedTokens`; explicit input units override the unit selector. Grants check budget-watch installation/compatibility through the compatibility layer and are forwarded through Budget Officer's `/budget-officer/api/grant`.
@@ -65,7 +84,7 @@ Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, ses
 | `fundingPlans` | `[]` | funding amortization plan cards; optional `refreshAnchorDay` (integer `1..31`, local calendar monthly reset, off by default), `discountFactor` (`0 < f <= 1`) or contiguous half-open `segments` (`[{startAt,endAt,discountFactor,windowQuotaCny?}]`, mutually exclusive with `discountFactor`, off by default) |
 | `probe` | `{ timeoutMs: 60000, refreshWaitMs: 1500, noiseFloor: 1e-9, bucketToleranceDays: 1, costConfirmRatio: 2, calibrationRatioLimit: 5, dailyLimit: 10, historyLimit: 20, maxOutputTokens: 16, minimalPrompt: "Reply with OK only. Do not use any tools.", antigravityCli: "agy", antigravityModel: "gemini-4-neon-low", qianwenCli: "qianwen" }` | probe timeout, refresh wait, noise floor, bucket tolerance, cost confirm ratio, daily limit, history size, minimal output, fixed prompt and third-party CLI names |
 
-### Storage and boundaries
+### Storage and limits
 
 - Configuration, active scheme, probe history and price-catalog cache persist under `$DSH_HOME/budget-officer/`; probe and ledger data remain owned by linked plugins. Existing configurations are never rewritten automatically; `providerAliases`, `refreshAnchorDay`, `discountFactor`, `segments` and `windowQuotaCny` are disabled/absent by default, and deleting them rolls back to the previous behavior.
 - The plugin never stores provider credentials; probes authenticate through the locally logged-in CLI and its environment variables, and it never writes to linked plugins except through explicit compatibility actions or budget-watch's grant route.
@@ -83,5 +102,5 @@ dsh plugin --profile desktop add link:<absolute path to this directory>
 
 ```bash
 node dsh-budget-officer/test/run.mjs
-# RESULT budget-officer test: pass=287 fail=0
+# RESULT budget-officer test: pass=288 fail=0
 ```

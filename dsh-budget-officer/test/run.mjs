@@ -382,7 +382,7 @@ const endDayLateFund = computeFundingAmortization({ plans: [{ ...geminiPlan[0], 
 check('uncalibrated rotation-day post-hour usage is not swallowed from the next open window', Math.abs(((endDayLateFund.days['2026-12-21'] || {}).assumedSelfCny || 0) - 33.6) < 1e-9 && ((endDayLateFund.days['2026-12-21'].assumedModels || [])[0] || {}).model === 'gemini-2.5-pro', JSON.stringify(endDayLateFund));
 const noPlan = computeFundingAmortization({ plans: [], days: calDays, cnyPerUsd: 7.2, today: '2026-12-31' });
 check('no funding plans produces no amortized rows', noPlan.configured === false && Object.keys(noPlan.days).length === 0);
-const cfgFund = createConfigState({}, path.join(root, 'home-fundcfg'));
+const cfgFund = createConfigState({}, { ...env, DSH_HOME: path.join(root, 'home-fundcfg') });
 check('fundingPlans config accepts valid plans and rejects invalid', cfgFund.set('fundingPlans', geminiPlanPct).ok === true && cfgFund.config.fundingPlans.length === 1 && cfgFund.config.fundingPlans[0].cycleDays === 30 && cfgFund.config.fundingPlans[0].shared === true && cfgFund.config.fundingPlans[0].windowUsedPct['2026-12-01'] === 50 && cfgFund.set('fundingPlans', [{ name: 'bad', price: -1, startAt: '2026-12-01' }]).ok === false && cfgFund.set('fundingPlans', 'nope').ok === false);
 check('fundingPlans config rejects invalid rotation hour', cfgFund.set('fundingPlans', [{ ...geminiPlan[0], refreshHour: 24 }]).ok === false && cfgFund.set('fundingPlans', [{ ...geminiPlan[0], refreshHour: -1 }]).ok === false && cfgFund.set('fundingPlans', [{ ...geminiPlan[0], refreshHour: 21 }]).ok === true);
 const homeFund = path.join(root, 'home-fund');
@@ -481,7 +481,7 @@ check('probe rejects conflicting usage cost and ledger delta', unconfirmedResult
 let zeroLedgerSeq = 0; const zeroLedgers = [10, 10];
 const zeroLedgerResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli().run, sleep: fastSleep, priceOf: async () => 2, ledgerSnapshot: async () => zeroLedgers[zeroLedgerSeq++] });
 check('probe ignores zero ledger delta instead of rejecting usage cost', zeroLedgerResult.ok === true && zeroLedgerResult.costSource === 'usage' && Math.abs(zeroLedgerResult.windowValueCny - 50) < 1e-9);
-const cfgProbe = createConfigState({}, path.join(root, 'home-probecfg'));
+const cfgProbe = createConfigState({}, { ...env, DSH_HOME: path.join(root, 'home-probecfg') });
 const probeSetBad = cfgProbe.set('probe', { noiseFloor: 2 });
 const probeSetUnknown = cfgProbe.set('probe', { nope: 1 });
 const probeSetGood = cfgProbe.set('probe', { noiseFloor: 0.02, dailyLimit: 5, antigravityCli: 'fake-agy' });
@@ -1101,7 +1101,7 @@ const ownerFixedSpreadOk = ownerFixedWindows.every(([start, end, amount]) => sch
 const ownerFixedSum = scheduledBlockSum(ownerFixed, 'Example Owner Shape');
 const ownerFixedDec17 = ownerFixed.days['2026-12-17'].scheduledBlocks[0] || {};
 check('fixed refreshDays windows unchanged when refreshAnchorDay is omitted', ownerFixed.plans[0].windows === 4 && !('refreshAnchorDay' in ownerFixed.plans[0]) && !('refreshAnchorDay' in normalizeFundingPlans([ownerFixedPlan])[0]) && ownerFixedSpreadOk && ownerFixedDec17.windowStart === '2026-11-18' && ownerFixedDec17.windowEnd === '2026-12-17' && ownerFixedDec17.windowSpan === 30 && Math.abs((ownerFixedDec17.costCny || 0) - (100 * 30 / 94) / 30) < 1e-9 && Math.abs((ownerFixed.days['2026-11-18'].scheduledBlocks[0] || {}).costCny - (100 * 30 / 94) / 30) < 1e-9 && Math.abs((ownerFixed.days['2026-12-18'].scheduledBlocks[0] || {}).costCny - (100 * 30 / 94) / 30) < 1e-9 && Math.abs(ownerFixed.totalAllocationCny - 100) < 1e-9 && Math.abs(ownerFixedSum - 100) < 1e-9, JSON.stringify({ windows: ownerFixed.plans[0].windows, sum: ownerFixedSum, dec17: ownerFixedDec17 }));
-const cfgAnchor = createConfigState({}, path.join(root, 'home-anchor-cfg'));
+const cfgAnchor = createConfigState({}, { ...env, DSH_HOME: path.join(root, 'home-anchor-cfg') });
 const anchorOmittedCheck = validateField('fundingPlans', [ownerFixedPlan]);
 check('fundingPlans omits refreshAnchorDay when absent', anchorOmittedCheck.ok === true && !('refreshAnchorDay' in anchorOmittedCheck.value[0]));
 const badAnchorValues = [['zero', 0], ['above 31', 32], ['negative', -1], ['fraction', 1.5], ['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY], ['string abc', 'abc'], ['boolean true', true], ['object', {}]];
@@ -1164,7 +1164,7 @@ const thirdLevelPlan = { name: 'Example Third Level', price: 120, currency: 'CNY
 const thirdLevelFund = computeFundingAmortization({ plans: [thirdLevelPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-31' });
 check('discountFactor A falls back to price*span/dayCount per window', accountingNear(thirdLevelFund.plans[0].allocationCny, 120) && scheduledSpreadOk(thirdLevelFund, 'Example Third Level', '2026-12-01', '2026-12-04', 48) && scheduledSpreadOk(thirdLevelFund, 'Example Third Level', '2026-12-05', '2026-12-08', 48) && scheduledSpreadOk(thirdLevelFund, 'Example Third Level', '2026-12-09', '2026-12-10', 24) && accountingNear(blockCostOn(thirdLevelFund, '2026-12-04'), 12) && accountingNear(blockCostOn(thirdLevelFund, '2026-12-08'), 12) && accountingNear(blockCostOn(thirdLevelFund, '2026-12-10'), 12) && accountingNear(thirdLevelFund.totalScheduledCny, 120) && accountingNear(thirdLevelFund.plans[0].cashVarianceCny, 0) && accountingNear(thirdLevelFund.totalCashVarianceCny, 0), JSON.stringify({ summary: thirdLevelFund.plans[0], days: thirdLevelFund.days }));
 const windowQuotaValidPlan = { name: 'Example Quota Plan', price: 100, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, providerPrefixes: ['example-quota-provider'], modelPrefixes: ['example-quota-model'], segments: [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.5, windowQuotaCny: 200 }] };
-const cfgWindowQuota = createConfigState({}, path.join(root, 'home-window-quota-cfg'));
+const cfgWindowQuota = createConfigState({}, { ...env, DSH_HOME: path.join(root, 'home-window-quota-cfg') });
 const quotaSetValid = cfgWindowQuota.set('fundingPlans', [windowQuotaValidPlan]);
 const quotaOmittedCheck = validateField('fundingPlans', [{ ...windowQuotaValidPlan, segments: [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.5 }] }]);
 check('fundingPlans accepts positive segment windowQuotaCny and optional omission', quotaSetValid.ok === true && cfgWindowQuota.config.fundingPlans[0].segments[0].windowQuotaCny === 200 && quotaOmittedCheck.ok === true && !('windowQuotaCny' in quotaOmittedCheck.value[0].segments[0]), JSON.stringify({ config: cfgWindowQuota.config.fundingPlans[0], omitted: quotaOmittedCheck }));

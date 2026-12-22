@@ -5,9 +5,28 @@
 
 [English](README.md) | **简体中文**
 
+## 面向用户
+
 ### 定位
 
 DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话预算账本与资金核销，提供联动矩阵、建议安装与控制方案切换。不直接抓取 provider 套餐接口，不保存凭据，不重复 dsh-cost-meter 计费口径，也不做第二个阻断器。
+
+### 开箱即用
+
+- 预算官界面开箱提供只读总览：聚合联动适配器的套餐额度、费用、会话预算账本与资金核销，展示联动矩阵、建议安装、建议性控制方案切换与异常卡片；模型工具 `budget_officer_status`、`budget_officer_convert` 与 `budget_officer_config` 暴露同一视图与配置。
+- 无需额外配置即可在联动插件存在时读取，并在插件或其 CLI 缺失时安全降级；不保存凭据、不抓取 provider 套餐接口、不重复 cost-meter 计费口径，也不阻断请求。
+
+### 与其他插件的相互作用
+
+- 联动 `dsh-cost-meter`（本地账本与 `costMeter.getState()`）、`@dinwlooc/dsh-budget-watch`（按工作区活跃会话过滤的每会话账本；拨款优先经 `budgetWatch.grant` 服务，缺失时回退 loopback HTTP 并报告降级）与仅做探测的 `dsh-os-quota`（兼容性标记为待核验）；前端还同源读取 `/api/antigravity-native/quota`。
+- 除显式兼容动作与 budget-watch 拨款外，对联动插件只读；同时发布 `officerPlatform` 服务与 `GET /budget-officer/api/read-model` 供其他插件使用。建议安装只作提示、不自动安装；在适配器报告可运行时写入契约前，控制方案切换只作建议记录。
+
+### 自定义行为
+
+- 使用 `budget_officer_config`（`list`/`get`/`set`）或 `GET/POST /budget-officer/api/config` 修改币种、汇率、刷新间隔、换算策略、加权 token 定价、观察名单、定价目录拉取与资金核销套餐；配置持久化在 `$DSH_HOME/budget-officer/config.json`。
+- 单会话拨款使用会话行表单或 `POST /budget-officer/api/grant`，支持 `1M`、`100 CNY` 等单位；资金套餐支持别名、按日月历刷新日、折扣因子与连续分段；控制方案经 `/budget-officer/api/scheme/preview` 与 `/apply` 预览/记录。可选探测标定（`POST /budget-officer/api/probe` 或界面按钮）仅在本机存在已登录受支持 CLI 时可用，不完整结果被拒绝；所有 POST 路由校验同源。
+
+## 面向开发者
 
 ### 功能与行为
 
@@ -83,5 +102,5 @@ dsh plugin --profile desktop add link:<本目录绝对路径>
 
 ```bash
 node dsh-budget-officer/test/run.mjs
-# RESULT budget-officer test: pass=287 fail=0
+# RESULT budget-officer test: pass=288 fail=0
 ```
