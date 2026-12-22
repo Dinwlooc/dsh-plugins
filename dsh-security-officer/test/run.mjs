@@ -501,11 +501,20 @@ try {
         const sandbox = { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage };
         vm.runInNewContext(code, sandbox);
         const reactStub = {
-            createElement: (type, props, ...children) => (typeof type === 'function' ? type({ ...(props || {}), children }) : [type, props, ...children]),
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    return type(fullProps);
+                }
+                return [type, props, ...children];
+            },
             useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
             useEffect: () => {},
             useCallback: (fn) => fn,
         };
+        reactStub.Component.prototype.isReactComponent = {};
         const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
         const slotCalls = [];
         client.apply({
@@ -1061,6 +1070,36 @@ try {
         assert.ok(Array.isArray(model.issues));
     });
 
+    await test('security action route executes declared actions and rejects unknown actionId with DiagnosticIssue', async () => {
+        const manager = fakeManager();
+        const state = createConfigState({ profile: 'testp', watchedPlugins: [] }, { DSH_HOME: home });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+        assert.ok(actionRoute);
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const post = async (payload) => {
+            const req = Readable.from([Buffer.from(JSON.stringify(payload))]);
+            req.method = 'POST';
+            req.headers = { origin: 'http://127.0.0.1:4321', host: '127.0.0.1:4321' };
+            const res = makeResponse();
+            await actionRoute.handler(req, res);
+            return { status: res.statusCode, body: JSON.parse(res.body) };
+        };
+        const refreshed = await post({ actionId: 'refresh' });
+        assert.equal(refreshed.status, 200);
+        assert.equal(refreshed.body.ok, true);
+        assert.equal(refreshed.body.schema, 'dsh-officer-kit/action-result@1');
+        assert.equal(refreshed.body.actionId, 'refresh');
+        const unknown = await post({ actionId: 'nope' });
+        assert.equal(unknown.status, 400);
+        assert.equal(unknown.body.ok, false);
+        assert.ok(Array.isArray(unknown.body.issues));
+        assert.equal(unknown.body.issues[0].code, 'E_UNKNOWN_ACTION');
+        assert.equal(unknown.body.issues[0].schema, 'dsh-officer-kit/diagnostic-issue@1');
+    });
+
     await test('privacy scan snippets are redacted and truncated before output', () => {
         const secretDir = path.join(tmp, 'privacy-redact');
         const rawSecret = SK_SECRET;
@@ -1356,7 +1395,10 @@ try {
                 issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_PRIVACY_SECRET_FOUND', severity: 'warn', redacted: true, user: { title: { zh: '隐私发现', en: 'Privacy finding' }, summary: { zh: '发现疑似密钥', en: 'secret-like value found' }, nextSteps: [] }, developer: {}, llm: {} }],
             },
             issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_PRIVACY_SECRET_FOUND', severity: 'warn', redacted: true, user: { title: { zh: '隐私发现', en: 'Privacy finding' }, summary: { zh: '发现疑似密钥', en: 'secret-like value found' }, nextSteps: [] }, developer: {}, llm: {} }],
-            actions: [{ schema: 'dsh-officer-kit/action-descriptor@1', id: 'scan', availability: 'ready' }],
+            actions: [
+                { schema: 'dsh-officer-kit/action-descriptor@1', id: 'scan', availability: 'ready', tone: 'default', rpc: '/security-officer/api/action', label: { zh: '扫描更新', en: 'Scan updates' }, description: { zh: '扫描更新', en: 'Scan updates' } },
+                { schema: 'dsh-officer-kit/action-descriptor@1', id: 'check', availability: 'disabled', tone: 'default', rpc: '/security-officer/api/action', label: { zh: '本地检查', en: 'Run checks' }, description: { zh: '检查', en: 'Run checks' }, disabledIssue: { schema: 'dsh-officer-kit/diagnostic-issue@1', code: 'E_TEST_DISABLED', severity: 'warn', redacted: true, user: { title: { zh: '不可用', en: 'Unavailable' }, summary: { zh: '已停用', en: 'Disabled by test' }, nextSteps: [] }, developer: {}, llm: {} } },
+            ],
             lastUpdate: null,
             versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
         };
@@ -1366,11 +1408,20 @@ try {
         const sandbox = { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage };
         vm.runInNewContext(code, sandbox);
         const reactStub = {
-            createElement: (type, props, ...children) => (typeof type === 'function' ? type({ ...(props || {}), children }) : [type, props, ...children]),
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    return type(fullProps);
+                }
+                return [type, props, ...children];
+            },
             useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
             useEffect: () => {},
             useCallback: (fn) => fn,
         };
+        reactStub.Component.prototype.isReactComponent = {};
         const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
         const slotCalls = [];
         client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
@@ -1386,6 +1437,10 @@ try {
         assert.ok(serialized.includes('privacy-review-signal:local-review'));
         assert.ok(serialized.includes('issues.title'));
         assert.ok(serialized.includes('issues.item'));
+        assert.ok(serialized.includes('Scan updates'));
+        assert.ok(serialized.includes('Disabled by test'));
+        assert.ok(serialized.includes('"data-action-id":"scan"'));
+        assert.ok(serialized.includes('"disabled":true'));
         assert.ok(serialized.includes('local-x'));
         assert.ok(serialized.includes('[REDACTED]'));
         assert.equal(serialized.includes(rawSecret), false);

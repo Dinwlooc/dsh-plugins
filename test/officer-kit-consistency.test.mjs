@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { canonicalBlock, CLIENT_TARGETS } from '../scripts/officer-client-shell.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -40,6 +41,17 @@ for (const { dir: target, pkg } of targets) {
     try { files = JSON.parse(read(pkg)).files || []; } catch { files = []; }
     const covers = Array.isArray(files) && files.some((entry) => typeof entry === 'string' && (entry === 'lib' || entry === 'lib/**/*.js' || entry.startsWith('lib/') && entry.includes('*')));
     check(path.relative(root, pkg).split(path.sep).join('/') + ' ships lib/officer-kit', Boolean(covers), JSON.stringify(files));
+}
+
+check('canonical officer shell source is present', fs.existsSync(path.join(canonicalDir, 'client', 'officer-shell.js')));
+const shellBlock = canonicalBlock();
+for (const rel of CLIENT_TARGETS) {
+    const clientPath = path.join(root, rel);
+    const text = fs.existsSync(clientPath) ? fs.readFileSync(clientPath, 'utf8').replace(/\r\n/g, '\n') : '';
+    const start = text.indexOf('// BEGIN officer-client-shell');
+    const end = text.indexOf('// END officer-client-shell');
+    const embedded = start >= 0 && end >= start ? text.slice(start, end + '// END officer-client-shell'.length) : null;
+    check(rel + ' embeds canonical officer shell', embedded === shellBlock, embedded === null ? 'missing markers' : 'drifted; run node dsh-plugins/scripts/officer-client-shell.mjs --write');
 }
 
 console.log('RESULT officer-kit-consistency: pass=' + pass + ' fail=' + fail);

@@ -24,6 +24,7 @@
 | `read-model.js` | 版本化读模型 `dsh-officer-platform/read-model@1`、只读 `officerPlatform` 宿主服务注册与 section 查询 |
 | `platform-client.js` | 消费方只读客户端：发现 `officerPlatform` 服务，按 schema/新鲜度读取 section，失败返回可回退结果 |
 | `index.js` | 汇总导出 |
+| `client/officer-shell.js` | 权威浏览器面板壳：`ActionBar`、`IssuesPanel`、卡片级 `CardBoundary` 与客户端脱敏；由 `scripts/officer-client-shell.mjs` 内联到各 Officer `client.js` 标记区间 |
 
 ## 3 必须遵守的接口契约
 
@@ -44,6 +45,8 @@
 - 快速动作由后端输出 `ActionDescriptor`；前端按声明渲染按钮，不硬编码下游 RPC 名、插件名或动作 id 的特殊分支。
 - 动作可用性只有三态：`hidden`（未安装且无前置动作）、`disabled`（可见但附 `disabledIssue` 与可选 `fallbackCommands`）、`ready`。
 - 卡片级失败不得拖垮整个 overview；前端应对每个区块做错误边界并展示诊断问题。
+- 上述面板壳统一来自 `client/officer-shell.js`：各 Officer 插件以 `// BEGIN officer-client-shell` / `// END officer-client-shell` 标记区间原样内联，修改后运行 `node dsh-plugins/scripts/officer-client-shell.mjs --write` 同步；一致性总闸校验每个嵌入块与权威源码逐字一致。
+- Officer 的 HTTP 快速动作统一由 `POST <prefix>/api/action` 接收 `{ actionId, params }` 并返回 `ActionResult`；`ActionDescriptor.rpc` 指向该端点，前端按声明渲染按钮，不硬编码动作 id 特例。
 - 缓存必须校验 `schema` / `contractVersion`；`stale` 数据只作视觉占位，禁止参与业务计算或抑制异常。
 
 ### 3.4 开放稳定数据通道（反向联动）

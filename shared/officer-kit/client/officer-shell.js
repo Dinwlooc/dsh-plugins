@@ -1,0 +1,140 @@
+// Officer integration kit - canonical browser panel shell (single source of truth).
+// Copied verbatim into officer client.js between the officer-client-shell markers by
+// dsh-plugins/scripts/officer-client-shell.mjs and verified by officer-kit-consistency.
+function createOfficerShell(options) {
+    const react = options && options.react;
+    const h = options && options.h;
+    const version = '1.0.0';
+    const css = [
+        '.os-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center;}',
+        '.os-btn{appearance:none;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 86%, transparent);color:var(--dsw-alias-label-primary);border-radius:9px;padding:7px 12px;font-size:12px;font-weight:550;cursor:pointer;}',
+        '.os-btn:disabled{opacity:.55;cursor:default;}',
+        '.os-btn-primary{border-color:color-mix(in srgb,#22d3ee 52%, var(--dsw-alias-border-default));background:linear-gradient(135deg,color-mix(in srgb,#22d3ee 26%, var(--dsw-alias-bg-layer-3)),color-mix(in srgb,#8b5cf6 24%, var(--dsw-alias-bg-layer-3)));}',
+        '.os-btn-danger{border-color:color-mix(in srgb,#ef4444 52%, var(--dsw-alias-border-default));color:#fecaca;}',
+        '.os-card-error{border:1px solid color-mix(in srgb,#ef4444 48%, var(--dsw-alias-border-default,#30384b));background:color-mix(in srgb,#ef4444 9%, var(--dsw-alias-bg-layer-2,#151923));}',
+        '.os-issue{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 55%, transparent);font-size:12px;}',
+        '.os-issue-badge{font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid color-mix(in srgb,#f59e0b 45%, var(--dsw-alias-border-default));color:#fde68a;}',
+        '.os-issue-summary{flex-basis:100%;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);padding-left:16px;white-space:pre-line;}',
+        '.os-issue-dev{flex-basis:100%;padding-left:16px;font-size:10px;color:var(--dsw-alias-label-tertiary);}',
+        '.os-issue-dev pre{margin:4px 0 0;padding:8px;border-radius:8px;overflow:auto;white-space:pre-wrap;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 80%, transparent);}',
+    ].join('\n');
+    const SECRET_PATTERNS = [
+        [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
+        [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
+        [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]'],
+        [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[REDACTED]'],
+        [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED]'],
+        [/\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]'],
+        [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, '[REDACTED]'],
+        [/(Authorization\s*[:=]\s*['"`]?Bearer\s+)[A-Za-z0-9._+/=-]{16,}/gi, '$1[REDACTED]'],
+        [/(\b(?:api[_-]?key|secret(?:[_-]?key)?|token|password|passwd|private[_-]?key|access[_-]?key|client[_-]?secret)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;#]+)/gi, '$1[REDACTED]'],
+        [/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[REDACTED]@'],
+    ];
+    function redactText(value, maxLength = 400) {
+        let text = String(value === undefined || value === null ? '' : value);
+        for (const [pattern, replacement] of SECRET_PATTERNS) {
+            pattern.lastIndex = 0;
+            text = text.replace(pattern, replacement);
+        }
+        if (Number.isFinite(maxLength) && maxLength > 0 && text.length > maxLength) {
+            text = text.slice(0, Math.max(0, maxLength - 3)) + '...';
+        }
+        return text;
+    }
+    function isZh(t) {
+        try { return /[\u4e00-\u9fff]/.test(String(t('view.label') || t('panel.title') || '')); } catch { return false; }
+    }
+    function localized(value, t) {
+        if (typeof value === 'string') return value;
+        if (!value || typeof value !== 'object') return '';
+        const zh = isZh(t);
+        return zh ? (value.zh || value.en || '') : (value.en || value.zh || '');
+    }
+    function fill(template, values) {
+        return String(template || '').replace(/\{(\w+)\}/g, (match, key) => (values && Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : match));
+    }
+    const BaseComponent = react && typeof react.Component === 'function' ? react.Component : class {};
+    class CardBoundary extends BaseComponent {
+        constructor(props) {
+            super(props);
+            this.state = { error: null };
+        }
+        render() {
+            if (this.state.error) {
+                const title = localized(this.props.title, this.props.t) || 'Card';
+                const failed = localized({ zh: '卡片渲染失败', en: 'Card failed to render' }, this.props.t);
+                const message = redactText(this.state.error && this.state.error.message ? this.state.error.message : this.state.error, 240);
+                return h('div', { className: 'os-card-error', role: 'alert' },
+                    h('div', { className: 'os-issue' },
+                        h('span', { className: 'os-issue-badge' }, failed),
+                        h('span', null, title),
+                    ),
+                    h('div', { className: 'os-issue-summary' }, message),
+                );
+            }
+            return this.props.children;
+        }
+    }
+    CardBoundary.getDerivedStateFromError = function getDerivedStateFromError(error) { return { error }; };
+    function ActionBar(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const actions = props && Array.isArray(props.actions) ? props.actions : [];
+        const visible = actions.filter((action) => action && action.availability !== 'hidden');
+        if (visible.length === 0) return props && props.status ? props.status : null;
+        const busy = props && props.busy !== undefined ? props.busy : null;
+        return h('div', { className: 'os-actions' },
+            props && props.status ? props.status : null,
+            visible.map((action) => {
+                const disabled = action.availability === 'disabled' || (busy !== null && busy !== undefined);
+                const issue = action.disabledIssue || null;
+                const issueText = issue && issue.user ? localized(issue.user.summary || issue.user.title || '', t) : '';
+                const fallback = Array.isArray(action.fallbackCommands) && action.fallbackCommands.length > 0 ? ' · ' + action.fallbackCommands.join(' ; ') : '';
+                const title = (action.availability === 'disabled' ? (issueText || localized(action.description, t)) : localized(action.description, t)) + fallback;
+                const label = localized(action.label, t) || action.id;
+                const toneClass = action.tone === 'primary' ? ' os-btn-primary' : action.tone === 'danger' ? ' os-btn-danger' : '';
+                return h('button', {
+                    key: action.id,
+                    type: 'button',
+                    className: 'os-btn' + toneClass,
+                    disabled,
+                    title,
+                    'data-action-id': action.id,
+                    onClick: () => { if (!disabled && props && typeof props.onAction === 'function') props.onAction(action); },
+                }, busy === action.id ? t('action.working') : label);
+            }),
+        );
+    }
+    function IssuesPanel(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const issues = props && Array.isArray(props.issues) ? props.issues : [];
+        if (issues.length === 0) return null;
+        const zh = isZh(t);
+        const defaults = zh
+            ? { title: '问题与诊断', sub: '统一三方诊断问题列表（仅展示脱敏后的用户摘要）。', stats: '共 {total} 项', item: '{severity} · {code}', developer: '开发者诊断' }
+            : { title: 'Issues & diagnostics', sub: 'Unified tri-party issues (redacted user summaries only).', stats: '{total} items', item: '{severity} · {code}', developer: 'Developer diagnostics' };
+        const labels = Object.assign({}, defaults, props && props.labels ? props.labels : {});
+        return h('div', { className: 'os-card os-issues-card' },
+            h('div', { className: 'so-card-head' },
+                h('span', { className: 'so-card-title' }, labels.title),
+                h('span', { className: 'so-card-sub' }, labels.sub),
+                h('span', { className: 'so-card-toggle-stats' }, fill(labels.stats, { total: issues.length })),
+            ),
+            h('div', { className: 'so-list' }, issues.map((issue, index) => {
+                const user = issue && issue.user && typeof issue.user === 'object' ? issue.user : {};
+                const title = localized(user.title, t);
+                const summary = redactText(localized(user.summary, t), 400);
+                const nextSteps = Array.isArray(user.nextSteps) ? user.nextSteps.map((step) => redactText(localized(step, t), 240)).filter(Boolean) : [];
+                const developer = issue && issue.developer && typeof issue.developer === 'object' ? issue.developer : null;
+                const severity = issue && issue.severity ? String(issue.severity) : 'info';
+                const code = issue && issue.code ? String(issue.code) : 'E_OFFICER_ISSUE';
+                return h('div', { className: 'os-issue', key: (issue && issue.issueId) || ('issue:' + index) },
+                    h('span', { className: 'os-issue-badge' }, fill(labels.item, { severity, code })),
+                    title ? h('span', null, title) : null,
+                    summary ? h('div', { className: 'os-issue-summary' }, summary + (nextSteps.length > 0 ? '\n' + nextSteps.join(' · ') : '')) : null,
+                    developer ? h('details', { className: 'os-issue-dev' }, h('summary', null, labels.developer), h('pre', null, redactText(JSON.stringify(developer), 2000))) : null,
+                );
+            })),
+        );
+    }
+    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel };
+}

@@ -9,6 +9,7 @@ import {
     createSseHub,
     registerExactRoute,
     createActionDescriptor,
+    createActionResult,
     createOfficerReadModel,
     createSection,
     issueFromError,
@@ -34,22 +35,26 @@ function buildDashboardActions({ manager, capturedAt }) {
     return [
         createActionDescriptor({
             id: 'refresh', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default', availability: 'ready',
+            rpc: '/security-officer/api/action',
             label: { zh: '刷新', en: 'Refresh' },
             description: { zh: '重新读取本地安全检查结果', en: 'Reload the local security check results' },
         }),
         createActionDescriptor({
             id: 'scan', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default',
+            rpc: '/security-officer/api/action',
             availability: managerReady ? 'ready' : 'disabled', disabledIssue,
             label: { zh: '扫描更新', en: 'Scan updates' },
             description: { zh: '经宿主插件管理器列出可更新的兼容版本', en: 'List newer compatible versions through the host plugin manager' },
         }),
         createActionDescriptor({
             id: 'check', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default', availability: 'ready',
+            rpc: '/security-officer/api/action',
             label: { zh: '本地检查', en: 'Run checks' },
             description: { zh: '运行统一本地检查，不访问网络', en: 'Run unified local checks without network access' },
         }),
         createActionDescriptor({
             id: 'full', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'primary',
+            rpc: '/security-officer/api/action',
             availability: managerReady ? 'ready' : 'disabled', disabledIssue,
             label: { zh: '全面检查', en: 'Full check' },
             description: { zh: '扫描、更新并运行统一检查', en: 'Scan, update and run unified checks' },
@@ -276,6 +281,38 @@ export function mountRoutes(webServer, actions) {
         try { sendJson(response, 200, await actions.perform(action)); }
         catch (error) {
             sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_UPDATE_FAILED', source: 'security-officer' })] });
+        }
+    });
+    registerExactRoute(webServer, disposers, '/security-officer/api/action', async (request, response) => {
+        if (request.method !== 'POST') {
+            response.writeHead(405, { allow: 'POST' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        let body;
+        try { body = await readJsonBody(request); }
+        catch (error) {
+            const message = String(error && error.message ? error.message : error);
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_REQUEST_BODY' })] });
+            return;
+        }
+        const actionId = typeof body.actionId === 'string' ? body.actionId : '';
+        if (!['refresh', 'scan', 'check', 'full'].includes(actionId)) {
+            const message = 'unknown action: ' + String(actionId);
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_UNKNOWN_ACTION', facts: { actionId: String(actionId) } })] });
+            return;
+        }
+        try {
+            if (actionId === 'refresh') {
+                sendJson(response, 200, createActionResult({ ok: true, actionId, status: 'completed', refresh: true, summary: null, issues: [] }));
+                return;
+            }
+            const result = await actions.perform(actionId);
+            const summary = { scan: result.scan && result.scan.summary ? result.scan.summary : null, updates: result.updates && result.updates.summary ? result.updates.summary : null };
+            sendJson(response, 200, createActionResult({ ok: result.ok === true, actionId, status: result.ok === true ? 'completed' : 'failed', refresh: true, summary, issues: Array.isArray(result.issues) ? result.issues : [], data: result }));
+        } catch (error) {
+            sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_ACTION_FAILED', source: 'security-officer' })] });
         }
     });
     registerExactRoute(webServer, disposers, '/security-officer/api/release-notes', async (request, response) => {

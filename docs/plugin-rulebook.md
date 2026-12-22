@@ -92,3 +92,4 @@
 9.5 每个 Officer 必须注册只读 `officerPlatform` 宿主服务并挂 `GET <prefix>/api/read-model`，返回版本化读模型（`schema`、`contractVersion`、各 section 独立 schema 与 `observedAt/stale/source/status/issues`）。消费方只经 kit `readOfficerSection` 读取，兼容且新鲜才采用，缺席/不匹配/陈旧必须回退本地；禁止以 `inject: ['officerPlatform']` 强声明依赖；读模型只读，写动作走独立通道，不得由数据拥有者把自身派生段写回为权威来源。
 9.6 面板与快速通道由服务端声明 `ActionDescriptor`（三态 `ready`/`disabled`/`hidden`、`disabledIssue`、`fallbackCommands`、锁与幂等语义）驱动，前端不得硬编码下游 RPC 或动作 id 特例；缓存必须校验 schema/contractVersion，`stale` 数据只作视觉占位，不得参与业务计算或抑制异常。
 9.7 所有错误、降级、不兼容、动作拒绝与告警必须产出统一三方 `DiagnosticIssue`（`user`/`developer`/`llm` 三投影、`redacted: true`），overview 与模型工具返回携带 `issues`，不得只回裸错误字符串。
+9.8 同类 Officer 的前端面板壳采用单一权威源码 `shared/officer-kit/client/officer-shell.js` 与插件 `client.js` 标记区间逐字内联；一致性总闸同时校验嵌入块。快捷按钮由 `ActionDescriptor` 驱动并经 `POST <prefix>/api/action` 接收 `{ actionId, params }`，问题列表由 `DiagnosticIssue` 驱动并统一脱敏，每个卡片须有错误边界。
