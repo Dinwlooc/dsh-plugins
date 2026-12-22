@@ -20,7 +20,19 @@ function createOfficerShell(options) {
         '.os-btn{appearance:none;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 86%, transparent);color:var(--dsw-alias-label-primary);border-radius:9px;padding:7px 12px;font-size:12px;font-weight:550;cursor:pointer;}',
         '.os-btn:disabled{opacity:.55;cursor:default;}',
         '.os-btn-primary{border-color:color-mix(in srgb,#22d3ee 52%, var(--dsw-alias-border-default));background:linear-gradient(135deg,color-mix(in srgb,#22d3ee 26%, var(--dsw-alias-bg-layer-3)),color-mix(in srgb,#8b5cf6 24%, var(--dsw-alias-bg-layer-3)));}',
-        '.os-btn-danger{border-color:color-mix(in srgb,#ef4444 52%, var(--dsw-alias-border-default));color:#fecaca;}',
+       '.os-btn-danger{border-color:color-mix(in srgb,#ef4444 52%, var(--dsw-alias-border-default));color:#fecaca;}',
+        '.os-card{padding:14px 16px;border-radius:14px;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,#151923) 88%, transparent);min-width:0;}',
+        '.os-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px;}',
+        '.os-card-title{font-size:13px;font-weight:620;letter-spacing:.01em;}',
+        '.os-card-sub{font-size:11px;color:var(--dsw-alias-label-tertiary);}',
+        '.os-card-stats{font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;text-align:right;}',
+        '.os-card-toggle{appearance:none;width:100%;display:flex;align-items:center;gap:9px;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;}',
+        '.os-card-toggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f7cff);outline-offset:3px;border-radius:8px;}',
+        '.os-group-chevron{display:inline-flex;align-items:center;flex:none;transition:transform .22s ease;}',
+        '.os-collapsible.is-open .os-card-toggle .os-group-chevron{transform:rotate(90deg);}',
+        '.os-group-body{display:none;}',
+        '.os-collapsible.is-open .os-group-body{display:block;}',
+        '.os-list{display:flex;flex-direction:column;gap:7px;}',
         '.os-card-error{border:1px solid color-mix(in srgb,#ef4444 48%, var(--dsw-alias-border-default,#30384b));background:color-mix(in srgb,#ef4444 9%, var(--dsw-alias-bg-layer-2,#151923));}',
         '.os-issue{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 55%, transparent);font-size:12px;}',
         '.os-issue-badge{font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid color-mix(in srgb,#f59e0b 45%, var(--dsw-alias-border-default));color:#fde68a;}',
@@ -117,33 +129,47 @@ function createOfficerShell(options) {
     function IssuesPanel(props) {
         const t = props && props.t ? props.t : ((key) => key);
         const issues = props && Array.isArray(props.issues) ? props.issues : [];
+        const initialOpen = !(props && props.defaultOpen === false);
+        const stateHook = react && typeof react.useState === 'function' ? react.useState : (initial) => [initial, () => {}];
+        const [open, setOpen] = stateHook(initialOpen);
         if (issues.length === 0) return null;
         const zh = isZh(t);
         const defaults = zh
             ? { title: '问题与诊断', sub: '统一三方诊断问题列表（仅展示脱敏后的用户摘要）。', stats: '共 {total} 项', item: '{severity} · {code}', developer: '开发者诊断' }
             : { title: 'Issues & diagnostics', sub: 'Unified tri-party issues (redacted user summaries only).', stats: '{total} items', item: '{severity} · {code}', developer: 'Developer diagnostics' };
         const labels = Object.assign({}, defaults, props && props.labels ? props.labels : {});
-        return h('div', { className: 'os-card os-issues-card' },
-            h('div', { className: 'so-card-head' },
-                h('span', { className: 'so-card-title' }, labels.title),
-                h('span', { className: 'so-card-sub' }, labels.sub),
-                h('span', { className: 'so-card-toggle-stats' }, fill(labels.stats, { total: issues.length })),
+        return h('div', { className: 'os-card os-issues-card os-collapsible' + (open ? ' is-open' : '') },
+            h('div', { className: 'os-card-head', style: { marginBottom: 0 } },
+                h('button', { type: 'button', className: 'os-card-toggle', 'aria-expanded': open, onClick: () => setOpen((value) => !value) },
+                    h('span', { className: 'os-group-chevron', 'aria-hidden': 'true' },
+                        h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+                            h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                        ),
+                    ),
+                    h('span', { className: 'os-card-title' }, labels.title),
+                    h('span', { className: 'os-card-stats' }, fill(labels.stats, { total: issues.length })),
+                ),
             ),
-            h('div', { className: 'so-list' }, issues.map((issue, index) => {
-                const user = issue && issue.user && typeof issue.user === 'object' ? issue.user : {};
-                const title = localized(user.title, t);
-                const summary = redactText(localized(user.summary, t), 400);
-                const nextSteps = Array.isArray(user.nextSteps) ? user.nextSteps.map((step) => redactText(localized(step, t), 240)).filter(Boolean) : [];
-                const developer = issue && issue.developer && typeof issue.developer === 'object' ? issue.developer : null;
-                const severity = issue && issue.severity ? String(issue.severity) : 'info';
-                const code = issue && issue.code ? String(issue.code) : 'E_OFFICER_ISSUE';
-                return h('div', { className: 'os-issue', key: (issue && issue.issueId) || ('issue:' + index) },
-                    h('span', { className: 'os-issue-badge' }, fill(labels.item, { severity, code })),
-                    title ? h('span', null, title) : null,
-                    summary ? h('div', { className: 'os-issue-summary' }, summary + (nextSteps.length > 0 ? '\n' + nextSteps.join(' · ') : '')) : null,
-                    developer ? h('details', { className: 'os-issue-dev' }, h('summary', null, labels.developer), h('pre', null, redactText(JSON.stringify(developer), 2000))) : null,
-                );
-            })),
+            h('div', { className: 'os-group-body', 'aria-hidden': !open },
+                h('div', { className: 'os-group-inner' },
+                    h('div', { className: 'os-card-sub', style: { marginBottom: '8px' } }, labels.sub),
+                    h('div', { className: 'os-list' }, issues.map((issue, index) => {
+                        const user = issue && issue.user && typeof issue.user === 'object' ? issue.user : {};
+                        const title = localized(user.title, t);
+                        const summary = redactText(localized(user.summary, t), 400);
+                        const nextSteps = Array.isArray(user.nextSteps) ? user.nextSteps.map((step) => redactText(localized(step, t), 240)).filter(Boolean) : [];
+                        const developer = issue && issue.developer && typeof issue.developer === 'object' ? issue.developer : null;
+                        const severity = issue && issue.severity ? String(issue.severity) : 'info';
+                        const code = issue && issue.code ? String(issue.code) : 'E_OFFICER_ISSUE';
+                        return h('div', { className: 'os-issue', key: (issue && issue.issueId) || ('issue:' + index) },
+                            h('span', { className: 'os-issue-badge' }, fill(labels.item, { severity, code })),
+                            title ? h('span', null, title) : null,
+                            summary ? h('div', { className: 'os-issue-summary' }, summary + (nextSteps.length > 0 ? '\n' + nextSteps.join(' · ') : '')) : null,
+                            developer ? h('details', { className: 'os-issue-dev' }, h('summary', null, labels.developer), h('pre', null, redactText(JSON.stringify(developer), 2000))) : null,
+                        );
+                    })),
+                ),
+            ),
         );
     }
     return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel };

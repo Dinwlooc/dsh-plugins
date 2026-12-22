@@ -1437,6 +1437,9 @@ try {
         assert.ok(serialized.includes('privacy-review-signal:local-review'));
         assert.ok(serialized.includes('issues.title'));
         assert.ok(serialized.includes('issues.item'));
+        assert.ok(serialized.includes('os-collapsible'));
+        assert.ok(serialized.includes('os-card-toggle'));
+        assert.ok(serialized.includes('"aria-expanded":true'));
         assert.ok(serialized.includes('Scan updates'));
         assert.ok(serialized.includes('Disabled by test'));
         assert.ok(serialized.includes('"data-action-id":"scan"'));
