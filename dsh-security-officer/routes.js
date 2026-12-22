@@ -70,7 +70,7 @@ function buildReadModel(current) {
     const checks = current.checks || {};
     const allIssues = Array.isArray(current.issues) ? current.issues : [];
     const hostIssues = allIssues.filter((item) => item.layer === 'host');
-    const integrationIssues = allIssues.filter((item) => item.code === 'E_INTEGRATION_MISMATCH' || item.code === 'E_INTEGRATION_ANOMALY');
+    const integrationIssues = allIssues.filter((item) => item.code === 'E_INTEGRATION_MISMATCH' || item.code === 'E_INTEGRATION_ANOMALY' || item.code === 'E_INTEGRATION_CLI_MISSING');
     const privacyIssues = allIssues.filter((item) => item.code === 'E_PRIVACY_SECRET_FOUND' || item.code === 'E_PRIVACY_TEST_UNVERIFIED');
     const privacySignals = checks.privacy && Array.isArray(checks.privacy.signals) ? checks.privacy.signals : [];
     const privacyTestUnverifiedSignals = checks.privacy && Array.isArray(checks.privacy.testUnverifiedSignals) ? checks.privacy.testUnverifiedSignals : [];

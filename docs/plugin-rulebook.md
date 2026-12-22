@@ -9,6 +9,7 @@
 1.3 包名即身份：安装位、`package.json` 的 `name`、bundle patch 行的 `name`、客户端模块工厂 id 四处必须一致；改动后检索旧名并确认四处清零。
 1.4 每个包提供符合 [README 书写标准](readme-standard.md) 的两个独立文件：英文 `README.md` 与简体中文 `README.zh-CN.md`；首行标题后为徽章与语言切换行，两文件各自完整且同序，覆盖面向用户与面向开发者的上下章节，章节与必备节符合〈README 书写标准〉第 5 章；只写当前实际行为与实测结论。
 1.5 包内 `LICENSE` 必须存在且与仓库根 MIT 协议一致；包含上游或第三方技能、模板、代码时，包内附 `THIRD_PARTY_NOTICES.md` 并写明来源与许可。`files` 必须列出 `LICENSE`、`THIRD_PARTY_NOTICES.md`（如适用）、`README.md` 与 `README.zh-CN.md`。
+1.6 每个插件的 `package.json` 必须声明 `dsh.capabilities`，按代码实际触达面列出能力：文件读写用 `filesystem`（`read:*` / `write:*`）、网络用 `network`、环境变量用 `env`、子进程与命令执行用 `exec`、进程控制用 `process`、凭据访问用 `credentials`、会话读取用 `session`、页面 DOM 操作用 `ui`、宿主服务与路由用 `host`。声明须与静态能力扫描结果一致，新增或移除能力时同步更新；不得留空占位、漏报高危能力或把未使用的声明当作装饰。能力声明是审计与信任联动的契约基线，不替代运行时权限隔离；插件安装、启用或发布前须用静态能力审计复核未声明高危能力为零。
 
 ## 2 组合文件与加载
 

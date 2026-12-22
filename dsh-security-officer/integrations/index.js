@@ -3,14 +3,17 @@ import { INTEGRATION_ADAPTERS } from './descriptors.js';
 import { runtimeState, probeService, probeTools, adapterSummary } from './probes.js';
 import { collectAirlock, collectAirlockSignals } from './airlock.js';
 import { collectScore } from './score.js';
-import { collectCert } from './cert.js';
+import { collectTrust } from './trust.js';
+import { mergeTrustAudit } from './trust-merge.js';
 
 export { INTEGRATION_ADAPTERS };
+export { buildFiveDimensionSummary, SCORE_DIMENSION_IDS } from './five-dimension.js';
+export { mergeTrustAudit } from './trust-merge.js';
 
 const COLLECTORS = Object.freeze({
     airlock: ({ profileDir }) => collectAirlock(profileDir),
     score: ({ env }) => collectScore(env),
-    cert: ({ profileDir }) => collectCert(profileDir),
+    trust: ({ env }) => collectTrust(env),
 });
 
 const SIGNAL_COLLECTORS = Object.freeze({

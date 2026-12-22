@@ -410,14 +410,18 @@ function createOfficerShell(options) {
       'pulse.fs': '文件系统',
       'pulse.env': '环境变量',
       'pulse.eval': '动态求值',
+      'pulse.credentials': '凭据/Token',
+      'pulse.session': '会话读取',
+      'pulse.process': '进程控制',
+      'pulse.ui': '页面 DOM',
       'integrations.title': '安全官联动矩阵',
       'integrations.sub': '受观测安全插件的安装、启用与薄适配兼容状态。',
       'integrations.none': '未配置受观测的安全插件',
       'integrations.installed': '运行中',
       'integrations.disabled': '已安装未启用',
       'integrations.missing': '未安装',
-      'integrations.capability.certification': '认证查询',
       'integrations.capability.quality': '质量评分',
+      'integrations.capability.trust': '插件信任',
       'integrations.capability.ledger': '审计记录',
       'integrations.capability.defend': '注入与密钥防御',
       'integrations.capability.airlock': '安装门禁',
@@ -431,8 +435,8 @@ function createOfficerShell(options) {
       'integrations.probe.service': '服务 {name}',
       'integrations.suggested.title': '建议安装',
       'integrations.suggested.sub': '功能独立、安全官暂无联动机制，仅建议按需安装。',
-      'integrations.role.certification': '功能：通过三件只读模型工具查询插件认证等级与五维证据。\n联动：安全官读取其内置认证库摘要（条目数、生成日期、等级分布）并在节点下统一展示。',
       'integrations.role.quality': '功能：按五维对单个插件评分并生成报告、徽章与排行榜。\n联动：安全官读取其 score 存储域中的评分记录，并统一展示最新目标、总分与等级。',
+      'integrations.role.trust': '功能：对比插件声明能力与静态扫描到的能力面，版本绑定审阅、新装高危隔离与可选敏感调用审计。\n联动：安全官探测 pluginTrust 服务并读取其持久化信任报告，在对应插件清单行展示风险等级与审阅状态，并在联动节点汇总高危、未声明与待审阅数量。',
       'integrations.role.ledger': '功能：记录插件实际操作，提供篡改可验证审计账本与右下角可呼出面板。',
       'integrations.role.defend': '功能：运行时检测并处置提示注入、越狱与密钥泄漏，注册 defend_report 工具与 /defend 命令。',
       'integrations.role.airlock': '功能：安装前扫描、门禁、安全评分与插件页标记；需外部扫描器才能完整生效。\n联动：安全官探测 airlock 服务并读取最近报告，统一展示扫描器就绪/缺失清单与最近扫描结果。',
@@ -445,8 +449,28 @@ function createOfficerShell(options) {
       'integrations.data.airlockPlan': '构建方案：在 Airlock 设置页安装缺失扫描器，或在配置中提供可执行文件路径/添加自定义 SARIF 扫描器。',
       'integrations.data.scoreNone': '联动数据：score 存储域暂无评分记录。',
       'integrations.data.score': '联动数据：评分记录 {count} 条 · 最新 {target} · {total} 分 · 等级 {grade}',
-      'integrations.data.cert': '联动数据：认证库 {entries} 条 · 生成 {date} · 等级 {grades}',
+      'integrations.data.trust': '联动数据：插件 {total} 个 · 高危 {high} · 未声明 {undeclared} · 待审阅 {pending} · 契约问题 {contract} · 敏感审计 {audit}',
+      'integrations.data.trustNone': '联动数据：信任报告尚未生成（打开“设置 → 插件信任”刷新后生成）。',
+      'integrations.data.trustAuditOn': '开启',
+      'integrations.data.trustAuditOff': '关闭',
+      'inventory.trust.badge': '信任 {risk}',
+      'inventory.trust.risk.high': '高危',
+      'inventory.trust.risk.medium': '中危',
+      'inventory.trust.risk.low': '低危',
+      'inventory.trust.risk.none': '无风险',
+      'inventory.trust.risk.unknown': '未知',
+      'inventory.trust.reviewed': '已审阅',
+      'inventory.trust.pending': '待审阅',
+      'inventory.trust.stale': '审阅已过期',
+      'integrations.data.scoreCli': '修复提醒：评分依赖的 CLI 缺失或不可用（{tools}）。请安装 GitHub CLI 并登录（gh auth login），确认 npm 原生命令可用，然后重新评分。',
+      'integrations.data.scoreCliAuth': '修复提醒：GitHub CLI 未登录或登录已失效，请运行 gh auth login 后重新评分。',
       'integrations.data.unavailable': '联动数据：暂无可用数据。',
+      'fiveDim.cross.agree': '交叉验证一致',
+      'fiveDim.cross.conflict': '交叉验证冲突',
+      'fiveDim.cross.single-source': '单一来源',
+      'fiveDim.cross.no-score-evidence': '评分无有效证据',
+      'fiveDim.cross.no-data': '无数据',
+      'fiveDim.scoreDims': 'dsh-score 五维',
       'score.dim.install': '安装',
       'score.dim.maintenance': '维护',
       'score.dim.documentation': '文档',
@@ -562,7 +586,17 @@ function createOfficerShell(options) {
       'findings.files': '证据文件：',
       'findings.matches': '命中位置与风险类型：',
       'findings.risk.high': '高风险',
+      'findings.risk.medium': '中风险',
       'findings.risk.low': '低风险',
+      'findings.trustSummary': '信任补充：高危 {high} · 未声明 {undeclared} · 待审阅 {pending} · 契约问题 {contract} · 已去重同口径 {deduped} 项',
+      'findings.trustDeclared': '已声明',
+      'findings.trustUndeclared': '未声明',
+      'findings.trustContract': '契约问题：{issues}',
+      'findings.trustDeclaredOnly': '声明未观察到：{items}',
+      'findings.trustState': '信任状态：{state}',
+      'stat.trust': '信任高危',
+      'stat.trustHint': '未声明 {undeclared} · 待审 {pending} · 契约 {contract}',
+      'stat.trustUnavailable': '信任报告未生成',
       'updates.title': '最近一次更新动作',
       'updates.none': '尚未执行扫描或更新。',
       'updates.scan': '扫描更新',
@@ -607,14 +641,18 @@ function createOfficerShell(options) {
       'pulse.fs': 'Filesystem',
       'pulse.env': 'Environment',
       'pulse.eval': 'Dynamic code',
+      'pulse.credentials': 'Credentials/tokens',
+      'pulse.session': 'Session reads',
+      'pulse.process': 'Process control',
+      'pulse.ui': 'Page DOM',
       'integrations.title': 'Security integration matrix',
       'integrations.sub': 'Installation, enablement and thin-adapter compatibility of watched security plugins.',
       'integrations.none': 'No watched security plugins configured',
       'integrations.installed': 'running',
       'integrations.disabled': 'installed, disabled',
       'integrations.missing': 'missing',
-      'integrations.capability.certification': 'Certification lookup',
       'integrations.capability.quality': 'Quality score',
+      'integrations.capability.trust': 'Plugin trust',
       'integrations.capability.ledger': 'Audit ledger',
       'integrations.capability.defend': 'Injection & secret defense',
       'integrations.capability.airlock': 'Install gate',
@@ -628,8 +666,8 @@ function createOfficerShell(options) {
       'integrations.probe.service': 'service {name}',
       'integrations.suggested.title': 'Suggested installs',
       'integrations.suggested.sub': 'Independent capabilities with no current security-officer linkage; suggested for installation when needed.',
-      'integrations.role.certification': 'Function: read-only certification grade and five-dimension evidence through three model tools.\nLinkage: the officer reads the bundled certification registry summary (entries, generated date, grade distribution) for the unified node view.',
       'integrations.role.quality': 'Function: five-dimension scoring for one plugin with reports, badges and leaderboards.\nLinkage: the officer reads score records from its score storage domain and shows the latest target, total and grade.',
+      'integrations.role.trust': 'Function: compares declared capabilities with statically observed API surfaces, version-bound reviews, new-plugin quarantine and optional sensitive-call audit.\nLinkage: the officer probes the pluginTrust service, reads its persisted trust report, shows risk and review state on matching inventory rows, and summarizes high-risk, undeclared and pending-review counts in the integration node.',
       'integrations.role.ledger': 'Function: records actual plugin activity with a tamper-evident audit ledger and a bottom-right openable panel.',
       'integrations.role.defend': 'Function: runtime detection and handling of prompt injection, jailbreak and secret leaks; registers the defend_report tool and /defend command.',
       'integrations.role.airlock': 'Function: pre-install scanning, install gate, security scores and plugin-page badges; external scanners are required for full coverage.\nLinkage: the officer probes the airlock service and reads its latest report to show scanner readiness/missing list and the latest scan result.',
@@ -642,8 +680,28 @@ function createOfficerShell(options) {
       'integrations.data.airlockPlan': 'Build plan: install the missing scanners from Airlock settings, or provide executable paths / add custom SARIF scanners in configuration.',
       'integrations.data.scoreNone': 'Linked data: no score records in the score storage domain.',
       'integrations.data.score': 'Linked data: {count} score record(s) · latest {target} · {total} · grade {grade}',
-      'integrations.data.cert': 'Linked data: certification registry {entries} entries · generated {date} · grades {grades}',
+      'integrations.data.trust': 'Linked data: {total} plugin(s) · high {high} · undeclared {undeclared} · pending review {pending} · contract issues {contract} · sensitive audit {audit}',
+      'integrations.data.trustNone': 'Linked data: trust report not generated yet (open Settings → Plugin trust to refresh).',
+      'integrations.data.trustAuditOn': 'on',
+      'integrations.data.trustAuditOff': 'off',
+      'inventory.trust.badge': 'trust {risk}',
+      'inventory.trust.risk.high': 'high',
+      'inventory.trust.risk.medium': 'medium',
+      'inventory.trust.risk.low': 'low',
+      'inventory.trust.risk.none': 'none',
+      'inventory.trust.risk.unknown': 'unknown',
+      'inventory.trust.reviewed': 'reviewed',
+      'inventory.trust.pending': 'pending review',
+      'inventory.trust.stale': 'review stale',
+      'integrations.data.scoreCli': 'Repair hint: scoring CLI is missing or unusable ({tools}). Install GitHub CLI and sign in (gh auth login), ensure a native npm CLI is available, then re-score.',
+      'integrations.data.scoreCliAuth': 'Repair hint: GitHub CLI is not signed in or its login is invalid. Run gh auth login, then re-score.',
       'integrations.data.unavailable': 'Linked data: no available data.',
+      'fiveDim.cross.agree': 'Cross-check agree',
+      'fiveDim.cross.conflict': 'Cross-check conflict',
+      'fiveDim.cross.single-source': 'Single source',
+      'fiveDim.cross.no-score-evidence': 'Score has no evidence',
+      'fiveDim.cross.no-data': 'No data',
+      'fiveDim.scoreDims': 'dsh-score five dimensions',
       'score.dim.install': 'Install',
       'score.dim.maintenance': 'Maint.',
       'score.dim.documentation': 'Docs',
@@ -759,7 +817,17 @@ function createOfficerShell(options) {
       'findings.files': 'Evidence files: ', 
       'findings.matches': 'Match locations and risk types:',
       'findings.risk.high': 'high risk',
+      'findings.risk.medium': 'medium risk',
       'findings.risk.low': 'low risk',
+      'findings.trustSummary': 'Trust supplement: high {high} · undeclared {undeclared} · pending review {pending} · contract issues {contract} · deduplicated {deduped} same-scope item(s)',
+      'findings.trustDeclared': 'declared',
+      'findings.trustUndeclared': 'undeclared',
+      'findings.trustContract': 'Contract issues: {issues}',
+      'findings.trustDeclaredOnly': 'Declared, not observed: {items}',
+      'findings.trustState': 'Trust state: {state}',
+      'stat.trust': 'Trust high',
+      'stat.trustHint': 'undeclared {undeclared} · pending {pending} · contract {contract}',
+      'stat.trustUnavailable': 'trust report not generated',
       'updates.title': 'Latest update action',
       'updates.none': 'No scan or update has been performed.',
       'updates.scan': 'Scan updates',
@@ -898,7 +966,10 @@ function createOfficerShell(options) {
           ),
           h('span', { className: 'so-finding-name' }, finding.name),
           h('span', { className: 'so-finding-ver' }, finding.version || ''),
-          h('span', { className: 'so-chips' }, categories.map((category) => h('span', { className: 'so-chip' + (category.risk === 'high' ? ' high' : ''), key: category.id }, t('pulse.' + category.id) + ' · ' + category.files.length))),
+          h('span', { className: 'so-chips' }, categories.map((category) => {
+            const label = t('pulse.' + category.id) + ' · ' + category.files.length + (category.trust ? ' · ' + (category.trust.declared ? t('findings.trustDeclared') : t('findings.trustUndeclared')) : '');
+            return h('span', { className: 'so-chip' + (category.risk === 'high' ? ' high' : ''), key: category.id }, label);
+          }), finding.trust ? h('span', { className: 'so-chip' + (finding.trust.risk === 'high' ? ' high' : ''), key: 'trust-risk' }, t('inventory.trust.risk.' + (finding.trust.risk || 'unknown'))) : null),
         ),
         h('div', { className: 'so-finding-body', 'aria-hidden': !open },
           h('div', { className: 'so-finding-inner' },
@@ -907,14 +978,24 @@ function createOfficerShell(options) {
               const matches = Array.isArray(category.matches) && category.matches.length > 0
                 ? category.matches
                 : (Array.isArray(category.files) ? category.files : []).map((file) => ({ file, line: null, column: null, snippet: '' }));
-              const riskKey = category.risk === 'high' ? 'high' : 'low';
+              const riskKey = category.risk === 'high' ? 'high' : (category.risk === 'medium' ? 'medium' : 'low');
+              const declaration = category.trust ? ' · ' + (category.trust.declared ? t('findings.trustDeclared') : t('findings.trustUndeclared')) : '';
               return matches.map((match, index) => h('div', { className: 'so-match', key: category.id + '-' + index },
                 h('span', { className: 'so-match-loc' }, String(match.file || '—') + (match.line ? ':' + match.line + (match.column ? ':' + match.column : '') : '')),
-                h('span', { className: 'so-chip' + (category.risk === 'high' ? ' high' : '') }, t('pulse.' + category.id) + ' · ' + t('findings.risk.' + riskKey)),
+                h('span', { className: 'so-chip' + (category.risk === 'high' ? ' high' : '') }, t('pulse.' + category.id) + ' · ' + t('findings.risk.' + riskKey) + declaration),
                 match.snippet ? h('code', { className: 'so-match-code' }, redactSnippet(match.snippet)) : null,
               ));
             })),
             h('div', { className: 'so-files' }, t('findings.files') + categories.flatMap((category) => category.files).slice(0, 6).join(' · ')),
+            finding.trust && finding.trust.contract && Array.isArray(finding.trust.contract.issues) && finding.trust.contract.issues.length > 0
+              ? h('div', { className: 'so-files' }, fmt(t('findings.trustContract'), { issues: finding.trust.contract.issues.map((issue) => issue.code || issue.message).join(', ') }))
+              : null,
+            finding.trust && Array.isArray(finding.trust.declaredOnly) && finding.trust.declaredOnly.length > 0
+              ? h('div', { className: 'so-files' }, fmt(t('findings.trustDeclaredOnly'), { items: finding.trust.declaredOnly.map((item) => item.key + ':' + item.value).join(', ') }))
+              : null,
+            finding.trust
+              ? h('div', { className: 'so-files' }, fmt(t('findings.trustState'), { state: finding.trust.reviewStale ? t('inventory.trust.stale') : (finding.trust.reviewed ? t('inventory.trust.reviewed') : t('inventory.trust.pending')) }))
+              : null,
           ),
         ),
       );
@@ -930,6 +1011,31 @@ function createOfficerShell(options) {
       return compatibility === 'compatible' ? 'on' : ((compatibility === 'mismatch' || compatibility === 'unhealthy') ? 'find' : '');
     }
 
+    const SCORE_DIMENSION_IDS = ['install', 'maintenance', 'documentation', 'security', 'compliance'];
+    function dimensionChart({ title, grade, total, dimensions, ids, idPrefix, t }) {
+      const dims = dimensions && typeof dimensions === 'object' ? dimensions : {};
+      const summary = [grade, total !== undefined && total !== null ? String(total) : ''].filter(Boolean).join(' ');
+      return h('div', { className: 'so-dim-chart', title: title || summary },
+        h('span', { className: 'so-dim-summary' }, summary || title || ''),
+        h('div', { className: 'so-dim-items' }, ids.map((id) => {
+          const dim = dims[id] && typeof dims[id] === 'object' ? dims[id] : {};
+          const status = typeof dim.status === 'string' ? dim.status : (typeof dim.result === 'string' ? dim.result : 'no-evidence');
+          let value = typeof dim.score === 'number' ? Math.max(0, Math.min(100, dim.score)) : null;
+          if (value === null) {
+            if (status === 'pass' || status === 'ok') value = 100;
+            else if (status === 'fail' || status === 'fail-fast' || status === 'install-fail') value = 0;
+          }
+          const bad = status === 'fail' || status === 'fail-fast' || status === 'install-fail';
+          const shown = typeof dim.score === 'number' ? String(dim.score) : (value === null ? '—' : status);
+          const label = t(idPrefix + '.' + id);
+          return h('div', { className: 'so-dim-item', key: id, title: label + ': ' + status },
+            h('span', { className: 'so-dim-name' }, label),
+            h('div', { className: 'so-dim-track' }, h('div', { className: 'so-dim-fill' + (bad ? ' bad' : ''), style: { width: (value === null ? 0 : value) + '%' } })),
+            h('span', { className: 'so-dim-val' }, shown),
+          );
+        })),
+      );
+    }
     function integrationDataLines(item, t) {
       const data = item.data;
       if (!data) return [];
@@ -946,11 +1052,20 @@ function createOfficerShell(options) {
       } else if (capability === 'quality') {
         if (data.available && data.latest) lines.push(fmt(t('integrations.data.score'), { count: data.count, target: data.latest.target, total: data.latest.total, grade: data.latest.grade }));
         else lines.push(t('integrations.data.scoreNone'));
-      } else if (capability === 'certification') {
+        if (data.cli && data.cli.ok === false) {
+          const tools = [...new Set([...(Array.isArray(data.cli.missing) ? data.cli.missing : []), ...(Array.isArray(data.cli.invalid) ? data.cli.invalid : [])])].join(', ');
+          const auth = data.cli.auth && typeof data.cli.auth === 'object' ? data.cli.auth : null;
+          const authProblem = Boolean(auth && (auth.status === 'required' || auth.status === 'failed'));
+          if (authProblem && tools === '') lines.push(t('integrations.data.scoreCliAuth'));
+          else lines.push(fmt(t('integrations.data.scoreCli'), { tools: tools || 'gh, npm' }));
+        }
+      } else if (capability === 'trust') {
         if (data.available) {
-          const grades = Object.keys(data.grades || {}).sort().map((grade) => grade + ':' + data.grades[grade]).join(' · ');
-          lines.push(fmt(t('integrations.data.cert'), { entries: data.entries, date: data.generatedAt || '—', grades: grades || '—' }));
-        } else lines.push(t('integrations.data.unavailable'));
+          const s = data.summary || {};
+          const audit = data.audit && data.audit.enabled ? t('integrations.data.trustAuditOn') : t('integrations.data.trustAuditOff');
+          lines.push(fmt(t('integrations.data.trust'), { total: s.total || 0, high: s.high || 0, undeclared: s.undeclared || 0, pending: s.pendingReview || 0, contract: s.contract || 0, audit }));
+        } else if (data.incompatible) lines.push(t('integrations.data.unavailable'));
+        else lines.push(t('integrations.data.trustNone'));
       }
       return lines;
     }
@@ -1224,21 +1339,31 @@ function createOfficerShell(options) {
       }
       const data = state.data;
       const { capabilities, host, findings, errors, summary, hostSummary, risk, lowRisk, highRisk } = summaryOf(data);
+      const trustAudit = capabilities && capabilities.trustAudit ? capabilities.trustAudit : null;
+      const auditFindings = trustAudit && trustAudit.available && Array.isArray(trustAudit.findings) ? trustAudit.findings : findings;
+      const trustMetrics = trustAudit && trustAudit.available && trustAudit.metrics ? trustAudit.metrics : null;
       const decisions = data.checks && Array.isArray(data.checks.decisions) ? data.checks.decisions : [];
       const anomalies = data.checks && Array.isArray(data.checks.anomalies) ? data.checks.anomalies : [];
       const privacySignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.signals) ? data.checks.privacy.signals : [];
       const privacyTestUnverifiedSignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.testUnverifiedSignals) ? data.checks.privacy.testUnverifiedSignals : [];
       const privacyTestSignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.testSignals) ? data.checks.privacy.testSignals : [];
       const issues = Array.isArray(data.issues) ? data.issues : (data.checks && Array.isArray(data.checks.issues) ? data.checks.issues : []);
-      const counts = categoryCounts(findings);
+      const counts = categoryCounts(auditFindings);
       const maxCount = Math.max(1, ...Object.values(counts));
       const integrations = data.checks && Array.isArray(data.checks.integrations) ? data.checks.integrations : [];
+      const fiveDimensions = data.checks && data.checks.fiveDimensions ? data.checks.fiveDimensions : null;
       const inventory = data.checks && Array.isArray(data.checks.inventory) ? data.checks.inventory : [];
       const scoreIntegration = integrations.find((item) => item.adapter && item.adapter.capability === 'quality');
       const scoreSnapshots = scoreIntegration && scoreIntegration.data && Array.isArray(scoreIntegration.data.scores) ? scoreIntegration.data.scores : [];
       const scoreByTarget = new Map();
       for (const snapshot of scoreSnapshots) {
         if (snapshot && typeof snapshot.target === 'string' && !scoreByTarget.has(snapshot.target)) scoreByTarget.set(snapshot.target, snapshot);
+      }
+      const trustIntegration = integrations.find((item) => item.adapter && item.adapter.capability === 'trust');
+      const trustPlugins = trustIntegration && trustIntegration.data && trustIntegration.data.available && Array.isArray(trustIntegration.data.plugins) ? trustIntegration.data.plugins : [];
+      const trustByPackage = new Map();
+      for (const report of trustPlugins) {
+        if (report && typeof report.name === 'string' && !trustByPackage.has(report.name)) trustByPackage.set(report.name, report);
       }
       const airlockIntegration = integrations.find((item) => item.adapter && item.adapter.capability === 'airlock');
       const airlockReports = airlockIntegration && airlockIntegration.data && Array.isArray(airlockIntegration.data.reports) ? airlockIntegration.data.reports : [];
@@ -1285,10 +1410,11 @@ function createOfficerShell(options) {
       ]);
 
       const stats = [
-        ['stat.findings', findings.length, findings.length ? t('pulse.risk') : t('pulse.clean'), '#f59e0b'],
+        ['stat.findings', auditFindings.length, auditFindings.length ? t('pulse.risk') : t('pulse.clean'), '#f59e0b'],
         ['stat.affected', summary.plugins, t('stat.affected'), '#22d3ee'],
         ['stat.scanned', summary.scannedFiles, t('stat.findings'), '#818cf8'],
         ['stat.bundles', hostSummary.bundles, fmt(t('host.errors'), { n: errors.length }), errors.length ? '#ef4444' : '#22c55e'],
+        ['stat.trust', trustMetrics ? trustMetrics.high : '—', trustMetrics ? fmt(t('stat.trustHint'), { undeclared: trustMetrics.undeclared, pending: trustMetrics.pendingReview, contract: trustMetrics.contract }) : t('stat.trustUnavailable'), '#8b5cf6'],
       ];
 
       const pulseCard = h('div', { className: 'so-card' },
@@ -1326,6 +1452,18 @@ function createOfficerShell(options) {
             h('div', { className: 'so-list' }, suggestedIntegrations.map((item) => renderIntegrationRow(item, false))),
           );
 
+      const fiveDimensionTargets = fiveDimensions && Array.isArray(fiveDimensions.targets) ? fiveDimensions.targets : [];
+      const normalizeDimensionKey = (value) => String(value || '').trim().toLowerCase().replace(/^github:/, '').replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/^\/+|\/+$/g, '');
+      const findFiveDimension = (name) => {
+        const key = normalizeDimensionKey(name);
+        if (!key) return null;
+        return fiveDimensionTargets.find((entry) => {
+          if (!entry || typeof entry.target !== 'string') return false;
+          const targetKey = normalizeDimensionKey(entry.target);
+          if (targetKey === key) return true;
+          return targetKey.split('/').pop() === key;
+        }) || null;
+      };
       const hostCard = h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('host.title')), h('span', { className: 'so-card-sub' }, t('host.sub'))),
         h('div', { className: 'so-list' },
@@ -1337,11 +1475,15 @@ function createOfficerShell(options) {
           : h('ul', { className: 'so-errors' }, errors.map((item) => h('li', { key: item.name }, item.name + ': ' + String((item.error && (item.error.diagnostic || item.error.code)) || item.error)))),
       );
 
+      const trustFindingsLine = trustMetrics
+        ? h('div', { className: 'so-card-sub', style: { marginBottom: '8px' } }, fmt(t('findings.trustSummary'), { high: trustMetrics.high, undeclared: trustMetrics.undeclared, pending: trustMetrics.pendingReview, contract: trustMetrics.contract, deduped: trustAudit.dedupe && typeof trustAudit.dedupe.suppressedTrustFindings === 'number' ? trustAudit.dedupe.suppressedTrustFindings : 0 }))
+        : null;
       const findingsCard = h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('findings.title')), h('span', { className: 'so-card-sub' }, t('findings.sub'))),
-        findings.length === 0
+        trustFindingsLine,
+        auditFindings.length === 0
           ? h('div', { className: 'so-empty' }, t('findings.clean'))
-          : h('div', { className: 'so-card-scroll' }, findings.map((finding) => h(FindingCapsule, { key: finding.name, finding, t })),
+          : h('div', { className: 'so-card-scroll' }, auditFindings.map((finding) => h(FindingCapsule, { key: finding.name, finding, t })),
             ),
       );
 
@@ -1366,26 +1508,20 @@ function createOfficerShell(options) {
         });
       }
       if (localItems.length > 0) inventoryGroups.push({ key: 'local', title: t('inventory.group.local'), items: localItems });
-      const renderScoreChart = (snapshot) => h('div', { className: 'so-dim-chart', title: snapshot.target + ' · ' + snapshot.total + ' / ' + snapshot.grade },
-        h('span', { className: 'so-dim-summary' }, snapshot.grade + ' ' + snapshot.total),
-        h('div', { className: 'so-dim-items' }, ['install', 'maintenance', 'documentation', 'security', 'compliance'].map((id) => {
-          const dim = snapshot.dimensions && snapshot.dimensions[id] ? snapshot.dimensions[id] : {};
-          const value = typeof dim.score === 'number' ? Math.max(0, Math.min(100, dim.score)) : null;
-          return h('div', { className: 'so-dim-item', key: id, title: t('score.dim.' + id) + ': ' + (dim.status || 'no-evidence') },
-            h('span', { className: 'so-dim-name' }, t('score.dim.' + id)),
-            h('div', { className: 'so-dim-track' }, h('div', { className: 'so-dim-fill' + (dim.status === 'fail' ? ' bad' : ''), style: { width: (value === null ? 0 : value) + '%' } })),
-            h('span', { className: 'so-dim-val' }, value === null ? '—' : String(value)),
-          );
-        })),
-      );
+
       const renderInventoryRow = (item) => {
-        const snapshot = scoreByTarget.get(item.name) || null;
+        const dimensionEntry = findFiveDimension(item.name);
+        const snapshot = (dimensionEntry && dimensionEntry.score) || scoreByTarget.get(item.name) || null;
+        const supplement = dimensionEntry && dimensionEntry.supplement ? dimensionEntry.supplement : null;
+        const crossCheck = dimensionEntry && dimensionEntry.crossCheck ? dimensionEntry.crossCheck : null;
+        const cross = crossCheck && typeof crossCheck.status === 'string' ? crossCheck.status : null;
         const airlock = airlockByPackage.get(item.name) || null;
+        const trust = trustByPackage.get(item.name) || null;
         const airlockReasons = airlock && Array.isArray(airlock.reasons) ? airlock.reasons : [];
         const airlockClass = airlock && airlock.level === 'pass' ? 'on' : airlock && airlock.level === 'block' ? 'err' : 'find';
         const airlockTitle = airlock ? fmt(t('inventory.airlock.title'), { score: airlock.score ?? '—', level: airlock.level || '—', time: airlock.checkedAt || '' }) + (airlockReasons.length ? ' · ' + airlockReasons.join(' / ') : '') : '';
         const hasPrivacy = privacyNames.has(item.name);
-        return h('div', { className: 'so-int so-inv-item' + (snapshot ? ' has-chart' : '') + (hasPrivacy ? ' so-has-privacy' : ''), key: item.name },
+        return h('div', { className: 'so-int so-inv-item' + ((snapshot || supplement) ? ' has-chart' : '') + (hasPrivacy ? ' so-has-privacy' : ''), key: item.name },
           h('div', { className: 'so-inv-head' },
             h('span', { className: 'so-dot ' + (hasPrivacy || item.error ? 'err' : item.enabled ? 'ok' : item.installed ? 'warn' : 'off') }),
             h('span', { className: 'so-int-name', title: item.name }, item.name),
@@ -1401,9 +1537,12 @@ function createOfficerShell(options) {
               item.error ? h('span', { className: 'so-int-state err' }, t('inventory.error')) : null,
               hasPrivacy ? h('span', { className: 'so-int-state privacy' }, t('inventory.privacy')) : null,
               airlock ? h('span', { className: 'so-int-state ' + airlockClass, title: airlockTitle }, fmt(t('inventory.airlock.badge'), { score: airlock.score ?? '—', level: airlock.level || '—' })) : null,
+              trust ? h('span', { className: 'so-int-state ' + (trust.risk === 'high' ? 'err' : trust.risk === 'medium' ? 'find' : 'on'), title: fmt(t('inventory.trust.badge'), { risk: t('inventory.trust.risk.' + (trust.risk || 'unknown')) }) + ' · ' + (trust.reviewStale ? t('inventory.trust.stale') : (trust.reviewed ? t('inventory.trust.reviewed') : t('inventory.trust.pending'))) }, fmt(t('inventory.trust.badge'), { risk: t('inventory.trust.risk.' + (trust.risk || 'unknown')) })) : null,
+              cross && cross !== 'single-source' ? h('span', { className: 'so-int-state ' + (cross === 'agree' ? 'on' : (cross === 'conflict' ? 'find' : '')), title: 'score ' + String(crossCheck.grade && crossCheck.grade.score || '—') + ' · supplement ' + String(crossCheck.grade && crossCheck.grade.supplement || '—') }, t('fiveDim.cross.' + cross)) : null,
             ),
           ),
-          snapshot ? renderScoreChart(snapshot) : null,
+          snapshot ? h('div', { className: 'so-int-data' }, dimensionChart({ title: t('fiveDim.scoreDims') + ' · ' + (snapshot.target || item.name), grade: snapshot.grade, total: snapshot.total, dimensions: snapshot.dimensions, ids: SCORE_DIMENSION_IDS, idPrefix: 'score.dim', t })) : null,
+          supplement ? h('div', { className: 'so-int-data' }, dimensionChart({ title: (supplement.provider || 'supplement') + ' · ' + (supplement.target || item.name), grade: supplement.grade, dimensions: supplement.dimensions, ids: Object.keys(supplement.dimensions || {}), idPrefix: 'supplement.dim', t })) : null,
         );
       };
       const renderInventoryGroup = (group) => {

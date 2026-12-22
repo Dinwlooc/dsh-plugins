@@ -1,14 +1,5 @@
 // Compatibility descriptors for watched integration plugins.
 export const INTEGRATION_ADAPTERS = Object.freeze({
-    'dsh-cert-mcp': Object.freeze({
-        capability: 'certification',
-        mode: 'matrix',
-        collector: 'cert',
-        surface: 'tools',
-        testedVersion: '0.2.24',
-        tools: Object.freeze(['get_certification', 'list_certified', 'certification_spec']),
-        redirect: null,
-    }),
     'dsh-score': Object.freeze({
         capability: 'quality',
         mode: 'matrix',
@@ -36,6 +27,22 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
         mode: 'suggested',
         surface: 'service+tools',
         testedVersion: '0.5.3',
+    }),
+    '@toryn899/dsh-plugin-trust': Object.freeze({
+        capability: 'trust',
+        mode: 'matrix',
+        collector: 'trust',
+        surface: 'service+routes',
+        testedVersion: '0.9.2',
+        service: Object.freeze({ name: 'pluginTrust', methods: Object.freeze(['declare', 'get', 'list', 'isReviewed']) }),
+        routes: Object.freeze([
+            '/plugin-trust/report.json',
+            '/plugin-trust/review',
+            '/plugin-trust/inspect',
+            '/plugin-trust/audit',
+            '/plugin-trust/enable',
+        ]),
+        redirect: null,
     }),
     'dsh-plugin-airlock': Object.freeze({
         capability: 'airlock',

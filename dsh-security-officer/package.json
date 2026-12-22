@@ -67,6 +67,22 @@
         "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
+    },
+    "capabilities": {
+      "filesystem": [
+        "read:plugin-sources",
+        "read:profile-packages",
+        "read:score-storage",
+        "read:trust-report",
+        "write:$DSH_HOME/security-officer",
+        "write:release-notes-cache"
+      ],
+      "network": ["local:web-server-route"],
+      "exec": ["cli:gh-auth-status", "cli:process-probes"],
+      "env": ["DSH_HOME", "DSH_PROFILE", "DSH_PROFILE_DIR", "DSH_INSTALL_DIR"],
+      "ui": ["panel:main", "panel:conversation-view", "sidebar:panellist"],
+      "process": ["cli:exit"],
+      "host": ["webServer.register", "pluginManager.listBundles", "pluginManager.listVersions", "pluginManager.updateBundle"]
     }
   }
 }

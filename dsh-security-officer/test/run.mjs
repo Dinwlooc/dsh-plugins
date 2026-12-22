@@ -14,6 +14,8 @@ import { scanUpdates, applyUpdates, unifiedChecks, runSecurityUpdate } from '../
 import { DEFAULTS, createConfigState, describeFields } from '../config.js';
 import { apply } from '../index.js';
 import { MESSAGES, render } from '../messages.js';
+import { integrationCliIssue } from '../issues.js';
+import { mergeTrustAudit } from '../integrations/trust-merge.js';
 const SK_SECRET = 'sk-1234567890abcdefghij'; // privacy-test
 import { computeRisk, riskLevelForCategory, validateRiskWeights, DEFAULT_RISK_WEIGHTS } from '../risk.js';
 import { buildReleaseNotes, compareVersions } from '../release-notes.js';
@@ -595,6 +597,64 @@ try {
         assert.equal(serialized3.includes('anomalies.privacyBadge'), true);
     });
 
+    await test('client renders score five-dimension chart on inventory row and CLI repair hint', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        const scoreDims = { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } };
+        const cachedBody = {
+            ok: true, schema: 'dsh-security-officer/overview@1', capturedAt: '2026-01-02T03:04:05.000Z',
+            checks: {
+                ok: true, capabilities: { summary: { plugins: 2, scannedFiles: 0, categories: {} }, scannedPlugins: [], findings: [], trustAudit: { available: true, metrics: { total: 1, high: 1, medium: 0, undeclared: 1, pendingReview: 1, reviewed: 0, reviewStale: 0, contract: 1, auditEnabled: false }, dedupe: { suppressedTrustFindings: 2, mergedCategories: 1, addedCategories: 1, introducedPlugins: 1 }, findings: [{ name: 'trust-only', version: '1.0.0', dir: '.', categories: [{ id: 'credentials', label: 'Credentials', risk: 'high', files: ['auth.js'], matches: [{ file: 'auth.js', line: 1, column: null, snippet: '' }], trust: { declared: false, severity: 'high', count: 1 } }], trust: { provider: 'trust', risk: 'high', reviewed: false, reviewStale: false, contract: { ok: false, issues: [{ code: 'icon', message: 'missing' }] }, declaredOnly: [{ key: 'process', value: 'cli:exit' }], scan: null } }] } },
+                host: { ok: true, summary: { bundles: 2, enabled: 2, missing: 0, errors: 0 }, errors: [] },
+                integrations: [
+                    { name: 'dsh-score', installed: true, enabled: true, version: '0.2.41', compatibility: 'compatible', runtimeState: 'healthy', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools', tools: ['score', 'score_report', 'score_badge'] }, data: { available: true, count: 1, latest: { target: 'demo-plugin', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: scoreDims }], cli: { ok: false, missing: ['gh'], invalid: [], tools: { gh: { status: 'missing' }, npm: { status: 'ok' } } } } },
+                    { name: '@toryn899/dsh-plugin-trust', installed: true, enabled: true, version: '0.9.2', compatibility: 'compatible', runtimeState: 'healthy', mode: 'matrix', adapter: { capability: 'trust', surface: 'service+routes', service: { name: 'pluginTrust', methods: ['declare', 'get', 'list', 'isReviewed'] } }, data: { available: true, summary: { total: 1, high: 1, medium: 0, undeclared: 1, pendingReview: 1, contract: 0 }, audit: { enabled: false, wrapped: 0, calls: 0 }, plugins: [{ name: 'demo-plugin', version: '1.0.0', risk: 'high', reviewed: false, reviewStale: false, findings: [{ id: 'exec', severity: 'high', count: 2, declared: false, files: [{ file: 'index.js', line: 1 }] }] }] } },
+                ],
+                fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@1', targets: [{ target: 'demo-plugin', score: { target: 'demo-plugin', total: 88, grade: 'A', dimensions: scoreDims }, supplement: null, crossCheck: { status: 'single-source', sources: ['score'], grade: { score: 'A', supplement: null }, compared: ['grade'], scoreEvidence: 5, supplementEvidence: 0 } }] },
+                inventory: [{ name: 'demo-plugin', version: '1.0.0', installed: true, enabled: true, sourceKind: 'npm', availability: 'profile' }], runtime: null, risk: null, decisions: [], anomalies: [], privacy: { signals: [], testUnverifiedSignals: [], testSignals: [] },
+            },
+            lastUpdate: null, versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(cachedBody)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        let loaded = null;
+        vm.runInNewContext(code, { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage });
+        const reactStub = {
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    return type(fullProps);
+                }
+                return [type, props, ...children];
+            },
+            useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+            useEffect: () => {}, useCallback: (fn) => fn,
+        };
+        reactStub.Component.prototype.isReactComponent = {};
+        const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const slotCalls = [];
+        client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
+        const serialized = JSON.stringify(slotCalls.find((call) => call.meta.name === 'main').component({ t: (key) => key }));
+        assert.ok(serialized.includes('integrations.data.scoreCli'));
+        assert.ok(serialized.includes('integrations.role.trust'));
+        assert.ok(serialized.includes('integrations.data.trust'));
+        assert.ok(serialized.includes('inventory.trust.badge'));
+        assert.ok(serialized.includes('inventory.trust.pending'));
+        assert.ok(serialized.includes('findings.trustSummary'));
+        assert.ok(serialized.includes('pulse.credentials'));
+        assert.ok(serialized.includes('findings.trustUndeclared'));
+        assert.ok(serialized.includes('findings.trustContract'));
+        assert.ok(serialized.includes('findings.trustState'));
+        assert.ok(serialized.includes('stat.trust'));
+        assert.ok(serialized.includes('score.dim.install'));
+        assert.ok(serialized.includes('fiveDim.scoreDims'));
+        assert.ok(serialized.includes('so-inv-item has-chart'));
+        assert.equal(serialized.includes('cert'), false);
+        assert.equal(serialized.includes('fiveDim.cross.conflict'), false);
+        assert.ok(serialized.includes('so-dim-fill bad') === false);
+    });
+
     await test('collectRuntimeHealth classifies fiber states and keeps transition history', () => {
         const registry = new Map([
             ['a', { name: 'healthy-plugin', callback: { inject: ['tools'] }, fibers: [{ uid: 1, state: 2 }] }],
@@ -778,13 +838,11 @@ try {
         const cProfile = path.join(cHome, 'profiles', 'contract');
         write(path.join(cProfile, 'package.json'), JSON.stringify({ name: 'contract-profile', version: '1.0.0' }));
         write(path.join(cHome, 'storages', 'score.json'), JSON.stringify({ tables: { scores: 'changed' } }));
-        write(path.join(cProfile, 'node_modules', 'dsh-cert-mcp', 'data', 'attestations.json'), JSON.stringify({ entries: 'changed' }));
         write(path.join(cProfile, '.airlock', 'reports', 'broken.json'), JSON.stringify({ packageName: 'x', level: 'pass' }));
         const manager = {
             async listBundles() {
                 return [
                     { name: 'dsh-score', version: '0.2.40', enabled: true, installed: true, availability: 'profile' },
-                    { name: 'dsh-cert-mcp', version: '0.2.24', enabled: true, installed: true, availability: 'profile' },
                     { name: 'dsh-defend', version: '0.5.3', enabled: true, installed: true, availability: 'profile' },
                     { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile' },
                 ];
@@ -795,11 +853,11 @@ try {
         const airlockService = { registerScanner() {} };
         const checks = await unifiedChecks({
             pluginManager: manager,
-            config: { ...DEFAULTS, profile: 'contract', watchedPlugins: ['dsh-score', 'dsh-cert-mcp', 'dsh-defend', 'dsh-plugin-airlock'] },
+            config: { ...DEFAULTS, profile: 'contract', watchedPlugins: ['dsh-score', 'dsh-defend', 'dsh-plugin-airlock'] },
             env: { DSH_HOME: cHome, DSH_PROFILE: 'contract', DSH_PROFILE_DIR: cProfile },
             serviceProbe: (name) => (name === 'tools' ? tools : name === 'defend' ? badDefend : name === 'airlock' ? airlockService : undefined),
         });
-        for (const name of ['dsh-score', 'dsh-cert-mcp', 'dsh-plugin-airlock']) {
+        for (const name of ['dsh-score', 'dsh-plugin-airlock']) {
             const item = checks.integrations.find((entry) => entry.name === name);
             assert.equal(item.compatibility, 'mismatch', name);
             assert.equal(item.data.incompatible, true, name);
@@ -845,7 +903,6 @@ try {
                     { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile' },
                     { name: 'dsh-dashcam', version: '2.2.0', enabled: true, installed: true, availability: 'profile' },
                     { name: 'dsh-score', version: '0.2.40', enabled: true, installed: true, availability: 'profile' },
-                    { name: 'dsh-cert-mcp', version: '0.2.24', enabled: false, installed: true, availability: 'profile' },
                     { name: 'demo-pkg', version: '1.2.3', enabled: false, installed: true, availability: 'profile' },
                 ];
             },
@@ -862,16 +919,15 @@ try {
             ],
         }));
         write(path.join(home, 'storages', 'score.json'), JSON.stringify({ tables: { scores: { sc_demo: { scoreId: 'sc_demo', target: { kind: 'npm', spec: 'demo-pkg' }, scoredAt: '2026-01-02T03:00:00Z', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } } } } }));
-        write(path.join(profileDir, 'node_modules', 'dsh-cert-mcp', 'data', 'attestations.json'), JSON.stringify({ generatedAt: '2026-01-01', entries: [{ grade: 'A' }, { grade: 'B' }, { grade: 'A' }] }));
         const defendService = { scan() {}, registerScanner() {}, rulePackVersion: '1.0.0', scannerIds: ['custom'] };
         const airlockService = { registerScanner() {} };
-        const watchedPlugins = ['dsh-defend', 'dsh-plugin-airlock', 'dsh-dashcam', 'dsh-score', 'dsh-cert-mcp', 'dsh-unknown'];
+        const watchedPlugins = ['dsh-defend', 'dsh-plugin-airlock', 'dsh-dashcam', 'dsh-score', 'dsh-unknown'];
         const checks = await unifiedChecks({
             pluginManager: manager,
             config: { ...DEFAULTS, profile: 'testp', watchedPlugins },
             env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
             runtimeProvider: () => runtimeSample,
-            serviceProbe: (name) => (name === 'defend' ? defendService : name === 'airlock' ? airlockService : name === 'tools' ? { get: (tool) => (['score', 'score_report', 'score_badge', 'defend_report', 'get_certification', 'list_certified', 'certification_spec'].includes(tool) ? { name: tool } : undefined) } : undefined),
+            serviceProbe: (name) => (name === 'defend' ? defendService : name === 'airlock' ? airlockService : name === 'tools' ? { get: (tool) => (['score', 'score_report', 'score_badge', 'defend_report'].includes(tool) ? { name: tool } : undefined) } : undefined),
         });
         const byName = Object.fromEntries(checks.integrations.map((item) => [item.name, item]));
         assert.equal(byName['dsh-defend'].compatibility, 'compatible');
@@ -900,11 +956,6 @@ try {
         assert.equal(byName['dsh-score'].data.scores.length, 1);
         assert.equal(byName['dsh-score'].data.scores[0].dimensions.install.score, 90);
         assert.equal(byName['dsh-score'].data.scores[0].dimensions.compliance.status, 'pass');
-        assert.equal(byName['dsh-cert-mcp'].mode, 'matrix');
-        assert.equal(byName['dsh-cert-mcp'].data.entries, 3);
-        assert.equal(byName['dsh-cert-mcp'].data.grades.A, 2);
-        assert.equal(byName['dsh-cert-mcp'].compatibility, 'disabled');
-        assert.equal(byName['dsh-cert-mcp'].probe, null);
         assert.equal(byName['dsh-unknown'].compatibility, 'missing');
         assert.equal(byName['dsh-unknown'].mode, 'suggested');
         assert.equal(checks.decisions.length, 1);
@@ -927,6 +978,181 @@ try {
         assert.equal(mismatch.integrations[0].compatibility, 'mismatch');
         assert.deepEqual(mismatch.integrations[0].probe.missingMethods, ['registerScanner']);
         assert.equal(JSON.stringify(checks).includes('undefined'), false);
+    });
+
+    await test('score adapter surfaces CLI repair hints and cert-mcp is not a supported linkage', async () => {
+        const fiveHome = path.join(tmp, 'five-home');
+        const fiveProfile = path.join(fiveHome, 'profiles', 'fivep');
+        const scoreRecord = {
+            scoreId: 'sc_cross',
+            target: { kind: 'repo', spec: 'github:PerryLink/dsh-auto-review' },
+            scoredAt: '2026-01-02T03:00:00Z',
+            total: 88,
+            grade: 'A',
+            dimensions: {
+                install: { status: 'pass', score: 90 },
+                maintenance: { status: 'pass', score: 80 },
+                documentation: { status: 'pass', score: 85 },
+                security: { status: 'pass', score: 92 },
+                compliance: { status: 'pass', score: 88 },
+            },
+        };
+        write(path.join(fiveProfile, 'package.json'), JSON.stringify({ name: 'five-profile', dependencies: { 'dsh-score': '0.2.41' } }));
+        write(path.join(fiveHome, 'storages', 'score.json'), JSON.stringify({ tables: { scores: { sc_cross: scoreRecord } } }));
+        const manager = { listBundles: async () => [
+            { name: 'dsh-score', version: '0.2.41', enabled: true, installed: true, availability: 'profile' },
+        ] };
+        const toolsProbe = (name) => name === 'tools' ? { get: (tool) => (['score', 'score_report', 'score_badge'].includes(tool) ? { name: tool } : undefined) } : undefined;
+        const runtimeSample = { healthy: ['dsh-score'], waiting: [], unhealthy: [], stopped: [], summary: {} };
+        const binOk = path.join(tmp, 'bin-five-ok');
+        write(path.join(binOk, 'gh.cmd'), '@echo off\n');
+        write(path.join(binOk, 'npm.cmd'), '@echo off\n');
+        const checks = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'fivep', watchedPlugins: ['dsh-score'] },
+            env: { DSH_HOME: fiveHome, DSH_PROFILE: 'fivep', PATH: binOk, PATHEXT: '.CMD' },
+            runtimeProvider: () => runtimeSample,
+            serviceProbe: toolsProbe,
+        });
+        assert.equal(DEFAULTS.watchedPlugins.includes('dsh-cert-mcp'), false);
+        assert.equal(checks.integrations.some((item) => item.name === 'dsh-cert-mcp'), false);
+        assert.equal(checks.fiveDimensions.schema, 'dsh-security-officer/five-dimension-summary@1');
+        const fdTarget = checks.fiveDimensions.targets.find((entry) => entry.target === 'github:PerryLink/dsh-auto-review');
+        assert.ok(fdTarget);
+        assert.equal(fdTarget.score.grade, 'A');
+        assert.equal(fdTarget.crossCheck.status, 'single-source');
+        const score = checks.integrations.find((item) => item.name === 'dsh-score');
+        assert.equal(score.data.cli.ok, true);
+        assert.deepEqual(score.data.cli.missing, []);
+        assert.equal(score.data.latest.grade, 'A');
+        assert.equal((checks.issues || []).some((issue) => issue.code === 'E_INTEGRATION_CLI_MISSING'), false);
+        const binMissing = path.join(tmp, 'bin-five-missing');
+        write(path.join(binMissing, 'npm.cmd'), '@echo off\n');
+        const badChecks = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'fivep', watchedPlugins: ['dsh-score'] },
+            env: { DSH_HOME: fiveHome, DSH_PROFILE: 'fivep', PATH: binMissing, PATHEXT: '.CMD' },
+            runtimeProvider: () => runtimeSample,
+            serviceProbe: toolsProbe,
+        });
+        const badScore = badChecks.integrations.find((item) => item.name === 'dsh-score');
+        assert.equal(badScore.data.cli.ok, false);
+        assert.deepEqual(badScore.data.cli.missing, ['gh']);
+        const cliIssue = (badChecks.issues || []).find((issue) => issue.code === 'E_INTEGRATION_CLI_MISSING');
+        assert.ok(cliIssue);
+        assert.equal(cliIssue.severity, 'warn');
+        assert.ok(cliIssue.user.summary.zh.includes('gh'));
+        assert.ok(cliIssue.user.copyableCommands.some((command) => command.includes('gh auth login')));
+        const authIssue = integrationCliIssue({ name: 'dsh-score', version: '0.2.41', data: { cli: { ok: false, missing: [], invalid: [], auth: { status: 'required' }, tools: {} } } }, '2026-01-01T00:00:00Z');
+        assert.equal(authIssue.code, 'E_INTEGRATION_CLI_MISSING');
+        assert.ok(authIssue.user.summary.zh.includes('gh auth login'));
+        assert.ok(authIssue.user.summary.en.includes('gh auth login'));
+    });
+
+    await test('trust integration probes pluginTrust service and summarizes persisted trust report', async () => {
+        const trustHome = path.join(tmp, 'trust-home');
+        const trustProfile = path.join(trustHome, 'profiles', 'trustp');
+        write(path.join(trustProfile, 'package.json'), JSON.stringify({ name: 'trust-profile', dependencies: { '@toryn899/dsh-plugin-trust': '0.9.2' } }));
+        write(path.join(trustHome, 'plugin-trust', 'last-report.json'), JSON.stringify({
+            generatedAt: 1766400000000,
+            runtimeVersion: '0.3.0-rc.4',
+            summary: { total: 1, high: 1, medium: 0, undeclared: 1, declaredOnly: 0, reviewed: 0, reviewStale: 0, pendingReview: 1, contract: 0, scannedFiles: 12, shipped: 0, warnings: 0 },
+            audit: { enabled: true, wrapped: ['webServer.register'], calls: [{ label: 'credentials.resolve' }] },
+            plugins: [{
+                name: 'demo-plugin',
+                version: '1.0.0',
+                directory: '/tmp/demo-plugin',
+                risk: 'high',
+                reviewed: false,
+                reviewStale: false,
+                runtime: { enabled: true, fiberPhase: 'active', diagnostic: null },
+                contract: { ok: true, issues: [] },
+                findings: [{ id: 'exec', label: 'Child process / command execution', severity: 'high', count: 2, declared: false, files: [{ file: 'index.js', line: 1 }] }],
+                scan: { files: 12, bytes: 400, truncated: false, durationMs: 3 },
+                errors: [],
+            }],
+        }));
+        const manager = { listBundles: async () => [{ name: '@toryn899/dsh-plugin-trust', version: '0.9.2', enabled: true, installed: true, availability: 'profile' }] };
+        const pluginTrustService = { declare() {}, get() {}, list() { return []; }, isReviewed() { return false; } };
+        const checks = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'trustp', watchedPlugins: ['@toryn899/dsh-plugin-trust'] },
+            env: { DSH_HOME: trustHome, DSH_PROFILE: 'trustp' },
+            runtimeProvider: () => ({ healthy: ['@toryn899/dsh-plugin-trust'], waiting: [], unhealthy: [], stopped: [], summary: {} }),
+            serviceProbe: (name) => (name === 'pluginTrust' ? pluginTrustService : undefined),
+        });
+        assert.equal(DEFAULTS.watchedPlugins.includes('@toryn899/dsh-plugin-trust'), true);
+        const trust = checks.integrations.find((item) => item.name === '@toryn899/dsh-plugin-trust');
+        assert.ok(trust);
+        assert.equal(trust.compatibility, 'compatible');
+        assert.equal(trust.mode, 'matrix');
+        assert.equal(trust.adapter.capability, 'trust');
+        assert.equal(trust.adapter.service.name, 'pluginTrust');
+        assert.equal(trust.probe.available, true);
+        assert.deepEqual(trust.probe.missingMethods, []);
+        assert.equal(trust.data.available, true);
+        assert.equal(trust.data.summary.high, 1);
+        assert.equal(trust.data.audit.enabled, true);
+        assert.equal(trust.data.plugins[0].risk, 'high');
+        assert.equal(trust.data.plugins[0].findings[0].id, 'exec');
+        assert.equal(trust.data.plugins[0].findings[0].declared, false);
+        assert.equal(checks.capabilities.trustAudit.available, true);
+        assert.equal(checks.capabilities.trustAudit.findings.some((item) => item.name === 'demo-plugin'), true);
+        assert.equal(checks.capabilities.trustAudit.findings.find((item) => item.name === 'demo-plugin').categories.some((category) => category.trust && category.trust.declared === false), true);
+        write(path.join(trustHome, 'plugin-trust', 'last-report.json'), JSON.stringify({ summary: 'changed' }));
+        const bad = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'trustp', watchedPlugins: ['@toryn899/dsh-plugin-trust'] },
+            env: { DSH_HOME: trustHome, DSH_PROFILE: 'trustp' },
+            runtimeProvider: () => ({ healthy: ['@toryn899/dsh-plugin-trust'], waiting: [], unhealthy: [], stopped: [], summary: {} }),
+            serviceProbe: (name) => (name === 'pluginTrust' ? pluginTrustService : undefined),
+        });
+        const badTrust = bad.integrations.find((item) => item.name === '@toryn899/dsh-plugin-trust');
+        assert.equal(badTrust.data.incompatible, true);
+        assert.equal(badTrust.compatibility, 'mismatch');
+        assert.ok((bad.issues || []).some((issue) => issue.code === 'E_INTEGRATION_MISMATCH' && issue.user.summary.zh.includes('@toryn899/dsh-plugin-trust')));
+    });
+
+    await test('trust audit merge deduplicates overlapping scopes and adds trust-only findings', () => {
+        const auditFindings = [{ name: 'demo-plugin', version: '1.0.0', dir: '.', categories: [
+            { id: 'shell', label: 'subprocess / shell', risk: 'high', files: ['index.js'], matches: [{ file: 'index.js', line: 1, column: 1, snippet: 'child_process' }] },
+            { id: 'network', label: 'network egress', risk: 'high', files: ['client.js'], matches: [{ file: 'client.js', line: 2, column: 1, snippet: 'fetch(' }] },
+            { id: 'fs', label: 'filesystem', risk: 'low', files: ['fs.js'], matches: [{ file: 'fs.js', line: 3, column: 1, snippet: 'fs' }] },
+        ] }];
+        const trustData = { available: true, summary: { total: 2, high: 1, medium: 1, undeclared: 1, pendingReview: 1, contract: 1 }, audit: { enabled: true }, plugins: [
+            { name: 'demo-plugin', version: '1.0.0', risk: 'high', reviewed: false, reviewStale: false, contract: { ok: false, issues: [{ code: 'icon', message: 'missing' }] }, declaredOnly: [], findings: [
+                { id: 'exec', label: 'Child process', severity: 'high', count: 2, declared: false, files: [{ file: 'index.js', line: 1 }] },
+                { id: 'network', label: 'Network', severity: 'medium', count: 1, declared: true, files: [{ file: 'client.js', line: 2 }] },
+                { id: 'fsRead', label: 'FS read', severity: 'low', count: 1, declared: true, files: [{ file: 'fs.js', line: 3 }] },
+                { id: 'credentials', label: 'Credentials', severity: 'high', count: 1, declared: false, files: [{ file: 'auth.js', line: 4 }] },
+                { id: 'uiDom', label: 'DOM', severity: 'low', count: 1, declared: true, files: [{ file: 'client.js', line: 5 }] },
+            ] },
+            { name: 'trust-only', version: '2.0.0', risk: 'medium', reviewed: false, reviewStale: false, contract: { ok: true, issues: [] }, declaredOnly: [], findings: [
+                { id: 'process', label: 'Process', severity: 'medium', count: 1, declared: false, files: [{ file: 'main.js', line: 6 }] },
+                { id: 'sessionRead', label: 'Session', severity: 'medium', count: 1, declared: true, files: [{ file: 'main.js', line: 7 }] },
+            ] },
+        ] };
+        const merged = mergeTrustAudit(auditFindings, trustData);
+        assert.equal(merged.available, true);
+        const demo = merged.findings.find((entry) => entry.name === 'demo-plugin');
+        assert.equal(demo.categories.filter((category) => category.id === 'shell').length, 1);
+        assert.equal(demo.categories.find((category) => category.id === 'shell').trust.declared, false);
+        assert.equal(demo.categories.find((category) => category.id === 'network').trust.declared, true);
+        assert.equal(demo.categories.filter((category) => category.id === 'fs').length, 1);
+        assert.equal(demo.categories.find((category) => category.id === 'fs').trust.declared, true);
+        assert.equal(demo.categories.some((category) => category.id === 'credentials'), true);
+        assert.equal(demo.categories.some((category) => category.id === 'ui'), true);
+        assert.equal(demo.trust.contract.ok, false);
+        assert.equal(merged.dedupe.suppressedTrustFindings, 3);
+        assert.equal(merged.dedupe.mergedCategories, 3);
+        const only = merged.findings.find((entry) => entry.name === 'trust-only');
+        assert.ok(only);
+        assert.equal(only.categories.some((category) => category.id === 'process'), true);
+        assert.equal(only.categories.some((category) => category.id === 'session'), true);
+        assert.equal(merged.dedupe.introducedPlugins, 1);
+        const none = mergeTrustAudit(auditFindings, null);
+        assert.equal(none.available, false);
+        assert.equal(none.findings, auditFindings);
     });
 
     await test('release notes keep the latest entry and flag risk-related updates', async () => {

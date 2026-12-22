@@ -6,7 +6,7 @@ import path from 'node:path';
 import { collectAudit, resolveProfile, resolvePackageDir, scanPrivacy } from './audit.js';
 import { MESSAGES } from './messages.js';
 import { computeRisk, riskLevelForCategory } from './risk.js';
-import { describeIntegration, collectIntegrationSignals } from './integrations.js';
+import { describeIntegration, collectIntegrationSignals, buildFiveDimensionSummary, mergeTrustAudit } from './integrations.js';
 import { redactSecrets } from './lib/officer-kit/index.js';
 import { officerErrorIssue, hostUnavailableIssue, mergeIssues, collectChecksIssues } from './issues.js';
 
@@ -312,6 +312,10 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
         }));
     }
     const signals = collectIntegrationSignals({ integrations, inventory, capturedAt });
+    const fiveDimensions = buildFiveDimensionSummary(integrations, capturedAt);
+    const trustIntegration = integrations.find((item) => item && item.adapter && item.adapter.capability === 'trust' && item.data);
+    const trustAudit = mergeTrustAudit(findings, trustIntegration ? trustIntegration.data : null);
+    const capabilitiesOut = { ...capabilities, trustAudit };
     const decisions = signals.decisions;
     const anomalies = signals.anomalies;
     // Local privacy findings stay independent from Airlock's anomalies signal: they are
@@ -362,7 +366,7 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
     const ok = audit.ok === true && host.ok === true;
     const risk = computeRisk({ findings, errors: host.errors, weights: config.riskWeights });
     const issues = collectChecksIssues({ audit, host, integrations, anomalies, runtime, privacy: privacySignals, privacyTestUnverified: privacyTestUnverifiedSignals, capturedAt });
-    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities, host, integrations, inventory, runtime, risk, decisions, anomalies, privacy, issues };
+    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities: capabilitiesOut, host, integrations, fiveDimensions, inventory, runtime, risk, decisions, anomalies, privacy, issues };
 }
 
 export async function runSecurityUpdate({ action = 'scan', pluginManager, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe } = {}) {

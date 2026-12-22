@@ -95,6 +95,44 @@ export function integrationIssue(item, capturedAt) {
     });
 }
 
+/** Scoring integration CLI missing or unusable: surface repair guidance instead of silent no-evidence. */
+export function integrationCliIssue(item, capturedAt) {
+    const name = item && typeof item.name === 'string' ? item.name : 'integration';
+    const cli = item && item.data && item.data.cli ? item.data.cli : {};
+    const missing = Array.isArray(cli.missing) ? cli.missing.map(String) : [];
+    const invalid = Array.isArray(cli.invalid) ? cli.invalid.map(String) : [];
+    const tools = [...new Set([...missing, ...invalid])];
+    const auth = cli && cli.auth && typeof cli.auth === 'object' ? cli.auth : null;
+    const authProblem = Boolean(auth && (auth.status === 'required' || auth.status === 'failed'));
+    const toolLabel = tools.length > 0 ? tools.join(', ') : (authProblem ? 'gh auth' : 'gh/npm');
+    const observed = safeText({ cli });
+    return issue({
+        code: 'E_INTEGRATION_CLI_MISSING',
+        severity: 'warn',
+        layer: 'adapter',
+        capturedAt,
+        user: {
+            title: { zh: '评分工具 CLI 缺失', en: 'Scoring CLI missing' },
+            summary: {
+                zh: authProblem && tools.length === 0
+                    ? '评分插件 ' + name + ' 无法取证：GitHub CLI 未登录或登录已失效（' + toolLabel + '），五维评分因此显示为 no-evidence。请运行 gh auth login 重新登录；修复后重新评分。'
+                    : '评分插件 ' + name + ' 无法取证：本机缺少或不可用的命令行工具 ' + toolLabel + '，五维评分因此显示为 no-evidence。请安装 GitHub CLI 并登录（gh auth login），并确认 npm 原生命令可用；修复后重新评分。',
+                en: authProblem && tools.length === 0
+                    ? 'Scoring plugin ' + name + ' cannot gather evidence: GitHub CLI is not signed in or its login is invalid (' + toolLabel + '), so five-dimension scoring shows no-evidence. Run gh auth login, then re-score.'
+                    : 'Scoring plugin ' + name + ' cannot gather evidence: required local CLI tool(s) ' + toolLabel + ' are missing or unusable, so five-dimension scoring shows no-evidence. Install GitHub CLI and sign in (gh auth login), ensure a native npm CLI is available, then re-score.',
+            },
+            nextSteps: [
+                { zh: '安装 GitHub CLI 并登录：winget install --id GitHub.cli -e，然后运行 gh auth login', en: 'Install GitHub CLI and sign in: winget install --id GitHub.cli -e, then run gh auth login' },
+                { zh: '确认 npm 原生命令可用（不要只解析到 PowerShell .ps1 shim）', en: 'Ensure a native npm CLI is available (not only a PowerShell .ps1 shim)' },
+                { zh: '修复后重新运行 dsh-score 评分并刷新安全检查', en: 'Re-run dsh-score scoring and refresh security checks after fixing the CLI' },
+            ],
+            copyableCommands: ['winget install --id GitHub.cli -e', 'gh auth login', 'npm --version'],
+        },
+        developer: { channels: { integration: observed }, observed, expectedContract: 'dsh-security-officer/integration-adapter@1', versions: item && typeof item.version === 'string' ? { installed: item.version } : {} },
+        llm: { summary: 'integration CLI unusable: ' + name + ' (' + toolLabel + ')', facts: { name, missing, invalid, auth: auth ? auth.status : null } },
+    });
+}
+
 /** Enabled Airlock report still flagged as abnormal. */
 export function anomalyIssue(anomaly, capturedAt) {
     const packageName = anomaly && typeof anomaly.packageName === 'string' ? anomaly.packageName : 'unknown';
@@ -223,6 +261,9 @@ export function collectChecksIssues({ audit, host, integrations = [], anomalies 
         if (!item) continue;
         if (item.compatibility === 'mismatch' || item.compatibility === 'unhealthy' || (item.data && item.data.incompatible === true)) {
             out.push(integrationIssue(item, capturedAt));
+        }
+        if (item.data && item.data.cli && item.data.cli.ok === false) {
+            out.push(integrationCliIssue(item, capturedAt));
         }
     }
     for (const anomaly of anomalies) out.push(anomalyIssue(anomaly, capturedAt));

@@ -20,11 +20,11 @@ export const DEFAULTS = Object.freeze({
     privacyTestPaths: TEST_PATH_DEFAULTS,
     privacyTestMarker: TEST_MARKER_DEFAULT,
     watchedPlugins: Object.freeze([
-        'dsh-cert-mcp',
         'dsh-score',
         'dsh-dashcam',
         'dsh-defend',
         'dsh-plugin-airlock',
+        '@toryn899/dsh-plugin-trust',
     ]),
 });
 export const CONFIG_KEYS = Object.freeze(Object.keys(DEFAULTS));

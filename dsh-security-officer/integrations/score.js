@@ -1,7 +1,8 @@
-// dsh-score storage-domain collector with schema compatibility checks.
+// dsh-score storage-domain collector with schema compatibility checks and CLI diagnostics.
 import fs from 'node:fs';
 import path from 'node:path';
 import { homeDir, readJson } from './shared.js';
+import { checkScoreCli } from './cli.js';
 
 function normalizeDimensions(dimensions) {
     const out = {};
@@ -15,15 +16,16 @@ function normalizeDimensions(dimensions) {
 }
 
 export function collectScore(env) {
+    const cli = checkScoreCli(env || process.env);
     const file = path.join(homeDir(env), 'storages', 'score.json');
     let exists = false;
     try { exists = fs.existsSync(file); } catch { exists = false; }
-    if (!exists) return { available: false, count: 0, latest: null, scores: [] };
+    if (!exists) return { available: false, count: 0, latest: null, scores: [], cli };
     const parsed = readJson(file);
-    if (parsed === null) return { available: false, incompatible: true, reason: 'score storage is not valid JSON', count: 0, latest: null, scores: [] };
+    if (parsed === null) return { available: false, incompatible: true, reason: 'score storage is not valid JSON', count: 0, latest: null, scores: [], cli };
     const tables = parsed && typeof parsed === 'object' ? parsed.tables : null;
     if (!tables || typeof tables !== 'object' || Array.isArray(tables) || !tables.scores || typeof tables.scores !== 'object' || Array.isArray(tables.scores)) {
-        return { available: false, incompatible: true, reason: 'score storage schema changed: tables.scores missing', count: 0, latest: null, scores: [] };
+        return { available: false, incompatible: true, reason: 'score storage schema changed: tables.scores missing', count: 0, latest: null, scores: [], cli };
     }
     const records = [];
     const seen = new Set();
@@ -39,8 +41,8 @@ export function collectScore(env) {
     };
     visit(parsed, 0);
     if (records.length === 0) {
-        if (Object.keys(tables.scores).length > 0) return { available: false, incompatible: true, reason: 'score record schema changed', count: 0, latest: null, scores: [] };
-        return { available: true, count: 0, latest: null, scores: [] };
+        if (Object.keys(tables.scores).length > 0) return { available: false, incompatible: true, reason: 'score record schema changed', count: 0, latest: null, scores: [], cli };
+        return { available: true, count: 0, latest: null, scores: [], cli };
     }
     records.sort((a, b) => String(b.scoredAt || '').localeCompare(String(a.scoredAt || '')));
     const scores = records.slice(0, 50).map((record) => ({
@@ -57,5 +59,6 @@ export function collectScore(env) {
         count: records.length,
         latest,
         scores,
+        cli,
     };
 }
