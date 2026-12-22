@@ -31,23 +31,16 @@ export const STANDALONE_SUGGESTIONS = Object.freeze([
         summary: '任务级预算止损：到 100% 拒绝工具调用、到 120% 阻断模型请求；适合独立按任务安装。',
         install: 'dsh-token-cost-budget-limit-tokenlid',
     },
-    {
-        id: 'budget-governor',
-        package: '@econym/dsh-budget-governor',
-        role: 'hard-control',
-        capabilities: ['child-agent-circuit-breaker','token-ceiling','tool-failure-ceiling'],
-        summary: '子代理失控熔断：按子代理 token、连续工具失败与编辑抖动上限终止子运行。',
-        install: '@econym/dsh-budget-governor',
-    },
 ]);
 
-export function collectSuggestions({ env = process.env, adapterIds = [] } = {}) {
+export function collectSuggestions({ env = process.env, adapterIds = [], watchedPlugins = null } = {}) {
     const ids = new Set(adapterIds);
+    const watched = Array.isArray(watchedPlugins) ? new Set(watchedPlugins) : null;
     return STANDALONE_SUGGESTIONS
         .filter((item) => !ids.has(item.id))
+        .filter((item) => !watched || watched.has(item.package))
         .map((item) => {
             const profile = probePackage(env, item.package);
             return { ...item, installed: profile.installed, enabled: profile.enabled, version: profile.version };
-        })
-        .filter((item) => !item.installed);
+        });
 }

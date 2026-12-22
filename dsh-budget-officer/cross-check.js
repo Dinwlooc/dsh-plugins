@@ -18,7 +18,8 @@ export function crossCheckModels(models = [], catalog = [], config = {}) {
         const promptTotal = buckets.inputTokens + buckets.cacheReadTokens + buckets.cacheWriteTokens;
         const cacheHitRate = promptTotal > 0 ? buckets.cacheReadTokens / promptTotal : null;
         const ledgerCost = Number(model.cost) || 0;
-        const match = matchModel(model.provider, model.model, entries);
+        const providerHint = /antigravity|agy/i.test(String(model.provider || '')) ? 'google' : model.provider;
+        const match = matchModel(providerHint, model.model, entries);
         const estimate = match ? estimateCostFromMatch(buckets, match, config) : null;
         let status;
         let finalCost = ledgerCost;
@@ -29,7 +30,8 @@ export function crossCheckModels(models = [], catalog = [], config = {}) {
                 deltaPct = ledgerCost > 0 ? ((estimate.cny - ledgerCost) / ledgerCost) * 100 : null;
                 const high = config.peakEnabled === true && model.peakTiered === true ? estimate.cny * Math.max(1, Number(model.peakRatio) || 1) : estimate.cny;
                 const inPeakRange = high > estimate.cny && ledgerCost >= estimate.cny * 0.9 && ledgerCost <= high * 1.1;
-                if (Math.abs(deltaPct) <= 50) status = 'verified';
+                const deltaLimit = Number.isFinite(Number(config.crossCheckDeltaPct)) ? Number(config.crossCheckDeltaPct) : 50;
+                if (Math.abs(deltaPct) <= deltaLimit) status = 'verified';
                 else if (inPeakRange) { status = 'verified'; peakAdjusted = true; }
                 else status = 'divergent';
             } else status = 'ledger-only';

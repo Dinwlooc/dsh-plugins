@@ -5,47 +5,82 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Budget Officer for DeepSeek Harness: read-only aggregation of plan quotas, balances and budget control records, with a linkage matrix, suggested installs, and preview/record of schemes from a unified budget input.
+### Positioning
 
-## Positioning
+Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, session budget ledgers and funding amortization, with a linkage matrix, suggested installs and advisory control-scheme switching. It does not scrape provider plan endpoints, store credentials, duplicate dsh-cost-meter billing calibers or act as a second blocker.
 
-- Not a second cost meter and not a second blocker.
-- Does not duplicate the context billing/classification calibers already linked by `dsh-cost-meter` and `dsh-context`; Budget Officer only reads the `dsh-cost-meter` ledger for budget governance.
-- Does not scrape provider plan endpoints or store credentials.
-- Prefers read-only records exposed by installed plugins; without linked data it estimates from local session records and price assumptions.
-- Control schemes are preview/record only until the target adapter passes runtime contract tests; it does not claim to have written to the target plugin.
+### Behaviour
 
-## Supported adapters
+- Linked adapters: `dsh-cost-meter` reads the local ledger and `costMeter.getState()` (balances, plan quota windows, gateway quotas, pricing cross-check); `@dinwlooc/dsh-budget-watch` reads per-session budget ledgers filtered by workspace activity; `dsh-os-quota` is probe-only with compatibility marked `unverified` and scheme preview only. The frontend reads `/api/antigravity-native/quota` same-origin and degrades silently when absent/404; stale cached quotas neither feed hints nor suppress anomalies.
+- Session budget grants: each session row under Session budget control status expands into a grant form; amount inputs accept plain numbers or unit suffixes such as `1M`, `500k`, `100 CNY`, `50 USD`, `1M weightedTokens`; explicit input units override the unit selector. Grants check budget-watch installation/compatibility through the compatibility layer and are forwarded through Budget Officer's `/budget-officer/api/grant`.
+- Control schemes: `soft-budget-watch` (weightedTokens, warn-only) and `hard-os-quota` (rawTokens, preview-only) are recorded in `$DSH_HOME/budget-officer/schemes.json`; switching is advisory until an adapter reports a runtime-writable contract.
+- Usage and cost: reads cost-meter daily rows and model cross-check; for antigravity sessions it prefers per-model real tokens from `session_projcache` `antigravityNativeTurnUsage` (falling back to `antigravityNativeUsage.totals` with ledger-day weighting for cross-day sessions, and explicitly degrading on missing/corrupt/empty projections), correcting `daily.models/tokens/cost`, `topModels` and funding events. Daily billing DNA bars split each day by model cost with stable family colors (same family shares hue/saturation and differs only by a lightness ladder), and the legend groups same-family models together; per-segment minimum height shrinks with bar height to avoid clipping the last model in short bars.
+- Funding amortization: optional plan cards edit name, price, currency, start/end dates, cycle days, refresh days, rotation hour, shared flag, per-window percentage overrides, optional single-segment `discountFactor` (`0 < f <= 1`) or multi-segment `segments` (`[{startAt,endAt,discountFactor}]` with explicit ISO8601 timezone offsets, half-open `[startAt,endAt)` intervals, contiguous end-to-end, mutually exclusive with `discountFactor`), provider/model prefixes and note. Provider matching uses exact top-level `providerAliases` mappings (`Record<string,string>`, default `{}`; e.g. `{"legacy-provider":"canonical-provider"}`) with no implicit provider renaming. When an explicit discount factor applies to an event, amortization runs in one step as `amortized = panelCost × discountFactor` with `usedPctSource = "discount-rate"`. Source priority is `discount-rate` > `windowUsedPct` > `quota-pricing` > `quota-calibration` > `uncalibrated`. Without an explicit discount factor, each refresh window allocation = priceCny × span / cycleDays; rotation hour is interpreted in the local timezone, usage events at or after it are assigned to the next window, and same-day post-rotation usage still enters the current window and renders on its calendar day. With a known self-use percentage (per-window override, probe-written quotaTotal/quotaValueCny or listed-price quota ratio) matched model costs scale in real time; listed prices come from the fetched-and-cached models.dev catalog (failures or empty tables keep the previous cache and report the error), and `quota-pricing` is used only when every token-bearing event in the window has a listed price, otherwise it falls back to panel-equivalent calibration. Rotation day books the remaining allocation as a scheduled block, and the discount rate = (original - discounted) / original. Without calibration only the current open window participates in assumed self-use: treating the quota consumed this window as all yours, the assumed amount is window allocation × consumed ratio, distributed over the window's days in proportion to matched model panel costs and marked as assumed (excluded from real self amortized totals and discount rate); closed windows book only scheduled blocks. Hiding recognition blocks hides both assumed self-use and scheduled blocks, leaving real self-use only. Existing configs are not rewritten automatically, new fields are off/absent by default, and removing them falls back immediately to the previous behavior.
+- Linkage matrix and suggested installs: the matrix shows linked adapters with localized role, capability, state (`running` / `installed, disabled` / `not installed`) and compatibility badges. Suggested installs are filtered by `watchedPlugins` and retain installed items collapsed; the default list contains `dsh-cost-gate`, `dsh-budget-guard` and `dsh-token-cost-budget-limit-tokenlid` (prerelease and unverified packages are excluded).
+- CLI compatibility actions: derives uninstalled/unconfigured CLI states from `costMeter.getState()` and dispatches compatible configuration actions through `/budget-officer/api/action`.
+- Anomalies: budget overruns, threshold crossings and plan errors render as a collapsible card with localized messages.
+- Footer: acknowledges `dsh-context` for sidebar/main-panel layout reference.
+- Configuration: `budget_officer_config` supports `list/get/set` and persists to `$DSH_HOME/budget-officer/config.json`.
 
-- `dsh-cost-meter`: reads `$DSH_HOME/storages/cost-meter/ledger.json` (including model cost cross-check) and `costMeter.getState()` (balance, plan quota, gateway quota; shows the reason when missing or disabled); the context billing caliber of dsh-context is linked by cost-meter itself and is not repeated here.
-- `@dinwlooc/dsh-budget-watch`: reads each session's budget ledger; collection filters through `workspaceRegistry` first — drops archived sessions in `archivedSessionIds` and keeps only active sessions present in any workspace `sessionIds` (including the `session-` prefix variant) — then takes the top 30 entries and computes summary and anomalies.
-- `dsh-gemini-quota`, `dsh-os-quota`: install probing and dedicated linkage/hard-control scaffolding.
+### Interfaces and configuration
 
-## Antigravity quota linkage
+**Model tools**
 
-- The frontend reads `dsh-antigravity-native`'s `/api/antigravity-native/quota` same-origin, reusing its existing `agy` configuration and login state without reconfiguring the gateway source in cost-meter; when quota is available it overrides Antigravity's state in the checklist and shows grouped remaining quota in the quota card.
+| Tool | Parameters | Returns |
+|---|---|---|
+| `budget_officer_status` | none | full overview snapshot |
+| `budget_officer_convert` | `amount`, `unit`, optional `schemeId` | converted target-native and display values |
+| `budget_officer_config` | `action`: `list` / `get` / `set`; `key`, `value` | config keys or updated key |
 
-## Peak/off-peak billing and time series
+**HTTP routes**
 
-- Ledger costs come from cost-meter's per-call tiering (mixed peak/off-peak); the adapter outputs `pricingCaliber` and model `peakTiered/peakRatio`, and cross-check marks `peakAdjusted` within the peak/off-peak multiplier range.
-- `daily` provides the last 30 days of per-day data (cost, API cost, tokens, call count); the frontend splits "daily usage trend" and "daily billing trend" into two bar charts; usage and cost cards occupy a full-width large panel (max height 760px), while budget control records and scheme cards share a row of small panels.
+| Route | Method | Purpose |
+|---|---|---|
+| `/budget-officer/api/overview` | GET | overview snapshot |
+| `/budget-officer/api/scheme/preview` | POST | preview unified-input conversion for a scheme |
+| `/budget-officer/api/scheme/apply` | POST | record active scheme |
+| `/budget-officer/api/action` | POST | dispatch compatibility action |
+| `/budget-officer/api/probe` | POST | run a manual calibration probe for a funding plan |
+| `/budget-officer/api/config` | GET/POST | list or set configuration |
+| `/budget-officer/api/grant` | POST | forward a session budget grant to budget-watch after compatibility checks |
 
-## Interfaces and configuration
+**Configuration keys (defaults)**
 
-- Model tools: `budget_officer_status`, `budget_officer_convert`, `budget_officer_config`
-- HTTP routes: `/budget-officer/api/overview`, `/budget-officer/api/scheme/preview`, `/budget-officer/api/scheme/apply`, `/budget-officer/api/cli/terminal`, `/budget-officer/api/config`
-- CLI login checklist: derives uninstalled/unlogged-in/unconfigured states and action commands for qwen, Antigravity ACP and other CLIs from `costMeter.getState()`; each frontend item offers "Open terminal", and the backend opens a persistent terminal via `ctx.terminals.spawn` (registered in the sidebar and persistent terminal registry by the terminal-panel of `@deepseek-ai/dsh-experimental-terminal-bundle`), which the assistant can take over with `terminal_list`/`terminal_send` and the user can take over and hand back. Under PTC the root tool only directly exposes `run_code`, so `terminal_open` calls cannot appear directly.
-- Frontend entry: in-session "Budget Officer" tab and the Harness left-side "Budget Officer" panel.
+| Key | Default | Description |
+|---|---|---|
+| `enabled` | `true` | plugin enable switch |
+| `displayCurrency` | `CNY` | display currency (`CNY` or `USD`) |
+| `cnyPerUsd` | `7.2` | CNY per USD |
+| `refreshIntervalSec` | `60` | refresh interval |
+| `conversionPolicy` | `estimate` | conversion policy (`estimate` or `conservative`) |
+| `weightedPriceCnyPerMillion` | `2` | CNY per 1M weighted tokens |
+| `weightedRatios` | `{hit:0, miss:1, out:2, write:1}` | weighted token ratios |
+| `watchedPlugins` | `[dsh-cost-meter, @dinwlooc/dsh-budget-watch, dsh-os-quota, dsh-cost-gate, dsh-budget-guard, dsh-token-cost-budget-limit-tokenlid]` | packages watched for suggestions/probes |
+| `enableModelsDev` | `true` | allow models.dev price catalog fetch |
+| `pricingCacheTtlMs` | `86400000` | price catalog cache TTL in milliseconds |
+| `pricingFetchTimeoutMs` | `15000` | price catalog fetch timeout in milliseconds |
+| `crossCheckDeltaPct` | `50` | ledger vs listed-price cross-check tolerance in percent |
+| `providerAliases` | `{}` | exact legacy-to-canonical provider mapping (`Record<string,string>`, e.g. `{"legacy-provider":"canonical-provider"}`); no implicit provider renaming |
+| `fundingPlans` | `[]` | funding amortization plan cards; optional `discountFactor` (`0 < f <= 1`) or contiguous half-open `segments` (`[{startAt,endAt,discountFactor}]`, mutually exclusive with `discountFactor`, off by default) |
+| `probe` | `{ timeoutMs: 60000, refreshWaitMs: 1500, noiseFloor: 1e-9, bucketToleranceDays: 1, costConfirmRatio: 2, calibrationRatioLimit: 5, dailyLimit: 10, historyLimit: 20, maxOutputTokens: 16, minimalPrompt: "Reply with OK only. Do not use any tools.", antigravityCli: "agy", antigravityModel: "gemini-4-neon-low", qianwenCli: "qianwen" }` | probe timeout, refresh wait, noise floor, bucket tolerance, cost confirm ratio, daily limit, history size, minimal output, fixed prompt and third-party CLI names |
 
-## Storage and boundaries
+### Storage and boundaries
 
-- Control scheme state is written under `$DSH_HOME/budget-officer/`; other data is read-only aggregation from mounted plugins and session records.
-- No provider credentials are persisted; `dsh-cost-meter`, `dsh-antigravity-native` and other linked plugins own their own storage and credentials.
+- Configuration, active scheme, probe history and price-catalog cache persist under `$DSH_HOME/budget-officer/`; probe and ledger data remain owned by linked plugins. Existing configurations are never rewritten automatically; `providerAliases`, `discountFactor` and `segments` are disabled/absent by default, and deleting them rolls back to the previous behavior.
+- The plugin never stores provider credentials; probes authenticate through the locally logged-in CLI and its environment variables, and it never writes to linked plugins except through explicit compatibility actions or budget-watch's grant route.
+- All POST routes validate Origin against Host; missing or failing third-party programs degrade safely while keeping other features. Windows (cmd wrappers resolved with quoted arguments preserved) and POSIX platforms are supported; Linux/macOS are not yet verified on real machines.
+- Suggested installs are informational only and are never installed automatically.
+- Control scheme switching is advisory until a target adapter reports a runtime-writable contract.
 
-## Install and tests
+- Calibration probe: the “Calibrate probe” button sends `POST /budget-officer/api/probe` (payload `{ planName?, provider? }`). It uses the locally logged-in CLI to send one fixed minimal request (no tools, minimal output, never auto-retried on timeout), compares the remaining fraction of the same quota bucket before and after (same resetTime, Δused above the noise floor), and writes the window-equivalent CNY as `quotaTotal=100` and `quotaValueCny=window equivalent/100`. Buckets (5h/7d/30d) are matched to the plan refreshDays (closest match; no match is rejected). Only one probe runs at a time; a missing CLI, timeout, auth failure, too-small delta, resetTime change, unavailable cost, lock conflict or half-filled calibration is rejected without writing partial fields. History keeps the last 20 attempts (including failures) without credentials or prompt text; no provider HTTP endpoints are scraped, and a missing third-party CLI degrades safely.
 
-Install the local bundle with `dsh plugin --profile desktop add link:<absolute path to plugin>`.
+### Install and tests
 
-```sh
-node test/run.mjs
+```bash
+dsh plugin --profile desktop add link:<absolute path to this directory>
+```
+
+```bash
+node dsh-budget-officer/test/run.mjs
+# RESULT budget-officer test: pass=155 fail=0
 ```

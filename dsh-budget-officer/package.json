@@ -1,7 +1,7 @@
 {
   "name": "@dinwlooc/dsh-budget-officer",
   "version": "0.1.0",
-  "description": "Budget Officer for DeepSeek Harness: read-only aggregation of quota, balance, budget control records and context billing calibers, with adapter compatibility checks, control-scheme previews and suggested installs.",
+  "description": "Budget Officer for DeepSeek Harness: read-only aggregation of quota, cost, budget control records and funding amortization, with adapter compatibility checks, control-scheme switching and suggested installs.",
   "author": "Dinwlooc",
   "keywords": [
     "dsh-plugin",
@@ -22,8 +22,14 @@
   "files": [
     "index.js",
     "client.js",
+    "compatibility.js",
     "config.js",
+    "cross-check.js",
+    "folding.js",
+    "funding.js",
+    "probe.js",
     "messages.js",
+    "pricing.js",
     "convert.js",
     "schemes.js",
     "routes.js",

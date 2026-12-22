@@ -67,7 +67,7 @@ export function collect({ env = process.env, config = {}, sessionFilter = null }
     const folded = foldBudgetRecords(records, { mode: foldMode.mode, dropOrphans: true, thresholds: foldThresholds });
     const summary = summarizeFolded(folded.records);
     return {
-        descriptor: { ...descriptor, installed: profile.installed, enabled: profile.enabled, version: profile.version, source: profile.source, compatibility: { ...foldMode } },
+        descriptor: { ...descriptor, installed: profile.installed, enabled: profile.enabled, version: profile.version, source: profile.source, compatibility: 'compatible' },
         data: {
             available: folded.records.length > 0,
             dir,
@@ -75,6 +75,7 @@ export function collect({ env = process.env, config = {}, sessionFilter = null }
             filteredOut,
             hiddenOrphans: folded.hiddenOrphans,
             fold: { mode: folded.mode, reason: foldMode.reason },
+            foldMode: { ...foldMode },
             caliber: {
                 plugin: descriptor.name,
                 budgetModel: 'per-session-overwrite',

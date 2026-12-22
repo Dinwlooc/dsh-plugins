@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { homeDir } from './config.js';
+import { homeDir, DEFAULTS } from './config.js';
 
-const CACHE_VERSION = 1;
-const TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_VERSION = 2;
 
 export function cachePath(env = process.env) {
     return path.join(homeDir(env), 'budget-officer', 'models-dev-cache.json');
@@ -41,8 +40,8 @@ export function buildCatalog(api) {
                 cost: {
                     input: Number(cost.input) || 0,
                     output: Number(cost.output) || 0,
-                    cacheRead: Number(cost.cache_read) || 0,
-                    cacheWrite: Number(cost.cache_write) || 0,
+                    cacheRead: cost.cache_read === undefined || cost.cache_read === null || cost.cache_read === '' ? null : (Number(cost.cache_read) || 0),
+                    cacheWrite: cost.cache_write === undefined || cost.cache_write === null || cost.cache_write === '' ? null : (Number(cost.cache_write) || 0),
                 },
             });
         }
@@ -69,23 +68,29 @@ export function writeCachedCatalog(env, entries) {
 }
 
 export async function loadPriceCatalog({ env = process.env, config = {}, allowFetch = true } = {}) {
+    const ttlMs = Number(config.pricingCacheTtlMs) > 0 ? Number(config.pricingCacheTtlMs) : DEFAULTS.pricingCacheTtlMs;
+    const fetchTimeoutMs = Number(config.pricingFetchTimeoutMs) > 0 ? Number(config.pricingFetchTimeoutMs) : DEFAULTS.pricingFetchTimeoutMs;
     const cached = readCachedCatalog(env);
-    if (cached && Date.now() - Number(cached.fetchedAt || 0) <= TTL_MS) return { entries: cached.entries, fetchedAt: cached.fetchedAt, source: 'cache', available: true };
+    if (cached && Date.now() - Number(cached.fetchedAt || 0) <= ttlMs) return { entries: cached.entries, fetchedAt: cached.fetchedAt, source: 'cache', available: true, stale: false, error: null };
     if (!allowFetch || config.enableModelsDev === false || env.DSH_BUDGET_OFFICER_OFFLINE === '1') {
-        return cached ? { entries: cached.entries, fetchedAt: cached.fetchedAt, source: 'cache-stale', available: true } : { entries: [], fetchedAt: null, source: 'unavailable', available: false };
+        return cached ? { entries: cached.entries, fetchedAt: cached.fetchedAt, source: 'cache-stale', available: true, stale: true, error: null } : { entries: [], fetchedAt: null, source: 'unavailable', available: false, stale: false, error: 'price catalog unavailable' };
     }
+    let timer = null;
     try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
+        timer = setTimeout(() => controller.abort(), fetchTimeoutMs);
         const response = await fetch('https://models.dev/api.json', { signal: controller.signal, headers: { accept: 'application/json' } });
-        clearTimeout(timer);
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const api = await response.json();
         const entries = buildCatalog(api);
+        if (entries.length === 0) throw new Error('empty price catalog');
         writeCachedCatalog(env, entries);
-        return { entries, fetchedAt: Date.now(), source: 'network', available: true };
-    } catch {
-        return cached ? { entries: cached.entries, fetchedAt: cached.fetchedAt, source: 'cache-fallback', available: true } : { entries: [], fetchedAt: null, source: 'unavailable', available: false };
+        return { entries, fetchedAt: Date.now(), source: 'network', available: true, stale: false, error: null };
+    } catch (error) {
+        const message = String(error && error.message ? error.message : error || 'fetch failed');
+        return cached ? { entries: cached.entries, fetchedAt: cached.fetchedAt, source: 'cache-fallback', available: true, stale: true, error: message } : { entries: [], fetchedAt: null, source: 'unavailable', available: false, stale: false, error: message };
+    } finally {
+        if (timer) clearTimeout(timer);
     }
 }
 
@@ -159,7 +164,11 @@ export function estimateCostFromMatch(buckets, match, config = {}) {
     const output = Number(buckets.outputTokens ?? 0) || 0;
     const cacheRead = Number(buckets.cacheReadTokens ?? 0) || 0;
     const cacheWrite = Number(buckets.cacheWriteTokens ?? 0) || 0;
-    const usd = (input * price.input + output * price.output + cacheRead * (price.cacheRead || price.input) + cacheWrite * (price.cacheWrite || price.input)) / 1e6;
+    const inputPrice = Number(price.input) || 0;
+    const outputPrice = Number(price.output) || 0;
+    const cacheReadPrice = priceFieldOrDefault(price, 'cacheRead', inputPrice);
+    const cacheWritePrice = priceFieldOrDefault(price, 'cacheWrite', inputPrice);
+    const usd = (input * inputPrice + output * outputPrice + cacheRead * cacheReadPrice + cacheWrite * cacheWritePrice) / 1e6;
     const cnyPerUsd = Number.isFinite(Number(config.cnyPerUsd)) ? Number(config.cnyPerUsd) : 7.2;
     return {
         usd,
@@ -170,4 +179,10 @@ export function estimateCostFromMatch(buckets, match, config = {}) {
         fxRate: cnyPerUsd,
         confidence: match.confidence,
     };
+}
+
+export function priceFieldOrDefault(cost, field, fallback = 0) {
+    const value = cost ? cost[field] : undefined;
+    if (value === null || value === undefined || value === '') return Number(fallback) || 0;
+    return Number(value) || 0;
 }

@@ -1,10 +1,9 @@
 import * as budgetWatch from './budget-watch.js';
 import * as dshCostMeter from './dsh-cost-meter.js';
-import * as dshGeminiQuota from './dsh-gemini-quota.js';
 import * as dshOsQuota from './dsh-os-quota.js';
 import { collectSuggestions } from '../suggestions.js';
 
-export const ADAPTERS = Object.freeze([dshCostMeter, budgetWatch, dshGeminiQuota, dshOsQuota]);
+export const ADAPTERS = Object.freeze([dshCostMeter, budgetWatch, dshOsQuota]);
 
 export async function collectAdapters(context = {}) {
     const adapters = [];
@@ -16,6 +15,6 @@ export async function collectAdapters(context = {}) {
         adapters.push(result.descriptor);
         data[adapter.id] = result.data;
     }
-    const suggestions = collectSuggestions({ env: context.env || process.env, adapterIds: adapters.map((a) => a.id) });
+    const suggestions = collectSuggestions({ env: context.env || process.env, adapterIds: adapters.map((a) => a.id), watchedPlugins: context.config && Array.isArray(context.config.watchedPlugins) ? context.config.watchedPlugins : null });
     return { adapters, data, suggestions };
 }

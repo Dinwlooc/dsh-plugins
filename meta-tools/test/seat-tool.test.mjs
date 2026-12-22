@@ -97,8 +97,9 @@ await check("meta_seat dispatch auto-rolls across unavailable route and reports 
     assert.equal(res.candidate.model, "m2");
     assert.equal(res.attempts.length, 2);
     assert.equal(res.attempts[0].ok, false);
-    assert.equal(res.mode, "foreground");
+    assert.equal(res.mode, "background");
     assert.equal(calls.length, 1);
+    assert.equal(calls[0].delivery, "parent");
     assert.equal(calls[0].agentOptions.provider, "live");
     assert.equal(calls[0].agentOptions.model, "m2");
     assert.equal(calls[0].agentOptions.reasoning_effort, "low");
@@ -116,13 +117,27 @@ await check("meta_seat dispatch honours explicit candidate and background mode",
         },
     };
     const tool = createMetaSeatTool(ctx, cfg);
-    const res = await tool.execute({ action: "dispatch", id: "worker", task: "parallel", candidate: 1, run_in_background: true }, exec);
+    const res = await tool.execute({ action: "dispatch", id: "worker", task: "parallel", candidate: 1 }, exec);
     assert.equal(res.code, "OK");
     assert.equal(res.candidate.index, 1);
     assert.equal(res.mode, "background");
     assert.equal(res.childId, "c2");
     assert.equal(calls[0].delivery, "parent");
     assert.equal(res.continuable, false);
+    const foreground = await createMetaSeatTool({
+        get: () => undefined,
+        subagents: {
+            startActivation: async (req) => {
+                calls.push(req);
+                return { childId: "c3", result: Promise.resolve({ stopReason: "completed", output: [{ type: "text", text: "waited" }] }), dispose: async () => {} };
+            },
+            getProvider: () => ({ continuable: false }),
+        },
+    }, cfg).execute({ action: "dispatch", id: "worker", task: "wait explicitly", candidate: 1, run_in_background: false }, exec);
+    assert.equal(foreground.code, "OK");
+    assert.equal(foreground.mode, "foreground");
+    assert.equal(calls[1].delivery, "caller");
+    assert.equal(foreground.output[0].text, "waited");
     const out = await tool.execute({ action: "dispatch", id: "worker", task: "x", candidate: 99 }, exec);
     assert.equal(out.code, "USAGE");
 });

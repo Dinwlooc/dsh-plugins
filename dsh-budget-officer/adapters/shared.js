@@ -51,6 +51,7 @@ export function buildDescriptor(overrides) {
         summary: overrides.summary || '',
         install: overrides.install || null,
         suggested: Boolean(overrides.suggested),
+        compatibility: overrides.compatibility || 'compatible',
     };
 }
 export { homeDir, profileDir };

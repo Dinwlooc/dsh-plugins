@@ -78,7 +78,7 @@ export function createMetaSeatTool(ctx, cfg) {
             "remove deletes a seat directory; " +
             "dispatch sends a self-contained task to a seat worker under its seat-<id> preset and returns a reusable agentId (name/childId). " +
             "Pass agentId on a later dispatch to continue the same seat session without starting a new activation. " +
-            "candidate selects a 0-based fallback model and failed routes roll forward; run_in_background=true runs parallel workers.",
+            "candidate selects a 0-based fallback model and failed routes roll forward; dispatch is non-blocking by default and returns agentId immediately; run_in_background=false blocks until the worker completes.",
         parameters: {
             type: "object",
             additionalProperties: false,
@@ -104,7 +104,7 @@ export function createMetaSeatTool(ctx, cfg) {
                 agentId: { type: "string", description: "dispatch: reuse entry — an existing seat session name or childId (the agentId returned by a prior dispatch). Routes through sendMessage and never starts a new activation." },
                 task: { type: "string", description: "dispatch: complete, self-contained task for the worker." },
                 brief: { type: "string", description: "dispatch: optional per-dispatch session brief appended to the prompt." },
-                run_in_background: { type: "boolean", description: "dispatch: true returns an agentId immediately (parallel workers); default false waits for the result." },
+                run_in_background: { type: "boolean", description: "dispatch: default true returns an agentId immediately without waiting (no sleep); false waits for the result." },
             },
         },
         output: { schema: { type: "object" }, render: (args, value) => render(args, value) },
@@ -221,7 +221,7 @@ export function createMetaSeatTool(ctx, cfg) {
                     return fail("USAGE", { hint: "candidate index out of range 0.." + (candidates.length - 1) });
                 }
                 const providerName = cfg.seatProvider ?? "spawn";
-                const background = args?.run_in_background === true;
+                const background = args?.run_in_background !== false;
                 const attempts = [];
                 for (let i = start; i < candidates.length; i++) {
                     const c = candidates[i];

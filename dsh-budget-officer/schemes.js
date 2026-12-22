@@ -42,7 +42,8 @@ export function listSchemes({ env, adapters = [], config = {} } = {}) {
 export function previewScheme({ schemeId, amount, unit, env, adapters = [], config = {} } = {}) {
     const scheme = BUILTIN_SCHEMES.find((s) => s.id === schemeId);
     if (!scheme) return { ok: false, error: 'unknown scheme: ' + String(schemeId) };
-    const converted = convertBudget({ amount, unit, config, targetUnit: { unit: scheme.nativeUnit }, policy: 'estimate' });
+    const policy = config && config.conversionPolicy === 'conservative' ? 'conservative' : 'estimate';
+    const converted = convertBudget({ amount, unit, config, targetUnit: { unit: scheme.nativeUnit }, policy });
     if (!converted.ok) return converted;
     const conservative = convertBudget({ amount, unit, config, targetUnit: { unit: scheme.nativeUnit }, policy: 'conservative' });
     const adapter = adapters.find((a) => a.id === scheme.controller || a.name === scheme.controller);

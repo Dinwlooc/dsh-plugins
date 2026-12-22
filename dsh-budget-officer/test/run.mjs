@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createConfigState, DEFAULTS } from '../config.js';
+import { EventEmitter } from 'node:events';
+import { createConfigState, DEFAULTS, validateField } from '../config.js';
 import { collectAdapters } from '../adapters/index.js';
 import { convertBudget } from '../convert.js';
 import { previewScheme, applyScheme, listSchemes } from '../schemes.js';
-import { createDashboardActions } from '../routes.js';
-import { buildCatalog, matchModel, estimateCostFromMatch } from '../pricing.js';
+import { createDashboardActions, mountRoutes } from '../routes.js';
+import { buildCatalog, matchModel, estimateCostFromMatch, loadPriceCatalog, writeCachedCatalog, readCachedCatalog } from '../pricing.js';
 import { crossCheckModels } from '../cross-check.js';
+import { listActionsForCliItem, probeIntegrationContract, executeIntegrationAction, checkBudgetWatchGrantCompatibility } from '../compatibility.js';
+import { collectSuggestions } from '../suggestions.js';
 
 let pass = 0; let fail = 0;
 function check(name, condition, detail) {
@@ -53,6 +56,25 @@ const cfg = createConfigState({}, env);
 check('config defaults', cfg.config.displayCurrency === 'CNY' && cfg.config.conversionPolicy === 'estimate');
 check('config set valid', cfg.set('cnyPerUsd', 7.5).ok === true && cfg.config.cnyPerUsd === 7.5);
 check('config set invalid rejected', cfg.set('displayCurrency', 'EUR').ok === false);
+check('config describe exposes range and effect metadata', cfg.describe().keys.every((item) => typeof item.range === 'string' && item.range.length > 0 && typeof item.effect === 'string' && item.effect.length > 0));
+check('config validates pricing cache, timeout and cross-check threshold keys', cfg.set('pricingCacheTtlMs', 3600000).ok === true && cfg.set('pricingCacheTtlMs', 1).ok === false && cfg.set('pricingFetchTimeoutMs', 5000).ok === true && cfg.set('crossCheckDeltaPct', 25).ok === true && cfg.set('crossCheckDeltaPct', 0).ok === false && cfg.describe().keys.find((item) => item.key === 'crossCheckDeltaPct').value === 25);
+const fakeWeb = { handlers: {}, register(def) { this.handlers[def.path] = def.handler; return () => {}; } };
+let configSetCalled = 0;
+const fakeActions = { overview: async () => ({ ok: true }), preview: async () => ({ ok: true }), apply: async () => ({ ok: true }), runAction: async () => ({ ok: true }), probe: async () => ({ ok: true }), configList: () => ({ ok: true }), configSet: () => { configSetCalled += 1; return { ok: true }; }, grantBudget: async () => ({ ok: true }) };
+mountRoutes(fakeWeb, fakeActions);
+const callRoute = async (routePath, { method = 'POST', headers = {}, body = '{}' } = {}) => {
+  const request = new EventEmitter();
+  request.method = method; request.headers = headers; request.url = routePath; request.destroy = () => {};
+  const response = { status: 0, body: '', writeHead(status) { this.status = status; }, end(chunk) { this.body = String(chunk || ''); } };
+  const pending = fakeWeb.handlers[routePath](request, response);
+  request.emit('data', Buffer.from(body)); request.emit('end');
+  await pending;
+  return { status: response.status, body: response.body };
+};
+const crossOriginConfig = await callRoute('/budget-officer/api/config', { headers: { origin: 'http://evil.example', host: '127.0.0.1:1234' }, body: JSON.stringify({ key: 'enabled', value: true }) });
+const nullOriginConfig = await callRoute('/budget-officer/api/config', { headers: { origin: 'null', host: '127.0.0.1:1234' }, body: JSON.stringify({ key: 'enabled', value: true }) });
+const sameOriginConfig = await callRoute('/budget-officer/api/config', { headers: { origin: 'http://127.0.0.1:1234', host: '127.0.0.1:1234' }, body: JSON.stringify({ key: 'enabled', value: true }) });
+check('POST routes reject cross-origin requests and accept same-origin', crossOriginConfig.status === 403 && nullOriginConfig.status === 403 && sameOriginConfig.status === 200 && configSetCalled === 1, JSON.stringify({ crossOriginConfig, nullOriginConfig, sameOriginConfig, configSetCalled }));
 
 const catalog = buildCatalog({ deepseek: { name: 'DeepSeek', models: { 'deepseek-flash': { id: 'deepseek-flash', name: 'DeepSeek Flash', cost: { input: 0.28, output: 0.42, cache_read: 0.028, cache_write: 0.28 } } } } });
 check('pricing catalog builds', catalog.length === 1);
@@ -60,6 +82,39 @@ const matched = matchModel('deepseek-account', 'deepseek-flash', catalog);
 check('pricing model match', matched && matched.providerId === 'deepseek' && matched.confidence === 'high');
 const estimated = estimateCostFromMatch({ inputTokens: 1000, outputTokens: 200, cacheReadTokens: 300 }, matched, { cnyPerUsd: 7.2 });
 check('pricing estimate positive', estimated && estimated.cny > 0);
+const zeroCacheMatch = { cost: { input: 3, output: 15, cacheRead: 0, cacheWrite: 0 }, confidence: 'high' };
+const zeroCacheEstimate = estimateCostFromMatch({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 1000000, cacheWriteTokens: 1000000 }, zeroCacheMatch, { cnyPerUsd: 7.2 });
+check('explicit zero cache prices stay zero instead of falling back to input price', zeroCacheEstimate && Math.abs(zeroCacheEstimate.usd) < 1e-12);
+const missingCacheMatch = { cost: { input: 3, output: 15 }, confidence: 'high' };
+const missingCacheEstimate = estimateCostFromMatch({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 1000000, cacheWriteTokens: 1000000 }, missingCacheMatch, { cnyPerUsd: 7.2 });
+check('missing cache prices fall back to input price', missingCacheEstimate && Math.abs(missingCacheEstimate.usd - 6) < 1e-12);
+const builtMissingCache = buildCatalog({ google: { name: 'Google', models: { 'm-missing': { id: 'm-missing', name: 'M Missing', cost: { input: 3, output: 15 } } } } });
+const builtZeroCache = buildCatalog({ google: { name: 'Google', models: { 'm-zero': { id: 'm-zero', name: 'M Zero', cost: { input: 3, output: 15, cache_read: 0, cache_write: 0 } } } } });
+check('buildCatalog preserves missing cache prices as null and explicit zero as zero', builtMissingCache[0].cost.cacheRead === null && builtMissingCache[0].cost.cacheWrite === null && builtZeroCache[0].cost.cacheRead === 0 && builtZeroCache[0].cost.cacheWrite === 0 && estimateCostFromMatch({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 1000000 }, builtMissingCache[0], { cnyPerUsd: 7.2 }).usd === 3 && estimateCostFromMatch({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 1000000 }, builtZeroCache[0], { cnyPerUsd: 7.2 }).usd === 0);
+const homePrice = path.join(root, 'home-price');
+const priceEnv = { DSH_HOME: homePrice };
+writeCachedCatalog(priceEnv, catalog);
+const priceCacheFile = path.join(homePrice, 'budget-officer', 'models-dev-cache.json');
+fs.writeFileSync(priceCacheFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(priceCacheFile, 'utf8')), fetchedAt: 1 }));
+const originalFetch = globalThis.fetch;
+try {
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
+  const emptyCatalogResult = await loadPriceCatalog({ env: priceEnv, config: { enableModelsDev: true }, allowFetch: true });
+  check('empty price catalog preserves cached entries and reports error', emptyCatalogResult.available === true && emptyCatalogResult.source === 'cache-fallback' && emptyCatalogResult.entries.length === 1 && emptyCatalogResult.error === 'empty price catalog' && readCachedCatalog(priceEnv).entries.length === 1);
+  globalThis.fetch = async () => { throw new Error('offline boom'); };
+  const failedCatalogResult = await loadPriceCatalog({ env: priceEnv, config: { enableModelsDev: true }, allowFetch: true });
+  check('price catalog fetch failure falls back to stale cache with error', failedCatalogResult.available === true && failedCatalogResult.source === 'cache-fallback' && failedCatalogResult.stale === true && failedCatalogResult.error === 'offline boom' && failedCatalogResult.entries.length === 1);
+} finally { globalThis.fetch = originalFetch; }
+const homePriceTtl = path.join(root, 'home-price-ttl');
+const priceTtlEnv = { DSH_HOME: homePriceTtl };
+writeCachedCatalog(priceTtlEnv, catalog);
+try {
+  let ttlFetchCalls = 0;
+  globalThis.fetch = async () => { ttlFetchCalls += 1; return { ok: true, json: async () => ({ google: { name: 'Google', models: { 'gemini-4-neon': { id: 'gemini-4-neon', name: 'Gemini 4 Neon', cost: { input: 3, output: 15, cache_read: 0.15 } } } } }) }; };
+  const cachedByDefault = await loadPriceCatalog({ env: priceTtlEnv, config: { enableModelsDev: true }, allowFetch: true });
+  const refreshedByTtl = await loadPriceCatalog({ env: priceTtlEnv, config: { enableModelsDev: true, pricingCacheTtlMs: 1 }, allowFetch: true });
+  check('pricingCacheTtlMs config changes cache freshness behavior', cachedByDefault.source === 'cache' && refreshedByTtl.source === 'network' && ttlFetchCalls === 1 && refreshedByTtl.entries.length === 1, JSON.stringify({ cachedByDefault, refreshedByTtl, ttlFetchCalls }));
+} finally { globalThis.fetch = originalFetch; }
 const unmatched = crossCheckModels([{ provider: 'unknown', model: 'mystery-model', tokens: 100, cost: 0, inputTokens: 100 }], catalog, { cnyPerUsd: 7.2 });
 check('unmatched marked insufficient', unmatched.models[0].crossCheck === 'insufficient');
 const missing = crossCheckModels([{ provider: 'deepseek', model: 'deepseek-flash', tokens: 1500, cost: 0, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 300 }], catalog, { cnyPerUsd: 7.2 });
@@ -84,6 +139,10 @@ const ambiguousCatalog = buildCatalog({
   'tencent-tokenhub': { name: 'Tencent TokenHub', models: { hy4: { id: 'hy4', name: 'HY4', cost: { input: 0.834, output: 2.5 } } } },
 });
 check('ambiguous provider brand rejected', matchModel('tencent-hy4', 'Hy4', ambiguousCatalog) === null);
+const deltaStrict = crossCheckModels([{ provider: 'deepseek', model: 'deepseek-flash', tokens: 1500, cost: 0, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 300 }], catalog, { cnyPerUsd: 7.2 });
+const looseEstimate = estimateCostFromMatch({ inputTokens: 1000, outputTokens: 200, cacheReadTokens: 300 }, matched, { cnyPerUsd: 7.2 }).cny;
+const strictRow = crossCheckModels([{ provider: 'deepseek', model: 'deepseek-flash', tokens: 1500, cost: looseEstimate * 1.2, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 300 }], catalog, { cnyPerUsd: 7.2, crossCheckDeltaPct: 5 });
+check('crossCheckDeltaPct config changes divergence threshold behavior', deltaStrict.models[0].crossCheck === 'supplemented' && strictRow.models[0].crossCheck === 'divergent');
 
 const collected = await collectAdapters({ env, config, priceCatalog: catalog });
 const bw = collected.data['budget-watch'];
@@ -93,10 +152,11 @@ check('budget-watch summary', bw.summary.sessions === 2 && bw.summary.totalGrant
 const cm = collected.data['dsh-cost-meter'];
 check('cost-meter ledger parsed', cm.available === true && cm.usage.totalTokens === 1500 && Math.abs(cm.usage.totalCostCny - 0.00268128) < 1e-6, JSON.stringify(cm.usage));
 check('cost-meter model cross-check', cm.usage.topModels.length === 1 && cm.usage.topModels[0].crossCheck === 'verified', JSON.stringify(cm.usage.topModels[0]));
-check('adapter supported set is slim', collected.adapters.length === 4 && compiledIds(collected).join(',') === 'dsh-cost-meter,budget-watch,dsh-gemini-quota,dsh-os-quota');
+check('adapter supported set is slim', collected.adapters.length === 3 && compiledIds(collected).join(',') === 'dsh-cost-meter,budget-watch,dsh-os-quota');
 check('dsh-context not claimed as standalone linkage', !collected.adapters.some((a) => a.id === 'dsh-context') && collected.data['dsh-context'] === undefined);
-check('adapter probe installed flags', collected.adapters.find((a) => a.id === 'dsh-cost-meter').installed === true && collected.adapters.find((a) => a.id === 'dsh-gemini-quota').installed === false);
-check('suggestions are standalone only', collected.suggestions.every((s) => !collected.adapters.some((a) => a.id === s.id)) && collected.suggestions.some((s) => s.id === 'dsh-cost-gate'));
+check('adapter probe installed flags', collected.adapters.find((a) => a.id === 'dsh-cost-meter').installed === true && collected.adapters.find((a) => a.id === 'dsh-os-quota').installed === false && collected.adapters.find((a) => a.id === 'dsh-os-quota').compatibility === 'unverified');
+check('suggestions are standalone only and prerelease screened out', collected.suggestions.every((s) => !collected.adapters.some((a) => a.id === s.id) && typeof s.installed === 'boolean') && collected.suggestions.some((s) => s.id === 'dsh-cost-gate') && moreThanOneSuggestion(collected) && !collected.suggestions.some((s) => s.id === 'budget-governor'));
+function moreThanOneSuggestion(c) { return c.suggestions.length === 3; }
 const stubState = { balance: { status: 'ok', totalBalance: 12.5, currency: 'CNY' }, codingPlans: { qwen: { enabled: false, status: 'off', message: '' }, zai: { enabled: true, status: 'ok', windows: { five: { text: '90%' } }, message: '' } }, gatewayQuotas: [] };
 const withMeter = await collectAdapters({ env, config, priceCatalog: catalog, serviceProbe: (name) => name === 'costMeter' ? { getState: async () => stubState } : undefined });
 const cm2 = withMeter.data['dsh-cost-meter'];
@@ -107,17 +167,25 @@ check('antigravity missing source reason', cm2.plans.some((p) => p.provider === 
 check('quota diagnostics', cm2.quota.source === 'costMeter.getState' && cm2.quota.available === true);
 check('cli checklist marks qwen disabled', cm2.cliChecklist.some((i) => i.key === 'qwen' && i.state === 'disabled' && i.commands.includes('qianwen auth login')));
 check('cli checklist marks antigravity unconfigured', cm2.cliChecklist.some((i) => i.key === 'antigravity' && i.state === 'unconfigured'));
-let opened = null;
-let legacyToolsCalled = false;
-const stubAgent = { sessionId: 's1', session: { header: { origin: 'main', cwd: '/work' } } };
-const stubTerminals = { async spawn(owner, request, signal) { opened = { owner, request, signal }; return { sessionId: 'term-1', name: request.name, type: request.type }; } };
-const actions2 = createDashboardActions({ state: createConfigState({}, env), envProvider: () => env, serviceProbe: (name) => name === 'agents' ? { list: () => [stubAgent], get: () => undefined } : name === 'terminals' ? stubTerminals : name === 'workingDirectory' ? { ensure: async () => '/work' } : name === 'tools' ? { execute: async () => { legacyToolsCalled = true; throw new Error('unsafe path used'); } } : undefined });
-const openedRes = await actions2.openCliTerminal({ key: 'qwen' });
-check('openCliTerminal spawns through terminals service, never tools.execute', openedRes.ok === true && opened && opened.owner === stubAgent && opened.request.type === 'shell' && opened.request.name === '预算官 CLI · qwen' && opened.request.cwd === '/work' && legacyToolsCalled === false && openedRes.terminalId === 'term-1' && openedRes.sessionId === 's1');
-let unsafeFallbackCalled = false;
-const actionsNoTerminals = createDashboardActions({ state: createConfigState({}, env), envProvider: () => env, serviceProbe: (name) => name === 'agents' ? { list: () => [stubAgent], get: () => undefined } : name === 'tools' ? { execute: async () => { unsafeFallbackCalled = true; return { results: [] }; } } : undefined });
-const refusedRes = await actionsNoTerminals.openCliTerminal({ key: 'qwen' });
-check('openCliTerminal refuses unsafe tools.execute fallback when terminals service is absent', refusedRes.ok === false && unsafeFallbackCalled === false && /terminals service unavailable/.test(refusedRes.error));
+const qwenReadyState = { balance: { status: 'ok', totalBalance: 0, currency: 'CNY' }, codingPlans: { qwen: { enabled: true, status: 'ok', message: '', windows: { five: { percent: 10, resetsAt: '2026-12-22T00:00:00.000Z', text: '已用 10%' }, weekly: { percent: 60, resetsAt: '2026-12-28T00:00:00.000Z', text: '已用 60%' }, monthlyCredits: { text: '本月剩余 40,596 / 45,000 Credits（估算）' } } } }, gatewayQuotas: [] };
+const withQwenReady = await collectAdapters({ env, config, priceCatalog: catalog, serviceProbe: (name) => name === 'costMeter' ? { getState: async () => qwenReadyState } : undefined });
+const qwenPlan = withQwenReady.data['dsh-cost-meter'].plans.find((p) => p.provider === 'qwen');
+check('enabled coding plan normalizes quota windows into unified buckets', qwenPlan && qwenPlan.enabled === true && qwenPlan.status === 'ok' && qwenPlan.windows === 3 && qwenPlan.windowDetails.length === 3 && qwenPlan.quotaBuckets.length === 3 && qwenPlan.quotaBuckets[0].window === '5h' && qwenPlan.quotaBuckets[0].remainingPercent === 90 && qwenPlan.quotaBuckets[0].resetTime === '2026-12-22T00:00:00.000Z' && qwenPlan.quotaBuckets[1].window === 'weekly' && qwenPlan.quotaBuckets[1].remainingPercent === 40 && qwenPlan.quotaBuckets[2].window === 'monthlyCredits' && qwenPlan.quotaBuckets[2].remainingPercent === 90 && qwenPlan.quotaBuckets[2].description.includes('40,596'));
+let lastCostPatch = null;
+const stubCostService = { getState: async () => stubState, updateConfig: async (patch) => { lastCostPatch = patch; return {}; } };
+const compatActions = createDashboardActions({ state: createConfigState({}, env), envProvider: () => env, serviceProbe: (name) => name === 'costMeter' ? stubCostService : undefined });
+const compatOverview = await compatActions.overview();
+const qwenItem = compatOverview.cliChecklist.find((item) => item.key === 'qwen');
+check('compat layer attaches available one-click action to qwen CLI item', qwenItem && Array.isArray(qwenItem.actions) && qwenItem.actions.length === 1 && qwenItem.actions[0].id === 'qwen-enable-cli' && qwenItem.actions[0].available === true && qwenItem.actions[0].rpc === '/budget-officer/api/action');
+const compatResult = await compatActions.runAction({ actionId: 'qwen-enable-cli' });
+check('compat action deploys qwen CLI config through costMeter.updateConfig', compatResult.ok === true && lastCostPatch && lastCostPatch.codingPlans && lastCostPatch.codingPlans.qwen && lastCostPatch.codingPlans.qwen.enabled === true && lastCostPatch.codingPlans.qwen.quotaSource === 'cli');
+const incompatibleActions = createDashboardActions({ state: createConfigState({}, env), envProvider: () => env, serviceProbe: (name) => name === 'costMeter' ? { getState: async () => stubState } : undefined });
+const incompatibleOverview = await incompatibleActions.overview();
+const qwenIncompatible = incompatibleOverview.cliChecklist.find((item) => item.key === 'qwen');
+check('compat layer marks incompatible linked plugin and refuses dispatch', qwenIncompatible && qwenIncompatible.actions[0].available === false && /missing method/.test(qwenIncompatible.actions[0].reason) && (await incompatibleActions.runAction({ actionId: 'qwen-enable-cli' })).ok === false);
+check('compat action rejects unknown actions and hides action when state ready', (await incompatibleActions.runAction({ actionId: 'no-such-action' })).ok === false && listActionsForCliItem({ key: 'qwen', state: 'ready' }, { serviceProbe: () => stubCostService }).length === 0 && probeIntegrationContract({ service: 'costMeter', requiredMethods: ['updateConfig'] }, () => stubCostService).compatible === true);
+check('budget-watch grant compatibility gate reflects installation and compatibility', checkBudgetWatchGrantCompatibility([{ id: 'budget-watch', installed: true, compatibility: 'compatible' }]).ok === true && checkBudgetWatchGrantCompatibility([{ id: 'budget-watch', installed: false }]).ok === false && checkBudgetWatchGrantCompatibility([{ id: 'budget-watch', installed: true, compatibility: 'incompatible' }]).ok === false);
+check('budget-watch grant compatibility gate rejects disabled adapter', checkBudgetWatchGrantCompatibility([{ id: 'budget-watch', installed: true, compatibility: 'compatible', enabled: false }]).ok === false);
 function compiledIds(c) { return c.adapters.map((a) => a.id); }
 
 const conv = convertBudget({ amount: 10, unit: 'CNY', targetUnit: 'weightedTokens', config });
@@ -138,9 +206,9 @@ const actions = createDashboardActions({ state, envProvider: () => env });
 const overview = await actions.overview();
 check('overview schema', overview.ok && overview.schema === 'dsh-budget-officer/overview@1');
 check('overview summary', overview.summary.budgetSessions === 2 && Math.abs(overview.summary.todayCostCny - 0.002793) < 1e-6, JSON.stringify(overview.summary));
-check('overview adapters count', overview.adapters.length === 4 && overview.summary.installedAdapters === 2);
+check('overview adapters count', overview.adapters.length === 3 && overview.summary.installedAdapters === 2);
 check('overview drops duplicated context linkage', overview.context === undefined && overview.summary.contextAvailable === undefined);
-check('overview anomalies', overview.anomalies.some((a) => a.id === 'budget-over'));
+check('overview anomalies', overview.anomalies.some((a) => a.id === 'budget-over' && a.source === 'budget-watch' && a.messageKey === 'anomalies.budgetOver' && a.params && a.params.count === 2));
 const archivedActions = createDashboardActions({ state, envProvider: () => env, serviceProbe: (name) => name === 'workspaceRegistry' ? { archivedSessionIds: ['session-over'], list: () => [] } : undefined });
 const archivedOverview = await archivedActions.overview();
 check('archived sessions hidden from budget records', archivedOverview.budgetWatch.records.length === 1 && archivedOverview.budgetWatch.records[0].sessionId === 'session-good' && archivedOverview.budgetWatch.filteredOut === 1 && archivedOverview.summary.budgetSessions === 1 && (archivedOverview.anomalies.find((a) => a.id === 'budget-over') || {}).count === 1);
@@ -206,6 +274,606 @@ check('used counts quota delta like budget-watch panel state', qRoot.usedWeighte
 check('budget-watch thresholds and remaining semantics exposed', overviewQuota.budgetWatch.caliber.budgetModel === 'per-session-overwrite' && overviewQuota.budgetWatch.caliber.thresholdsSource === 'settings' && qRoot.thresholds.length === 3 && qRoot.thresholds[0].ratio === 0.2 && qRoot.thresholds[0].atWeighted === 200000 && qRoot.thresholds[0].reached === true && qRoot.thresholds[1].reached === false && qRoot.thresholds[2].reached === false && qRoot.overThreshold === true && qRoot.overBudget === false);
 const overQuota = foldBudgetRecords([{ sessionId: 'session-x', usedWeighted: 1200, granted: 1000, updatedAt: '2026-12-21T00:00:00.000Z' }], { mode: FOLD_MODES.PASS_THROUGH, thresholds: [0.6, 1.0] });
 check('fold reports zero remaining and overage when over budget', overQuota.records[0].remaining === 0 && overQuota.records[0].overage === 200 && overQuota.records[0].thresholds.every((t) => t.reached) && overQuota.records[0].overBudget === true);
+// Funding amortization (资金核销) unit and adapter assertions.
+import { normalizeFundingPlans, computeFundingAmortization } from '../funding.js';
+import { runProbe, parseProbeBuckets, parseProbeUsage, pickProbeBucket, resolveProbeProvider, buildWindowsCommandLine, createDefaultCommandRunner } from '../probe.js';
+check('probe windows command quoting keeps spaced prompt as one argument', buildWindowsCommandLine('qianwen', ['chat', 'create', 'Reply with OK only. Do not use any tools.', '--max-tokens', '16']) === 'qianwen chat create "Reply with OK only. Do not use any tools." --max-tokens 16');
+if (process.platform === 'win32') {
+  const shim = path.join(root, 'fake-cli.cmd');
+  fs.writeFileSync(shim, '@echo off\r\necho %~1^|%*\r\n');
+  const shimResult = await createDefaultCommandRunner({ config: {} })(shim, ['hello world', '--max-tokens', '16'], { timeoutMs: 10000 });
+  check('probe default runner executes windows cmd shim with spaced args unsplit', shimResult.ok === true && shimResult.stdout.trim() === 'hello world|"hello world" --max-tokens 16', JSON.stringify(shimResult));
+}
+const geminiPlan = [{ name: 'Gemini 套餐', price: 20, currency: 'USD', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 7, providerPrefixes: ['antigravity'], modelPrefixes: ['gemini'] }];
+const normalizedGemini = normalizeFundingPlans(geminiPlan);
+check('funding plan normalization defaults and cycle days', normalizedGemini.length === 1 && normalizedGemini[0].cycleDays === 30 && normalizedGemini[0].endAt === '2026-12-30' && normalizedGemini[0].shared === false && !('defaultUsedPct' in normalizedGemini[0]) && normalizeFundingPlans([{ name: 'x', price: 0, startAt: '2026-12-01' }]).length === 0);
+const fundDays = [{ day: '2026-12-03', planEquivalentCny: 18, models: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 18, planEquivalentCny: 18 }, { provider: 'deepseek', model: 'deepseek-flash', costCny: 999, planEquivalentCny: 999 }] }, { day: '2026-12-04', planEquivalentCny: 999, models: [{ provider: 'deepseek', model: 'deepseek-flash', costCny: 999, planEquivalentCny: 999 }] }];
+const fundNoPct = computeFundingAmortization({ plans: geminiPlan, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-31' });
+check('uncalibrated closed windows book scheduled only without assumed self-use', fundNoPct.totalAllocationCny === 144 && fundNoPct.totalSelfAmortizedCny === 0 && Math.abs(fundNoPct.totalScheduledCny - 144) < 1e-9 && fundNoPct.totalAssumedCny === 0 && !fundNoPct.days['2026-12-03'].assumedModels.some((m) => m.model === 'gemini-2.5-pro') && fundNoPct.days['2026-12-03'].assumedSelfCny === 0 && !fundNoPct.days['2026-12-03'].amortizedModels.some((m) => m.model === 'gemini-2.5-pro') && Math.abs(fundNoPct.days['2026-12-03'].amortizedSelfCny - 999) < 1e-9 && Math.abs((fundNoPct.days['2026-12-07'].scheduledBlocks[0] || {}).costCny - 33.6) < 1e-9 && fundNoPct.plans[0].usedPctSources.includes('uncalibrated') && !fundNoPct.plans[0].usedPctSources.includes('cash-cap') && fundNoPct.plans[0].effectiveDiscount === null);
+const fundCurrent = computeFundingAmortization({ plans: geminiPlan, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-03', currentUsedPctByPlan: { 'Gemini 套餐': 40 } });
+check('uncalibrated open current window assumes allocation times consumed ratio', Math.abs(fundCurrent.totalAssumedCny - 13.44) < 1e-9 && Math.abs((fundCurrent.days['2026-12-03'].assumedModels[0] || {}).costCny - 13.44) < 1e-9 && fundCurrent.totalSelfAmortizedCny === 0 && fundCurrent.totalScheduledCny === 0 && Math.abs(fundCurrent.plans[0].assumedUsedPct - 40) < 1e-9);
+const capHighDays = [{ day: '2026-12-03', models: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 100 }] }];
+const capHigh = computeFundingAmortization({ plans: geminiPlan, days: capHighDays, cnyPerUsd: 7.2, today: '2026-12-03', currentUsedPctByPlan: { 'Gemini 套餐': 100 } });
+check('uncalibrated high-usage open window assumes window allocation only', Math.abs(capHigh.totalSelfAmortizedCny) < 1e-9 && Math.abs(capHigh.totalAssumedCny - 33.6) < 1e-9 && Math.abs((capHigh.days['2026-12-03'].assumedModels[0] || {}).costCny - 33.6) < 1e-9 && capHigh.days['2026-12-03'].amortizedModels.length === 0 && capHigh.totalScheduledCny === 0);
+const rotationHighDays = [{ day: '2026-12-21', models: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 100 }] }];
+const rotationHigh = computeFundingAmortization({ plans: geminiPlan, days: rotationHighDays, cnyPerUsd: 7.2, today: '2026-12-21' });
+check('uncalibrated rotation-day high usage still books the whole window scheduled block (12-21 regression)', rotationHigh.days['2026-12-21'] && Math.abs((rotationHigh.days['2026-12-21'].scheduledBlocks[0] || {}).costCny - 33.6) < 1e-9 && Math.abs(rotationHigh.days['2026-12-21'].amortizedScheduledCny - 33.6) < 1e-9 && rotationHigh.days['2026-12-21'].assumedSelfCny === 0 && rotationHigh.totalAssumedCny === 0 && Math.abs(rotationHigh.days['2026-12-21'].amortizedTotalCny - 33.6) < 1e-9 && rotationHigh.totalSelfAmortizedCny === 0);
+const tzPlan = [{ ...geminiPlan[0], refreshHour: 21 }];
+const tzEvents = [
+  { id: 'before-rotation', day: '2026-12-21', timestamp: new Date(2026, 11, 21, 14, 0).getTime(), provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 10 },
+  { id: 'after-rotation', day: '2026-12-21', timestamp: new Date(2026, 11, 21, 22, 57).getTime(), provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 50 },
+];
+const tzFund = computeFundingAmortization({ plans: tzPlan, days: [], cnyPerUsd: 7.2, today: '2026-12-22', events: tzEvents, currentUsedPctByPlan: { 'Gemini 套餐': 100 } });
+check('local rotation hour moves post-rotation usage into the new window while rendering on its calendar day', Math.abs(tzFund.days['2026-12-21'].assumedSelfCny - 33.6) < 1e-9 && Math.abs((tzFund.days['2026-12-21'].assumedModels[0] || {}).costCny - 33.6) < 1e-9 && Math.abs((tzFund.days['2026-12-21'].scheduledBlocks[0] || {}).costCny - 33.6) < 1e-9 && Math.abs((tzFund.days['2026-12-22'] || {}).assumedSelfCny || 0) < 1e-9 && tzFund.plans[0].refreshHour === 21 && !('timezoneOffsetMinutes' in tzFund.plans[0]), JSON.stringify({ d21: tzFund.days['2026-12-21'], d22: tzFund.days['2026-12-22'] }));
+const lateTodayEvents = [{ id: 'late-today', day: '2026-12-22', timestamp: new Date(2026, 11, 22, 23, 0).getTime(), provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 10 }];
+const lateTodayFund = computeFundingAmortization({ plans: [{ ...geminiPlan[0], refreshHour: 22 }], days: [], cnyPerUsd: 7.2, today: '2026-12-22', events: lateTodayEvents, currentUsedPctByPlan: { 'Gemini 套餐': 100 } });
+check('post-rotation usage on today still enters current window', Math.abs(lateTodayFund.days['2026-12-22'].assumedSelfCny - 33.6) < 1e-9 && Math.abs((lateTodayFund.days['2026-12-22'].assumedModels[0] || {}).costCny - 33.6) < 1e-9, JSON.stringify(lateTodayFund.days));
+const legacyDefault = computeFundingAmortization({ plans: [{ ...geminiPlan[0], defaultUsedPct: 50 }], days: fundDays, cnyPerUsd: 7.2, today: '2026-12-31' });
+check('legacy defaultUsedPct is ignored and treated as uncalibrated', legacyDefault.plans[0].usedPctSources.includes('uncalibrated') && legacyDefault.totalSelfAmortizedCny === 0 && legacyDefault.totalAssumedCny === 0 && Math.abs(legacyDefault.totalScheduledCny - 144) < 1e-9);
+const geminiPlanPct = [{ ...geminiPlan[0], shared: true, windowUsedPct: { '2026-12-01': 50 } }];
+const fundClosed = computeFundingAmortization({ plans: geminiPlanPct, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-31' });
+check('funding scales panel cost by discount, keeps pass-through models and books rotation block', Math.abs(fundClosed.totalAllocationCny - 144) < 1e-9 && Math.abs(fundClosed.totalSelfAmortizedCny - 16.8) < 1e-9 && Math.abs(fundClosed.totalScheduledCny - 127.2) < 1e-9 && Math.abs((fundClosed.days['2026-12-03'].amortizedModels.find((m) => m.model === 'gemini-2.5-pro') || {}).costCny - 16.8) < 1e-9 && Math.abs((fundClosed.days['2026-12-03'].amortizedModels.find((m) => m.model === 'deepseek-flash') || {}).costCny - 999) < 1e-9 && Math.abs((fundClosed.days['2026-12-07'].scheduledBlocks[0] || {}).costCny - 16.8) < 1e-9 && Math.abs(fundClosed.plans[0].effectiveDiscount - (18 - 16.8) / 18) < 1e-9);
+const geminiPlanWindow = [{ ...geminiPlan[0], shared: true, windowUsedPct: { '2026-12-01': 40 } }];
+const fundWindow = computeFundingAmortization({ plans: geminiPlanWindow, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-31' });
+check('funding window overrides take priority over default percentage', Math.abs(fundWindow.totalSelfAmortizedCny - 13.44) < 1e-9 && Math.abs((fundWindow.days['2026-12-03'].amortizedModels.find((m) => m.model === 'gemini-2.5-pro') || {}).costCny - 13.44) < 1e-9 && fundWindow.plans[0].usedPctSources.includes('window'));
+const fundOpen = computeFundingAmortization({ plans: geminiPlanPct, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-05' });
+check('funding real-time scaling keeps open window without scheduled block', Math.abs(fundOpen.totalSelfAmortizedCny - 16.8) < 1e-9 && fundOpen.totalScheduledCny === 0 && !fundOpen.days['2026-12-07']);
+const calPlan = [{ name: 'Token Plan', price: 120, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, quotaTotal: 3000, quotaValueCny: 0.1, providerPrefixes: ['example-plan-provider'], modelPrefixes: ['example-plan-model'] }];
+const calDays = [{ day: '2026-12-03', models: [{ provider: 'example-plan-provider', model: 'example-plan-model', costCny: 30 }] }];
+const calClosed = computeFundingAmortization({ plans: calPlan, days: calDays, cnyPerUsd: 7.2, today: '2026-12-31' });
+const calExpectedSelf = 120 * 0.1;
+check('quota calibration derives self-use percentage and discount rate', Math.abs(calExpectedSelf - 12) < 1e-9 && Math.abs(calClosed.totalSelfAmortizedCny - calExpectedSelf) < 1e-9 && Math.abs((calClosed.days['2026-12-03'].amortizedModels[0] || {}).costCny - calExpectedSelf) < 1e-9 && Math.abs(calClosed.plans[0].effectiveDiscount - (1 - 120 / 300)) < 1e-9 && calClosed.plans[0].usedPctSources.includes('quota-calibration'));
+const calOpen = computeFundingAmortization({ plans: calPlan, days: calDays, cnyPerUsd: 7.2, today: '2026-12-03' });
+check('quota calibration scales real-time in open window without scheduled block', Math.abs(calOpen.totalSelfAmortizedCny - calExpectedSelf) < 1e-9 && calOpen.totalScheduledCny === 0);
+const badCalPlan = [{ ...calPlan[0], quotaTotal: 100, quotaValueCny: 0.09 }];
+const badCal = computeFundingAmortization({ plans: badCalPlan, days: calDays, cnyPerUsd: 7.2, today: '2026-12-31' });
+check('calibration below window allocation is ignored and cannot swallow scheduled write-off', badCal.plans[0].usedPctSources.includes('uncalibrated') && badCal.totalSelfAmortizedCny === 0 && Math.abs(badCal.totalScheduledCny - 120) < 1e-9);
+const listedCatalog = buildCatalog({ google: { name: 'Google', models: { 'gemini-4-neon': { id: 'gemini-4-neon', name: 'Gemini 4 Neon', cost: { input: 3, output: 15, cache_read: 0.15, cache_write: 0 } } } } });
+const qpPlan = [{ ...geminiPlan[0], quotaTotal: 100, quotaValueCny: 1.2 }];
+const qpEvents = [{ id: 'qp1', day: '2026-12-03', timestamp: null, provider: 'antigravity', model: 'gemini-4-neon', costCny: 18, tokens: { input: 100000, output: 10000, cacheRead: 50000, cacheWrite: 0 } }];
+const qpFund = computeFundingAmortization({ plans: qpPlan, days: [], cnyPerUsd: 7.2, today: '2026-12-03', events: qpEvents, priceCatalog: listedCatalog });
+check('listed pricing catalog derives quota fraction and self amortization from tokens', qpFund.plans[0].usedPctSources.includes('quota-pricing') && Math.abs(qpFund.totalSelfAmortizedCny - 0.92232) < 1e-9 && Math.abs((qpFund.days['2026-12-03'].amortizedModels[0] || {}).costCny - 0.92232) < 1e-9, JSON.stringify(qpFund));
+const partialPricedCatalog = buildCatalog({ google: { name: 'Google', models: { 'other-model': { id: 'other-model', name: 'Other Model', cost: { input: 1, output: 1, cache_read: 0.1 } } } } });
+const partialPricedFund = computeFundingAmortization({ plans: qpPlan, days: [], cnyPerUsd: 7.2, today: '2026-12-03', events: qpEvents, priceCatalog: partialPricedCatalog });
+check('incomplete listed pricing falls back instead of undercounting quota fraction', partialPricedFund.plans[0].usedPctSources.includes('quota-calibration') && Math.abs(partialPricedFund.totalSelfAmortizedCny - 5.04) < 1e-9, JSON.stringify(partialPricedFund));
+const mixedTokenEvents = [...qpEvents, { id: 'qp2', day: '2026-12-03', timestamp: null, provider: 'antigravity', model: 'gemini-4-neon', costCny: 5 }];
+const mixedTokenFund = computeFundingAmortization({ plans: qpPlan, days: [], cnyPerUsd: 7.2, today: '2026-12-03', events: mixedTokenEvents, priceCatalog: listedCatalog });
+check('listed pricing requires every window event to carry priced tokens', mixedTokenFund.plans[0].usedPctSources.includes('quota-calibration') && !mixedTokenFund.plans[0].usedPctSources.includes('quota-pricing') && Math.abs(mixedTokenFund.totalSelfAmortizedCny - 6.44) < 1e-9, JSON.stringify(mixedTokenFund));
+const endDayLateEvents = [{ id: 'end-late', day: '2026-12-21', timestamp: new Date(2026, 11, 21, 23, 0).getTime(), provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 10 }];
+const endDayLateFund = computeFundingAmortization({ plans: [{ ...geminiPlan[0], refreshHour: 22 }], days: [], cnyPerUsd: 7.2, today: '2026-12-21', events: endDayLateEvents, currentUsedPctByPlan: { 'Gemini 套餐': 100 } });
+check('uncalibrated rotation-day post-hour usage is not swallowed from the next open window', Math.abs(((endDayLateFund.days['2026-12-21'] || {}).assumedSelfCny || 0) - 33.6) < 1e-9 && ((endDayLateFund.days['2026-12-21'].assumedModels || [])[0] || {}).model === 'gemini-2.5-pro', JSON.stringify(endDayLateFund));
+const noPlan = computeFundingAmortization({ plans: [], days: calDays, cnyPerUsd: 7.2, today: '2026-12-31' });
+check('no funding plans produces no amortized rows', noPlan.configured === false && Object.keys(noPlan.days).length === 0);
+const cfgFund = createConfigState({}, path.join(root, 'home-fundcfg'));
+check('fundingPlans config accepts valid plans and rejects invalid', cfgFund.set('fundingPlans', geminiPlanPct).ok === true && cfgFund.config.fundingPlans.length === 1 && cfgFund.config.fundingPlans[0].cycleDays === 30 && cfgFund.config.fundingPlans[0].shared === true && cfgFund.config.fundingPlans[0].windowUsedPct['2026-12-01'] === 50 && cfgFund.set('fundingPlans', [{ name: 'bad', price: -1, startAt: '2026-12-01' }]).ok === false && cfgFund.set('fundingPlans', 'nope').ok === false);
+check('fundingPlans config rejects invalid rotation hour', cfgFund.set('fundingPlans', [{ ...geminiPlan[0], refreshHour: 24 }]).ok === false && cfgFund.set('fundingPlans', [{ ...geminiPlan[0], refreshHour: -1 }]).ok === false && cfgFund.set('fundingPlans', [{ ...geminiPlan[0], refreshHour: 21 }]).ok === true);
+const homeFund = path.join(root, 'home-fund');
+const fundCmDir = path.join(homeFund, 'storages', 'cost-meter');
+fs.mkdirSync(fundCmDir, { recursive: true });
+fs.writeFileSync(path.join(fundCmDir, 'ledger.json'), JSON.stringify({
+  version: 1, config: {},
+  days: { [today]: { date: today, input: 100, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 1, apiCost: 0, sessions: [{ id: 'session-fund', title: 'fund', input: 100, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 1, apiCost: 0, byProviderModel: { 'antigravity:gemini-2.5-pro': { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 1, apiCost: 0 } } }] } },
+}));
+const envFund = { ...env, DSH_HOME: homeFund, DSH_BUDGET_OFFICER_OFFLINE: '1' };
+const fundState = createConfigState({ fundingPlans: [{ name: 'Gemini', price: 20, currency: 'USD', startAt: today, endAt: today, refreshDays: 1, shared: true, windowUsedPct: { [today]: 50 }, providerPrefixes: ['antigravity'], modelPrefixes: ['gemini'] }] }, envFund);
+const overviewFund = await createDashboardActions({ state: fundState, envProvider: () => envFund }).overview();
+const fundUsage = overviewFund.usage && overviewFund.usage.usage ? overviewFund.usage.usage : {};
+const fundDayRow = (fundUsage.daily || []).find((row) => row.day === today) || {};
+check('cost-meter adapter exposes daily funding amortization fields', fundUsage.funding && fundUsage.funding.configured === true && Math.abs(fundUsage.funding.totalAllocationCny - 144) < 1e-9 && Math.abs(fundUsage.funding.totalSelfAmortizedCny - 72) < 1e-9 && Math.abs(fundUsage.funding.totalScheduledCny - 72) < 1e-9 && Math.abs((fundDayRow.amortizedSelfCny || 0) - 72) < 1e-9 && Math.abs((fundDayRow.amortizedScheduledCny || 0) - 72) < 1e-9 && Math.abs((fundDayRow.amortizedModels[0] || {}).costCny - 72) < 1e-9 && Math.abs((fundDayRow.scheduledBlocks[0] || {}).costCny - 72) < 1e-9, JSON.stringify({ funding: fundUsage.funding }));
+const shiftDay = (n) => new Date(Date.parse(today + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const homeRot = path.join(root, 'home-rot');
+const rotDir = path.join(homeRot, 'storages', 'cost-meter');
+fs.mkdirSync(rotDir, { recursive: true });
+fs.writeFileSync(path.join(rotDir, 'ledger.json'), JSON.stringify({ version: 1, config: {}, days: { [today]: { date: today, input: 100, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 1, apiCost: 0, byProviderModel: { 'antigravity:gemini-2.5-pro': { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 1, apiCost: 0 } } } } }));
+const envRot = { ...env, DSH_HOME: homeRot, DSH_BUDGET_OFFICER_OFFLINE: '1' };
+const rotState = createConfigState({ fundingPlans: [{ name: 'Rot', price: 30, currency: 'CNY', startAt: shiftDay(-2), endAt: today, refreshDays: 1, providerPrefixes: ['antigravity'], modelPrefixes: ['gemini'] }] }, envRot);
+const overviewRot = await createDashboardActions({ state: rotState, envProvider: () => envRot }).overview();
+const rotRows = (overviewRot.usage && overviewRot.usage.usage && overviewRot.usage.usage.daily) || [];
+const rotPrev = rotRows.find((row) => row.day === shiftDay(-1)) || {};
+check('zero-call rotation day keeps scheduled recognition block in daily series', rotRows.some((row) => row.day === shiftDay(-1)) && (rotPrev.cost || 0) === 0 && Array.isArray(rotPrev.scheduledBlocks) && rotPrev.scheduledBlocks.length === 1 && Math.abs((rotPrev.scheduledBlocks[0] || {}).costCny - 10) < 1e-9 && Math.abs((rotPrev.amortizedScheduledCny || 0) - 10) < 1e-9);
+check('daily rows carry per-model cost for DNA bars', Array.isArray(fundDayRow.models) && fundDayRow.models.length === 1 && fundDayRow.models[0].model === 'gemini-2.5-pro' && Math.abs((fundDayRow.models[0].costCny || 0) - 7.2) < 1e-9 && Math.abs((fundDayRow.models[0].apiCostCny || 0) - 0) < 1e-9);
+// Manual probe (探测标定) fixtures: offline fake command outputs only.
+const agPayload = (weekly, fiveHour = 0.9) => ({ status: 'SUCCESS', command: { data: { groups: [{ name: 'Gemini', buckets: [{ id: '5h', window: '5h', remaining_fraction: fiveHour, reset_time: '2026-12-22T05:00:00Z' }, { id: 'weekly', window: 'weekly', remaining_fraction: weekly, reset_time: '2026-12-29T00:00:00Z' }] }] } } });
+const agBefore = agPayload(0.8);
+const agAfter = agPayload(0.76);
+const qwPayload = (usedPct) => ({ individual: { status: 'active', monthlyCredits: { usedPct, remainingPct: 100 - usedPct, resetTime: '2026-12-31T00:00:00Z' } } });
+function makeFakeCli(opts = {}) {
+  const log = []; let snap = 0; let sent = 0;
+  const run = async (command, args) => {
+    log.push({ command, args: args.slice() });
+    if (opts.missing) return { ok: false, missing: true, timedOut: false, code: null, stdout: '', stderr: 'not found' };
+    if (opts.auth) return { ok: false, missing: false, timedOut: false, code: 1, stdout: '', stderr: '401 unauthorized' };
+    if (args[0] === '--version') return { ok: true, missing: false, timedOut: false, code: 0, stdout: command + ' 1.2.3\n', stderr: '' };
+    if (args[0] === 'usage' || args[0] === 'subscription') {
+      if (opts.snapFail) return { ok: false, missing: false, timedOut: false, code: 1, stdout: '', stderr: 'usage failed' };
+      snap += 1;
+      const fallback = command === 'qianwen' ? (snap === 1 ? qwPayload(50) : qwPayload(55)) : (snap === 1 ? agBefore : agAfter);
+      return { ok: true, missing: false, timedOut: false, code: 0, stdout: JSON.stringify(opts.snapshots ? opts.snapshots[Math.min(snap - 1, opts.snapshots.length - 1)] : fallback), stderr: '' };
+    }
+    sent += 1;
+    if (opts.sendTimeout) return { ok: false, missing: false, timedOut: true, code: null, stdout: '', stderr: '' };
+    if (opts.sendFail) return { ok: false, missing: false, timedOut: false, code: 1, stdout: '', stderr: 'boom' };
+    return { ok: true, missing: false, timedOut: false, code: 0, stdout: JSON.stringify(opts.usage || { model: 'gemini-2.5-pro', usage: { input_tokens: 1000, output_tokens: 20 } }), stderr: '' };
+  };
+  return { run, log, sent: () => sent };
+}
+const agPlan = { name: 'Antigravity 7d', price: 20, currency: 'USD', startAt: '2026-12-01', refreshDays: 7, providerPrefixes: ['antigravity'], modelPrefixes: ['gemini'] };
+const qwPlan = { name: 'Qianwen 30d', price: 50, currency: 'CNY', startAt: '2026-12-01', refreshDays: 30, providerPrefixes: ['qianwen-token-plan'], modelPrefixes: ['deepseek'] };
+const fastSleep = async () => {};
+const agCli = makeFakeCli();
+const agResult = await runProbe({ config: {}, plan: agPlan, runCommand: agCli.run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe agy 7d bucket calibrates window value from usage cost', agResult.ok === true && agResult.provider === 'antigravity' && agResult.bucket === '7d' && Math.abs(agResult.deltaUsed - 0.04) < 1e-9 && agResult.costSource === 'usage' && Math.abs(agResult.windowValueCny - 50) < 1e-9 && agResult.quotaTotal === 100 && Math.abs(agResult.quotaValueCny - 0.5) < 1e-9 && agCli.sent() === 1 && agCli.log.some((c) => c.args[0] === 'usage' && c.args[1] === '--json') && agCli.log.some((c) => c.args[0] === '--print' && c.args.includes('--output-format') && c.args.includes('--model') && c.args.includes('gemini-4-neon-low') && !c.args.includes('--max-output-tokens')), JSON.stringify(agResult));
+const qwCli = makeFakeCli({ usage: { model: 'qwen-max', usage: { input_tokens: 500, output_tokens: 10 } } });
+const qwResult = await runProbe({ config: {}, plan: qwPlan, runCommand: qwCli.run, sleep: fastSleep, priceOf: async () => 4 });
+check('probe qianwen 30d bucket uses subscription status and chat create', qwResult.ok === true && qwResult.provider === 'qianwen' && qwResult.bucket === '30d' && Math.abs(qwResult.deltaUsed - 0.05) < 1e-9 && Math.abs(qwResult.windowValueCny - 80) < 1e-9 && Math.abs(qwResult.quotaValueCny - 0.8) < 1e-9 && qwCli.log.some((c) => c.args.join(' ') === 'subscription status --format json') && qwCli.log.some((c) => c.args[0] === 'chat' && c.args[1] === 'create' && c.args.includes('--format') && !c.args.includes('--message')), JSON.stringify(qwResult));
+const promptDetailUsage = parseProbeUsage(JSON.stringify({ usage: { prompt_tokens: 1500, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 1000 } } }));
+check('probe usage parses nested cached tokens and avoids prompt_tokens double count', promptDetailUsage && promptDetailUsage.tokens.inputTokens === 500 && promptDetailUsage.tokens.cacheReadTokens === 1000 && promptDetailUsage.tokens.outputTokens === 200, JSON.stringify(promptDetailUsage));
+const anthropicUsage = parseProbeUsage(JSON.stringify({ usage: { input_tokens: 1500, output_tokens: 200, cache_read_input_tokens: 1000 } }));
+check('probe usage keeps explicit input_tokens uncached alongside cache_read_input_tokens', anthropicUsage && anthropicUsage.tokens.inputTokens === 1500 && anthropicUsage.tokens.cacheReadTokens === 1000 && anthropicUsage.tokens.outputTokens === 200, JSON.stringify(anthropicUsage));
+const responsesDetailUsage = parseProbeUsage(JSON.stringify({ usage: { input_tokens: 1500, output_tokens: 200, input_tokens_details: { cached_tokens: 1000 } } }));
+check('probe usage de-duplicates nested input_tokens_details cached tokens', responsesDetailUsage && responsesDetailUsage.tokens.inputTokens === 500 && responsesDetailUsage.tokens.cacheReadTokens === 1000 && responsesDetailUsage.tokens.outputTokens === 200, JSON.stringify(responsesDetailUsage));
+check('probe qianwen bucket without resetTime is rejected', parseProbeBuckets(JSON.stringify({ individual: { monthlyCredits: { usedPct: 10 } } })).length === 0);
+check('probe parsers accept real agy nested groups and legacy normalized buckets', parseProbeBuckets(JSON.stringify(agBefore)).some((b) => b.name === '7d' && Math.abs(b.remainingFraction - 0.8) < 1e-9) && parseProbeBuckets(JSON.stringify({ buckets: [{ name: '30d', remainingFraction: 0.5, resetTime: 'R' }] }))[0].name === '30d');
+const missingResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli({ missing: true }).run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe rejects missing CLI with readable hint', missingResult.ok === false && missingResult.code === 'cli-missing' && /agy/.test(missingResult.message));
+const timeoutCli = makeFakeCli({ sendTimeout: true });
+const timeoutResult = await runProbe({ config: {}, plan: agPlan, runCommand: timeoutCli.run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe timeout is rejected and never retried', timeoutResult.ok === false && timeoutResult.code === 'timeout' && timeoutCli.sent() === 1);
+const authResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli({ auth: true }).run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe rejects auth failure', authResult.ok === false && authResult.code === 'auth-required');
+const noChangeBefore = { buckets: [{ name: '7d', remainingFraction: 0.8, resetTime: 'R' }] };
+const noChangeResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli({ snapshots: [noChangeBefore, { buckets: [{ name: '7d', remainingFraction: 0.8 - 1e-12, resetTime: 'R' }] }] }).run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe rejects delta at or below noise floor', noChangeResult.ok === false && noChangeResult.code === 'no-change');
+const implausibleResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli({ snapshots: [noChangeBefore, { buckets: [{ name: '7d', remainingFraction: 0.7, resetTime: 'R' }] }] }).run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe rejects window value below current window allocation', implausibleResult.ok === false && implausibleResult.code === 'implausible-calibration');
+const outlierPlan = { ...agPlan, quotaTotal: 100, quotaValueCny: 0.5 };
+const outlierResult = await runProbe({ config: {}, plan: outlierPlan, runCommand: makeFakeCli().run, sleep: fastSleep, priceOf: async () => 20 });
+check('probe rejects calibration outlier against existing valid calibration', outlierResult.ok === false && outlierResult.code === 'calibration-outlier');
+const tinyDeltaResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli({ snapshots: [noChangeBefore, { buckets: [{ name: '7d', remainingFraction: 0.7999998, resetTime: 'R' }] }] }).run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe accepts tiny high-precision quota delta above lowered noise floor', tinyDeltaResult.ok === true && Math.abs(tinyDeltaResult.deltaUsed - 2e-7) < 1e-12 && Math.abs(tinyDeltaResult.windowValueCny - 1e7) < 1e-3);
+const resetResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli({ snapshots: [noChangeBefore, { buckets: [{ name: '7d', remainingFraction: 0.7, resetTime: 'R2' }] }] }).run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe rejects a changed resetTime (bucket rolled over)', resetResult.ok === false && resetResult.code === 'reset-changed');
+const wrongBucketResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli({ snapshots: [{ buckets: [{ name: '5h', remainingFraction: 0.8, resetTime: 'R' }] }, { buckets: [{ name: '5h', remainingFraction: 0.7, resetTime: 'R' }] }] }).run, sleep: fastSleep, priceOf: async () => 2 });
+check('probe rejects when no bucket matches refresh days', wrongBucketResult.ok === false && wrongBucketResult.code === 'no-matching-bucket');
+const noCostResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli().run, sleep: fastSleep });
+check('probe rejects when cost cannot be computed', noCostResult.ok === false && noCostResult.code === 'cost-unavailable');
+let ledgerSeq = 0; const ledgers = [10, 40];
+const unconfirmedResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli().run, sleep: fastSleep, priceOf: async () => 2, ledgerSnapshot: async () => ledgers[ledgerSeq++] });
+check('probe rejects conflicting usage cost and ledger delta', unconfirmedResult.ok === false && unconfirmedResult.code === 'cost-unconfirmed');
+let zeroLedgerSeq = 0; const zeroLedgers = [10, 10];
+const zeroLedgerResult = await runProbe({ config: {}, plan: agPlan, runCommand: makeFakeCli().run, sleep: fastSleep, priceOf: async () => 2, ledgerSnapshot: async () => zeroLedgers[zeroLedgerSeq++] });
+check('probe ignores zero ledger delta instead of rejecting usage cost', zeroLedgerResult.ok === true && zeroLedgerResult.costSource === 'usage' && Math.abs(zeroLedgerResult.windowValueCny - 50) < 1e-9);
+const cfgProbe = createConfigState({}, path.join(root, 'home-probecfg'));
+const probeSetBad = cfgProbe.set('probe', { noiseFloor: 2 });
+const probeSetUnknown = cfgProbe.set('probe', { nope: 1 });
+const probeSetGood = cfgProbe.set('probe', { noiseFloor: 0.02, dailyLimit: 5, antigravityCli: 'fake-agy' });
+check('probe config rejects invalid values and merges valid overrides', probeSetBad.ok === false && probeSetUnknown.ok === false && probeSetGood.ok === true && cfgProbe.config.probe.noiseFloor === 0.02 && cfgProbe.config.probe.dailyLimit === 5 && cfgProbe.config.probe.antigravityCli === 'fake-agy' && cfgProbe.config.probe.timeoutMs === DEFAULTS.probe.timeoutMs);
+const cfgCli = makeFakeCli();
+const cfgProbeRun = await runProbe({ config: cfgProbe.config, plan: agPlan, runCommand: cfgCli.run, sleep: fastSleep, priceOf: async () => 2 });
+check('changing probe config changes CLI command used by runner', cfgProbeRun.ok === true && cfgCli.log[0].command === 'fake-agy');
+const cfgHalf = createConfigState({ fundingPlans: [{ name: 'Half', price: 10, currency: 'CNY', startAt: '2026-12-01', quotaTotal: 100 }] }, { DSH_HOME: path.join(root, 'home-halfcfg') });
+const halfSet = cfgHalf.set('fundingPlans', [{ name: 'Half', price: 10, currency: 'CNY', startAt: '2026-12-01', quotaValueCny: 0.5 }]);
+check('half-filled calibration is rejected by config validation', cfgHalf.config.fundingPlans.length === 0 && halfSet.ok === false && /quotaTotal and quotaValueCny/.test(halfSet.error));
+const homeProbe = path.join(root, 'home-probe');
+const envProbe = { ...env, DSH_HOME: homeProbe, DSH_BUDGET_OFFICER_OFFLINE: '1' };
+const basePlan = { name: 'Antigravity 7d', price: 20, currency: 'USD', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 7, providerPrefixes: ['antigravity'], modelPrefixes: ['gemini'] };
+const probeState = createConfigState({ fundingPlans: [basePlan], probe: { refreshWaitMs: 0, dailyLimit: 10 } }, envProbe);
+const probeDays = [{ day: '2026-12-16', models: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 50 }] }];
+const beforeProbeFunding = computeFundingAmortization({ plans: probeState.config.fundingPlans, days: probeDays, cnyPerUsd: 7.2, today: '2026-12-20' });
+const probeCli = makeFakeCli();
+const probeActions = createDashboardActions({ state: probeState, envProvider: () => envProbe, probeOptions: { runCommand: probeCli.run, sleep: fastSleep, priceOf: async () => 6.72, ledgerSnapshot: async () => null } });
+const firstProbe = await probeActions.probe({ planName: 'Antigravity 7d' });
+const afterPlans = probeState.config.fundingPlans;
+const afterProbeFunding = computeFundingAmortization({ plans: afterPlans, days: probeDays, cnyPerUsd: 7.2, today: '2026-12-20' });
+check('route probe success persists calibration and changes amortization output', firstProbe.ok === true && afterPlans.length === 1 && afterPlans[0].quotaTotal === 100 && Math.abs(afterPlans[0].quotaValueCny - 1.68) < 1e-9 && beforeProbeFunding.totalAssumedCny === 0 && beforeProbeFunding.totalSelfAmortizedCny === 0 && afterProbeFunding.totalAssumedCny === 0 && Math.abs(afterProbeFunding.totalSelfAmortizedCny - 10) < 1e-9 && afterProbeFunding.days['2026-12-16'].assumedModels.length === 0, JSON.stringify({ firstProbe, afterPlans, before: beforeProbeFunding.totalSelfAmortizedCny, after: afterProbeFunding.totalSelfAmortizedCny }));
+const persistedProbe = JSON.parse(fs.readFileSync(path.join(homeProbe, 'budget-officer', 'config.json'), 'utf8'));
+check('probe writes calibration through fundingPlans persistence', persistedProbe.fundingPlans && persistedProbe.fundingPlans[0].quotaTotal === 100 && Math.abs(persistedProbe.fundingPlans[0].quotaValueCny - 1.68) < 1e-9);
+check('probe history records attempts without prompt or credentials', Array.isArray(firstProbe.history) && firstProbe.history.length === 1 && firstProbe.history[0].ok === true && firstProbe.history[0].planName === 'Antigravity 7d' && !JSON.stringify(firstProbe.history).includes('minimalPrompt') && !JSON.stringify(firstProbe.history).includes('Reply with OK'));
+const slowCli = makeFakeCli();
+const slowActions = createDashboardActions({ state: probeState, envProvider: () => envProbe, probeOptions: { runCommand: async (c, a, o) => { await new Promise((r) => setTimeout(r, 5)); return slowCli.run(c, a, o); }, sleep: fastSleep, priceOf: async () => 6.72, ledgerSnapshot: async () => null } });
+const pendingProbe = slowActions.probe({ planName: 'Antigravity 7d' });
+const busyProbe = await slowActions.probe({ planName: 'Antigravity 7d' });
+const pendingProbeResult = await pendingProbe;
+check('probe is single-flight and rejects concurrent calls', busyProbe.ok === false && busyProbe.code === 'probe-busy' && pendingProbeResult.ok === true);
+const homeProbe2 = path.join(root, 'home-probe2');
+const envProbe2 = { ...env, DSH_HOME: homeProbe2, DSH_BUDGET_OFFICER_OFFLINE: '1' };
+const probeState2 = createConfigState({ fundingPlans: [basePlan] }, envProbe2);
+const missingActions = createDashboardActions({ state: probeState2, envProvider: () => envProbe2, probeOptions: { runCommand: makeFakeCli({ missing: true }).run, sleep: fastSleep, priceOf: async () => 6.72 } });
+const missingOutcome = await missingActions.probe({ planName: 'Antigravity 7d' });
+const overviewAfterMissing = await missingActions.overview();
+check('missing third-party CLI fails safely without corrupting plans or overview', missingOutcome.ok === false && missingOutcome.code === 'cli-missing' && probeState2.config.fundingPlans.length === 1 && probeState2.config.fundingPlans[0].quotaTotal === null && overviewAfterMissing.ok === true && Array.isArray(overviewAfterMissing.probeHistory) && overviewAfterMissing.probeHistory.length === 1);
+const homeProbe3 = path.join(root, 'home-probe3');
+const envProbe3 = { ...env, DSH_HOME: homeProbe3, DSH_BUDGET_OFFICER_OFFLINE: '1' };
+const probeState3 = createConfigState({ fundingPlans: [basePlan], probe: { refreshWaitMs: 0, dailyLimit: 1 } }, envProbe3);
+const missingActions3 = createDashboardActions({ state: probeState3, envProvider: () => envProbe3, probeOptions: { runCommand: makeFakeCli({ missing: true }).run, sleep: fastSleep, priceOf: async () => 6.72 } });
+const missingAgain1 = await missingActions3.probe({ planName: 'Antigravity 7d' });
+const missingAgain2 = await missingActions3.probe({ planName: 'Antigravity 7d' });
+const persistedProbeHistory = JSON.parse(fs.readFileSync(path.join(homeProbe3, 'budget-officer', 'probe-history.json'), 'utf8'));
+check('unsent probe failures persist without consuming daily limit', missingAgain1.code === 'cli-missing' && missingAgain2.code === 'cli-missing' && Array.isArray(persistedProbeHistory) && persistedProbeHistory.length === 2 && persistedProbeHistory.every((item) => item.sent === false && typeof item.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.day)), JSON.stringify(persistedProbeHistory));
+const agParsed = parseProbeBuckets(JSON.stringify(agBefore));
+check('probe helpers match buckets and providers', resolveProbeProvider(agPlan) === 'antigravity' && resolveProbeProvider(qwPlan) === 'qianwen' && agParsed.length === 2 && (pickProbeBucket(agParsed, 7, 1) || {}).name === '7d' && pickProbeBucket(agParsed, 30, 1) === null);
+// Family color allocation and DNA legend consistency.
+let clientExports = null;
+const fakeReact = {
+  createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+  useState: (initial) => [initial, () => {}],
+};
+globalThis.window = { __ModuleLoader__: { load: (spec) => { clientExports = spec.factory((name) => (name === 'react' ? fakeReact : {})); } } };
+await import(new URL('../client.js', import.meta.url).href);
+const internals = clientExports && clientExports.__internals;
+check('client exports color internals', Boolean(internals && typeof internals.buildModelColorMap === 'function' && typeof internals.DailyCostChart === 'function'));
+internals.setDisplayConfig({ displayCurrency: 'USD', cnyPerUsd: 7.2 });
+const usdText = internals.money(72, 'CNY');
+internals.setDisplayConfig({ displayCurrency: 'CNY', cnyPerUsd: 7.2 });
+check('displayCurrency config changes rendered money currency', usdText === '$10.00' && internals.money(72, 'CNY') === '¥72.00', JSON.stringify({ usdText, cnyText: internals.money(72, 'CNY') }));
+internals.setDisplayConfig({ displayCurrency: 'USD', cnyPerUsd: 7.2 });
+const usdChartJson = JSON.stringify(internals.DailyCostChart({ daily: [{ day: '2026-12-20', cost: 10, models: [{ model: 'deepseek-flash', costCny: 10 }] }], t: (key) => internals.zh[key] || key }));
+internals.setDisplayConfig({ displayCurrency: 'CNY', cnyPerUsd: 7.2 });
+check('chart header follows displayCurrency instead of hardcoding CNY', usdChartJson.includes('费用 (USD)'));
+const familyLabels = ['deepseek-v4.1-flash-1214', 'deepseek-flash', 'deepseek-v4-pro', 'gemini-2.5-pro', 'claude-sonnet-4'];
+const familyColors = internals.buildModelColorMap(familyLabels);
+const hueOf = (color) => { const m = /^hsl\(([^ ]+)/.exec(String(color || '')); return m ? Number(m[1]) : NaN; };
+const satOf = (color) => { const m = /^hsl\([^ ]+ ([0-9.]+)%/.exec(String(color || '')); return m ? Number(m[1]) : NaN; };
+const lightOf = (color) => { const m = /^hsl\([^ ]+ [0-9.]+% ([0-9.]+)%/.exec(String(color || '')); return m ? Number(m[1]) : NaN; };
+const deepseekHues = ['deepseek-v4.1-flash-1214', 'deepseek-flash', 'deepseek-v4-pro'].map((label) => hueOf(familyColors.get(label)));
+const deepseekKeys = ['deepseek-v4.1-flash-1214', 'deepseek-flash', 'deepseek-v4-pro'];
+check('same-family variants share hue and saturation, differ only by lightness ladder', new Set(deepseekHues).size === 1 && Number.isFinite(deepseekHues[0]) && new Set(deepseekKeys.map((label) => satOf(familyColors.get(label)))).size === 1 && new Set(deepseekKeys.map((label) => lightOf(familyColors.get(label)))).size === 3 && new Set(deepseekKeys.map((label) => familyColors.get(label))).size === 3, JSON.stringify([...familyColors]));
+check('different families get distinct hues', hueOf(familyColors.get('gemini-2.5-pro')) !== deepseekHues[0] && hueOf(familyColors.get('claude-sonnet-4')) !== deepseekHues[0] && hueOf(familyColors.get('gemini-2.5-pro')) !== hueOf(familyColors.get('claude-sonnet-4')));
+const reversedColors = internals.buildModelColorMap([...familyLabels].reverse());
+check('model colors stay stable regardless of input order', familyLabels.every((label) => familyColors.get(label) === reversedColors.get(label)));
+const chartDaily = [
+  { day: '2026-12-20', cost: 10, models: [{ model: 'deepseek-v4.1-flash-1214', costCny: 4 }, { model: 'deepseek-flash', costCny: 3 }, { model: 'gemini-2.5-pro', costCny: 3 }] },
+  { day: '2026-12-21', cost: 8, models: [{ model: 'deepseek-v4-pro', costCny: 2 }, { model: 'deepseek-v4.1-flash-1214', costCny: 6 }] },
+];
+const chartTree = internals.DailyCostChart({ daily: chartDaily, t: (key) => key });
+const nodes = [];
+const walkTree = (node) => {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { node.forEach(walkTree); return; }
+  if (node.props) nodes.push(node);
+  (node.children || []).forEach(walkTree);
+};
+walkTree(chartTree);
+const legendItems = nodes.filter((n) => String((n.props || {}).className || '').includes('bo-dna-legend-item'));
+const legendColors = new Map(legendItems.map((item) => {
+  const swatch = (item.children || []).find((child) => child && child.props && String(child.props.className || '').includes('bo-dna-swatch'));
+  const label = (item.children || []).find((child) => typeof child === 'string');
+  return [label, swatch && swatch.props.style && swatch.props.style.background];
+}));
+const segments = nodes.filter((n) => String((n.props || {}).className || '').includes('bo-dna-seg'));
+const segmentMatchesLegend = segments.length > 0 && segments.every((seg) => {
+  const title = String((seg.props || {}).title || '');
+  const label = [...legendColors.keys()].find((candidate) => title.includes(' · ' + candidate + ' '));
+  return Boolean(label) && seg.props.style.background === legendColors.get(label);
+});
+const dayOrder = new Map();
+for (const seg of segments) {
+  const title = String((seg.props || {}).title || '');
+  const day = title.split(' · ')[0];
+  const label = [...legendColors.keys()].find((candidate) => title.includes(' · ' + candidate + ' '));
+  if (!dayOrder.has(day)) dayOrder.set(day, []);
+  dayOrder.get(day).push(label);
+}
+const expectedOrder = (present) => [...legendColors.keys()].filter((label) => present.includes(label));
+const day1 = dayOrder.get('2026-12-20') || [];
+const day2 = dayOrder.get('2026-12-21') || [];
+check('DNA segment vertical order follows legend order top-down', JSON.stringify(day1) === JSON.stringify(expectedOrder(['deepseek-v4.1-flash-1214', 'deepseek-flash', 'gemini-2.5-pro'])) && JSON.stringify(day2) === JSON.stringify(expectedOrder(['deepseek-v4-pro', 'deepseek-v4.1-flash-1214'])), JSON.stringify({ day1, day2, legend: [...legendColors.keys()] }));
+check('DNA segments and legend share the same model colors across days', segmentMatchesLegend && legendColors.size === 4 && legendColors.get('deepseek-v4.1-flash-1214') === internals.buildModelColorMap(['deepseek-v4.1-flash-1214', 'deepseek-flash', 'deepseek-v4-pro', 'gemini-2.5-pro']).get('deepseek-v4.1-flash-1214'));
+const legendLabels = [...legendColors.keys()];
+const legendFamilies = legendLabels.map((label) => internals.modelFamilyOf({ model: label }));
+const familyRuns = legendFamilies.filter((family, index) => index === 0 || family !== legendFamilies[index - 1]);
+const amortDaily = [{ day: '2026-12-07', cost: 150, models: [{ model: 'gemini-2.5-pro', costCny: 100 }, { model: 'deepseek-flash', costCny: 50 }], amortizedModels: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 10, panelCostCny: 100, assumed: true }, { provider: 'deepseek', model: 'deepseek-flash', costCny: 50, panelCostCny: 50 }], scheduledBlocks: [{ planName: 'Google AI Pro', costCny: 5, kind: 'scheduled' }], amortizedSelfCny: 60, amortizedScheduledCny: 5, amortizedTotalCny: 65, assumedModels: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 12, assumed: true }], assumedSelfCny: 12 }];
+const originalUseState = fakeReact.useState;
+fakeReact.useState = (initial) => initial === 'ledger' ? ['amortized', () => {}] : [initial, () => {}];
+const amortTree = internals.DailyCostChart({ daily: amortDaily, t: (key) => internals.zh[key] || key });
+const amortJson = JSON.stringify(amortTree);
+check('DNA amortization caliber renders discounted, pass-through, assumed self-use and scheduled blocks', amortJson.includes('bo-dna-seg virtual') && amortJson.includes('repeating-linear-gradient') && amortJson.includes('已按期核销 · Google AI Pro') && amortJson.includes('假设自用 · gemini-2.5-pro') && amortJson.includes('核销口径') && !amortJson.includes('现金封顶') && !amortJson.includes('cash-cap') && amortJson.includes('flexGrow":"10"') && amortJson.includes('flexGrow":"50"') && amortJson.includes('flexGrow":"5"') && amortJson.includes('flexGrow":"12"'));
+check('DNA amortization legend and tooltip expose scheduled and assumed blocks', amortJson.includes('已按期核销（含他人使用与未用完额度）') && amortJson.includes('假设自用（未标定） ¥12.00'));
+const shortChartDaily = [
+  { day: '2026-12-21', amortizedModels: [], scheduledBlocks: [{ planName: 'P', costCny: 29.76 }], amortizedSelfCny: 0, amortizedScheduledCny: 29.76, amortizedTotalCny: 29.76 },
+  { day: '2026-12-22', amortizedModels: [{ model: 'deepseek-flash', costCny: 0.05 }, { model: 'deepseek-v4.1-flash-1214', costCny: 1.32 }, { model: 'gemini-4-neon', costCny: 0.26 }], amortizedSelfCny: 1.64, amortizedScheduledCny: 0, amortizedTotalCny: 1.64 },
+];
+const shortTree = internals.DailyCostChart({ daily: shortChartDaily, t: (key) => internals.zh[key] || key });
+const shortNodes = [];
+const walkShort = (node) => { if (!node || typeof node !== 'object') return; if (Array.isArray(node)) { node.forEach(walkShort); return; } if (node.props) shortNodes.push(node); (node.children || []).forEach(walkShort); };
+walkShort(shortTree);
+const shortSegs = shortNodes.filter((n) => String((n.props || {}).className || '').includes('bo-dna-seg') && String((n.props || {}).title || '').startsWith('2026-12-22'));
+check('short DNA bars shrink segment min-height instead of clipping the last model', shortSegs.length === 3 && shortSegs.every((n) => n.props.style && n.props.style.minHeight === '3px'), JSON.stringify(shortSegs.map((n) => n.props.style)));
+fakeReact.useState = (initial) => initial === 'ledger' ? ['amortized', () => {}] : (initial === true ? [false, () => {}] : [initial, () => {}]);
+const hiddenAmortTree = internals.DailyCostChart({ daily: amortDaily, t: (key) => internals.zh[key] || key });
+const hiddenAmortJson = JSON.stringify(hiddenAmortTree);
+check('hiding recognition blocks hides assumed and scheduled blocks but keeps real self-use', !hiddenAmortJson.includes('bo-dna-seg virtual') && !hiddenAmortJson.includes('假设自用 · gemini-2.5-pro') && hiddenAmortJson.includes('显示核销块') && hiddenAmortJson.includes('gemini-2.5-pro') && hiddenAmortJson.includes('flexGrow":"10"') && hiddenAmortJson.includes('flexGrow":"50"') && !hiddenAmortJson.includes('flexGrow":"5"') && !hiddenAmortJson.includes('flexGrow":"12"'));
+fakeReact.useState = originalUseState;
+check('legend groups same-family models together', legendLabels.length === 4 && familyRuns.length === new Set(legendFamilies).size && legendLabels.indexOf('deepseek-v4.1-flash-1214') >= 0 && Math.max(...['deepseek-v4.1-flash-1214', 'deepseek-flash', 'deepseek-v4-pro'].map((label) => legendLabels.indexOf(label))) - Math.min(...['deepseek-v4.1-flash-1214', 'deepseek-flash', 'deepseek-v4-pro'].map((label) => legendLabels.indexOf(label))) === 2, JSON.stringify(legendLabels));
+const fundingCards = internals.fundingPlansToCards([{ name: 'Gemini', price: 20, currency: 'USD', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 7, ratio: 1, providerPrefixes: ['antigravity'], modelPrefixes: ['gemini'] }]);
+const fundingBack = internals.fundingCardsToPlans(fundingCards);
+check('funding card editor converts plans to cards and back', fundingCards.length === 1 && fundingBack.length === 1 && fundingBack[0].name === 'Gemini' && fundingBack[0].price === 20 && fundingBack[0].currency === 'USD' && fundingBack[0].startAt === '2026-12-01' && fundingBack[0].endAt === '2026-12-30' && fundingBack[0].providerPrefixes[0] === 'antigravity' && fundingBack[0].modelPrefixes[0] === 'gemini');
+const fundingCustomCard = { ...internals.emptyFundingCard(), name: ' X ', price: '10', startAt: '2026-01-01', cycleDays: '15', refreshDays: '5', refreshHour: '21', shared: true, windowUsedPct: '{"2026-01-01":40}', quotaTotal: '3000', quotaValueCny: '0.1', providerPrefixes: 'OpenAI, gemini ', modelPrefixes: 'gpt-4, o1' };
+let invalidWindowRejected = false;
+try { internals.fundingCardsToPlans([{ ...internals.emptyFundingCard(), name: 'X', price: '1', startAt: '2026-01-01', windowUsedPct: '{bad' }], (key) => internals.zh[key] || key); } catch (error) { invalidWindowRejected = /JSON/.test(String(error.message)); }
+check('invalid windowUsedPct JSON is rejected instead of silently cleared', invalidWindowRejected);
+const fundingConverted = internals.fundingCardsToPlans([fundingCustomCard])[0];
+const parseM = internals.parseBudgetInput('1M');
+const parseK = internals.parseBudgetInput('500k');
+const parseCurrency = internals.parseBudgetInput('100 CNY');
+const parseMixed = internals.parseBudgetInput('1.5m weightedTokens');
+const parseBad = internals.parseBudgetInput('abc');
+check('budget amount input parses M/k suffix and explicit units', parseM.ok && parseM.amount === 1000000 && parseM.unit === null && parseK.ok && parseK.amount === 500000 && parseCurrency.ok && parseCurrency.amount === 100 && parseCurrency.unit === 'CNY' && parseMixed.ok && parseMixed.amount === 1500000 && parseMixed.unit === 'weightedTokens' && parseBad.ok === false);
+check('funding card conversion trims fields and splits prefix lists', fundingConverted.name === 'X' && fundingConverted.price === 10 && fundingConverted.cycleDays === 15 && fundingConverted.refreshDays === 5 && fundingConverted.refreshHour === 21 && !('timezoneOffsetMinutes' in fundingConverted) && fundingConverted.shared === true && !('defaultUsedPct' in fundingConverted) && fundingConverted.windowUsedPct['2026-01-01'] === 40 && fundingConverted.quotaTotal === 3000 && fundingConverted.quotaValueCny === 0.1 && fundingConverted.providerPrefixes.join(',') === 'openai,gemini' && fundingConverted.modelPrefixes.join(',') === 'gpt-4,o1' && !('endAt' in fundingConverted));
+const narrowSuggestions = await collectAdapters({ env, config: { ...config, watchedPlugins: ['dsh-token-cost-budget-limit-tokenlid'] }, priceCatalog: catalog });
+check('watchedPlugins config changes actual suggestions output', narrowSuggestions.suggestions.length === 1 && narrowSuggestions.suggestions[0].id === 'tokenlid');
+const homeSugg = path.join(root, 'home-sugg');
+const profileSugg = path.join(homeSugg, 'profiles', 'desktop');
+const gateDir = path.join(profileSugg, 'node_modules', 'dsh-cost-gate');
+fs.mkdirSync(gateDir, { recursive: true });
+fs.writeFileSync(path.join(gateDir, 'package.json'), JSON.stringify({ name: 'dsh-cost-gate', version: '0.2.0' }));
+fs.writeFileSync(path.join(profileSugg, 'package.json'), JSON.stringify({ name: 'test', dependencies: { 'dsh-cost-gate': '0.2.0' }, dsh: { profile: { bundles: ['dsh-cost-gate'] } } }));
+const suggInstalled = collectSuggestions({ env: { DSH_HOME: homeSugg, DSH_PROFILE_DIR: profileSugg }, watchedPlugins: ['dsh-cost-gate', 'dsh-budget-guard'] });
+check('installed suggestion stays listed with installed and enabled flags', suggInstalled.length === 2 && suggInstalled.find((s) => s.id === 'dsh-cost-gate').installed === true && suggInstalled.find((s) => s.id === 'dsh-cost-gate').enabled === true && suggInstalled.find((s) => s.id === 'dsh-budget-guard').installed === false);
+check('frontend footer and terminology align with security officer twin', internals.zh['panel.title'] === '预算监测官' && internals.en['panel.title'] === 'Budget Officer' && internals.zh['footer.updated'] === '数据时间 {time}' && internals.en['footer.updated'] === 'Data time {time}' && /dsh-context/.test(internals.zh['footer.ack']) && internals.zh['footer.mode'] === '额度 · 费用 · 预算控制' && internals.en['footer.mode'] === 'Quota · cost · budget control');
+const capTree = internals.IntegrationCapsule({ item: { id: 'dsh-os-quota', name: 'dsh-os-quota', installed: false, enabled: false, role: 'control', capabilities: ['admission'], surface: [], compatibility: 'unverified' }, t: (key) => internals.zh[key] || key });
+const capNodes = [];
+const collectNodes = (node) => {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { node.forEach(collectNodes); return; }
+  capNodes.push(node);
+  (node.children || []).forEach(collectNodes);
+};
+collectNodes(capTree);
+const capText = capNodes.flatMap((node) => (node.children || []).filter((child) => typeof child === 'string')).join('|');
+const bwCapsule = internals.IntegrationCapsule({ item: collected.adapters.find((a) => a.id === 'budget-watch'), t: (key) => internals.zh[key] || key });
+const bwNodes = [];
+const collectBw = (node) => { if (!node || typeof node !== 'object') return; if (Array.isArray(node)) { node.forEach(collectBw); return; } bwNodes.push(node); (node.children || []).forEach(collectBw); };
+collectBw(bwCapsule);
+check('budget-watch capsule keeps compatible badge', collected.adapters.find((a) => a.id === 'budget-watch').compatibility === 'compatible' && bwNodes.some((n) => n.props && String(n.props.className || '').includes('bo-int-state') && (n.children || []).includes('兼容')));
+check('integration capsule localizes role, state, compatibility and description', capNodes.some((n) => n.props && n.props.className === 'bo-int-state' && (n.children || []).includes('未安装')) && capNodes.some((n) => n.props && n.props.className === 'bo-int-state find' && (n.children || []).includes('待核验')) && capNodes.some((n) => n.props && n.props.className === 'bo-int-cap' && (n.children || []).includes('控制')) && capNodes.some((n) => n.props && n.props.className === 'bo-int-cap' && (n.children || []).includes('准入')) && capText.includes('功能：探测 dsh-os-quota') && capText.includes('联动：仅安装探测与方案预览'));
+const anomalyTree = internals.CollapsibleCard({ title: '异常工况', subtitle: '已触发阈值或方案告警的项。', count: 1, defaultOpen: true, children: { type: 'div', props: { className: 'anomaly-child' }, children: [] } });
+const anomalyNodes = [];
+collectNodes(anomalyTree);
+const agAnomalies = [{ id: 'plan-error:antigravity', level: 'info' }, { id: 'budget-over', level: 'warn' }];
+check('linked antigravity quota suppresses stale plan-error anomaly', internals.filterAnomalies(agAnomalies, true).length === 1 && internals.filterAnomalies(agAnomalies, true)[0].id === 'budget-over' && internals.filterAnomalies(agAnomalies, false).length === 2);
+check('anomalies render as an open collapsible card by default', anomalyNodesLength(anomalyTree) > 0 && JSON.stringify(anomalyTree).includes('bo-collapsible is-open') && JSON.stringify(anomalyTree).includes('异常工况'));
+function anomalyNodesLength(node) {
+  let n = 0;
+  const walk = (value) => {
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value)) { value.forEach(walk); return; }
+    n += 1;
+    (value.children || []).forEach(walk);
+  };
+  walk(node);
+  return n;
+}
+const homeNative = path.join(root, 'home-native-usage');
+const nativeDay = '2026-12-22';
+fs.mkdirSync(path.join(homeNative, 'storages', 'cost-meter'), { recursive: true });
+fs.mkdirSync(path.join(homeNative, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+fs.mkdirSync(path.join(homeNative, 'budget-officer'), { recursive: true });
+fs.writeFileSync(path.join(homeNative, 'storages', 'cost-meter', 'ledger.json'), JSON.stringify({ version: 1, config: {}, days: { [nativeDay]: { date: nativeDay, input: 999999, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 1, apiCost: 1, byProviderModel: { 'antigravity-native:gemini-4-neon': { input: 999999, output: 1, cacheRead: 0, cacheWrite: 0, calls: 1, cost: 1, apiCost: 1 } }, sessions: [{ id: 'sess-native', at: Date.parse(nativeDay + 'T04:00:00Z'), byProviderModel: { 'antigravity-native:gemini-4-neon': { input: 999999, output: 1, cacheRead: 0, cacheWrite: 0, calls: 1, cost: 1, apiCost: 1 } } }] } } }));
+fs.writeFileSync(path.join(homeNative, 'storages', 'session_projcache', 'sessions', 'sess-native.json'), JSON.stringify({ version: 7, record: { rows: { antigravityNativeUsage: { val: { totals: { uncachedInputTokens: 100000, outputTokens: 10000, cacheReadTokens: 50000, cacheWriteTokens: 0 }, hasUsage: true } } } } }));
+fs.writeFileSync(path.join(homeNative, 'budget-officer', 'quota-pricing.json'), JSON.stringify({ version: 1, models: { 'gemini-4-neon': { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } } }));
+const envNative = { ...env, DSH_HOME: homeNative, DSH_BUDGET_OFFICER_OFFLINE: '1' };
+const nativeCollected = await collectAdapters({ env: envNative, config: { fundingPlans: [{ name: 'Native', price: 100, currency: 'CNY', startAt: nativeDay, endAt: nativeDay, refreshDays: 1, quotaTotal: 100, quotaValueCny: 1.2, providerPrefixes: ['antigravity'], modelPrefixes: ['gemini'] }] }, priceCatalog: listedCatalog });
+const nativeDaily = (nativeCollected.data['dsh-cost-meter'] && nativeCollected.data['dsh-cost-meter'].usage && nativeCollected.data['dsh-cost-meter'].usage.daily) || [];
+const nativeRow = nativeDaily.find((row) => row.day === nativeDay) || {};
+check('antigravity ledger events prefer projection tokens and listed pricing over stale quota-pricing file', Math.abs((nativeRow.amortizedSelfCny || 0) - 2.745) < 1e-9 && Math.abs(((nativeRow.amortizedModels || [])[0] || {}).costCny - 2.745) < 1e-9, JSON.stringify(nativeRow));
+const multiCatalog = buildCatalog({ google: { name: 'Google', models: {
+  'gemini-4-neon': { id: 'gemini-4-neon', name: 'Gemini 4 Neon', cost: { input: 3, output: 15, cache_read: 0.15, cache_write: 0 } },
+  'gemini-4-pro': { id: 'gemini-4-pro', name: 'Gemini 4 Pro', cost: { input: 5, output: 20, cache_read: 0.25, cache_write: 0 } },
+} } });
+const homeMulti = path.join(root, 'home-multi-projection');
+fs.mkdirSync(path.join(homeMulti, 'storages', 'cost-meter'), { recursive: true });
+fs.mkdirSync(path.join(homeMulti, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+const multiDay = '2026-12-22';
+const multiBucket = (input, output, cacheRead, cost) => ({ input, output, cacheRead, cacheWrite: 0, reasoning: 0, calls: 1, cost, apiCost: cost });
+fs.writeFileSync(path.join(homeMulti, 'storages', 'cost-meter', 'ledger.json'), JSON.stringify({ version: 1, config: {}, days: { [multiDay]: { date: multiDay, input: 999999, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2, cost: 2, apiCost: 2, byProviderModel: { 'antigravity-native:gemini-4-neon': multiBucket(500, 5, 0, 1), 'antigravity-native:gemini-4-pro': multiBucket(400, 4, 0, 1) }, sessions: [{ id: 'sess-multi', at: Date.parse(multiDay + 'T04:00:00Z'), byProviderModel: { 'antigravity-native:gemini-4-neon': multiBucket(500, 5, 0, 1), 'antigravity-native:gemini-4-pro': multiBucket(400, 4, 0, 1) } }] } } }));
+fs.writeFileSync(path.join(homeMulti, 'storages', 'session_projcache', 'sessions', 'sess-multi.json'), JSON.stringify({ version: 7, record: { rows: {
+  antigravityNativeUsage: { val: { totals: { uncachedInputTokens: 3000, outputTokens: 300, cacheReadTokens: 1500, cacheWriteTokens: 0 }, hasUsage: true } },
+  antigravityNativeTurnUsage: { val: { entries: {
+    t1: { uncachedInputTokens: 1000, outputTokens: 100, cacheReadTokens: 500, cacheWriteTokens: 0, route: { provider: 'antigravity-native', model: 'gemini-4-neon' } },
+    t2: { uncachedInputTokens: 2000, outputTokens: 200, cacheReadTokens: 1000, cacheWriteTokens: 0, route: { provider: 'antigravity-native', model: 'gemini-4-pro' } },
+  } } },
+} } }));
+const multiCollected = await collectAdapters({ env: { ...env, DSH_HOME: homeMulti, DSH_BUDGET_OFFICER_OFFLINE: '1' }, config: {}, priceCatalog: multiCatalog });
+const multiUsage = multiCollected.data['dsh-cost-meter'].usage;
+const multiRow = (multiUsage.daily || []).find((row) => row.day === multiDay) || {};
+const neonRow = (multiRow.models || []).find((row) => row.model === 'gemini-4-neon') || {};
+const proRow = (multiRow.models || []).find((row) => row.model === 'gemini-4-pro') || {};
+const neonTop = (multiUsage.topModels || []).find((row) => row.model === 'gemini-4-neon') || {};
+const proTop = (multiUsage.topModels || []).find((row) => row.model === 'gemini-4-pro') || {};
+check('multi-model antigravity turn entries correct daily models, tokens, costs and topModels', multiUsage.antigravityProjection.turnEntrySessions === 1 && multiUsage.antigravityProjection.multiModelSessions === 1 && multiUsage.antigravityProjection.degraded === false && neonRow.tokens && Math.abs(neonRow.tokens.input - 1000) < 1e-9 && Math.abs(neonRow.tokens.cacheRead - 500) < 1e-9 && Math.abs(proRow.tokens.input - 2000) < 1e-9 && Math.abs(neonRow.costCny - 0.03294) < 1e-9 && Math.abs(proRow.costCny - 0.1026) < 1e-9 && Math.abs(multiRow.cost - 0.13554) < 1e-9 && neonTop.cacheReadTokens === 500 && proTop.inputTokens === 2000, JSON.stringify({ multiRow, ultra: multiUsage.antigravityProjection }));
+check('antigravity projected daily models do not leave duplicate zero ledger rows', (multiRow.models || []).filter((row) => row.model === 'gemini-4-neon').length === 1 && neonTop.crossCheck === 'verified', JSON.stringify(multiRow.models));
+const homeCross = path.join(root, 'home-cross-day');
+fs.mkdirSync(path.join(homeCross, 'storages', 'cost-meter'), { recursive: true });
+fs.mkdirSync(path.join(homeCross, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+const crossSession = (at, input) => ({ id: 'sess-cross', at, byProviderModel: { 'antigravity-native:gemini-4-neon': multiBucket(input, 0, 0, 1) } });
+fs.writeFileSync(path.join(homeCross, 'storages', 'cost-meter', 'ledger.json'), JSON.stringify({ version: 1, config: {}, days: {
+  '2026-12-21': { date: '2026-12-21', input: 100, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 1, apiCost: 1, byProviderModel: { 'antigravity-native:gemini-4-neon': multiBucket(100, 0, 0, 1) }, sessions: [crossSession(Date.parse('2026-12-21T04:00:00Z'), 100)] },
+  '2026-12-22': { date: '2026-12-22', input: 300, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 1, apiCost: 1, byProviderModel: { 'antigravity-native:gemini-4-neon': multiBucket(300, 0, 0, 1) }, sessions: [crossSession(Date.parse('2026-12-22T04:00:00Z'), 300)] },
+} }));
+fs.writeFileSync(path.join(homeCross, 'storages', 'session_projcache', 'sessions', 'sess-cross.json'), JSON.stringify({ version: 7, record: { rows: { antigravityNativeUsage: { val: { totals: { uncachedInputTokens: 1000, outputTokens: 500, cacheReadTokens: 200, cacheWriteTokens: 0 }, hasUsage: true } } } } }));
+const crossCollected = await collectAdapters({ env: { ...env, DSH_HOME: homeCross, DSH_BUDGET_OFFICER_OFFLINE: '1' }, config: {}, priceCatalog: listedCatalog });
+const crossUsage = crossCollected.data['dsh-cost-meter'].usage;
+const crossDay1 = (crossUsage.daily || []).find((row) => row.day === '2026-12-21') || {};
+const crossDay2 = (crossUsage.daily || []).find((row) => row.day === '2026-12-22') || {};
+const crossNeon1 = (crossDay1.models || []).find((row) => row.model === 'gemini-4-neon') || {};
+const crossNeon2 = (crossDay2.models || []).find((row) => row.model === 'gemini-4-neon') || {};
+const crossTop = (crossUsage.topModels || []).find((row) => row.model === 'gemini-4-neon') || {};
+check('cross-day projection totals allocate by ledger day weight without double counting', Math.abs(crossNeon1.tokens.input - 250) < 1e-9 && Math.abs(crossNeon1.tokens.output - 125) < 1e-9 && Math.abs(crossNeon2.tokens.input - 750) < 1e-9 && Math.abs(crossNeon2.tokens.cacheRead - 150) < 1e-9 && crossTop.inputTokens === 1000 && crossTop.outputTokens === 500 && crossTop.cacheReadTokens === 200 && crossUsage.totalTokens === 1700 && crossUsage.antigravityProjection.crossDaySessions === 1 && crossUsage.antigravityProjection.totalsSessions === 1, JSON.stringify({ crossDay1, crossDay2, crossUsage }));
+const homeFallback = path.join(root, 'home-projection-fallback');
+fs.mkdirSync(path.join(homeFallback, 'storages', 'cost-meter'), { recursive: true });
+fs.mkdirSync(path.join(homeFallback, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+const makeFallbackDay = (day, sessionId) => ({ date: day, input: 777, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: 0, apiCost: 0, byProviderModel: { 'antigravity-native:gemini-4-neon': multiBucket(777, 0, 0, 0) }, sessions: [{ id: sessionId, at: Date.parse(day + 'T04:00:00Z'), byProviderModel: { 'antigravity-native:gemini-4-neon': multiBucket(777, 0, 0, 0) } }] });
+fs.writeFileSync(path.join(homeFallback, 'storages', 'cost-meter', 'ledger.json'), JSON.stringify({ version: 1, config: {}, days: {
+  '2026-12-20': makeFallbackDay('2026-12-20', 'sess-missing'),
+  '2026-12-21': makeFallbackDay('2026-12-21', 'sess-corrupt'),
+  '2026-12-22': makeFallbackDay('2026-12-22', 'sess-zero-cost'),
+} }));
+fs.writeFileSync(path.join(homeFallback, 'storages', 'session_projcache', 'sessions', 'sess-corrupt.json'), '{ broken');
+fs.writeFileSync(path.join(homeFallback, 'storages', 'session_projcache', 'sessions', 'sess-zero-cost.json'), JSON.stringify({ version: 7, record: { rows: { antigravityNativeUsage: { val: { totals: { uncachedInputTokens: 1000, outputTokens: 100, cacheReadTokens: 500, cacheWriteTokens: 0 }, hasUsage: true } } } } }));
+const fallbackCollected = await collectAdapters({ env: { ...env, DSH_HOME: homeFallback, DSH_BUDGET_OFFICER_OFFLINE: '1' }, config: {}, priceCatalog: listedCatalog });
+const fallbackUsage = fallbackCollected.data['dsh-cost-meter'].usage;
+const fallbackDay20 = (fallbackUsage.daily || []).find((row) => row.day === '2026-12-20') || {};
+const fallbackDay22 = (fallbackUsage.daily || []).find((row) => row.day === '2026-12-22') || {};
+const zeroCostModel = (fallbackDay22.models || []).find((row) => row.model === 'gemini-4-neon') || {};
+check('missing and corrupt projections degrade explicitly while zero-cost projection still corrects cost', fallbackUsage.antigravityProjection.missingProjections === 1 && fallbackUsage.antigravityProjection.corruptProjections === 1 && fallbackUsage.antigravityProjection.projectedSessions === 1 && fallbackUsage.antigravityProjection.degraded === true && Math.abs(((fallbackDay20.models || [])[0] || {}).tokens.input - 777) < 1e-9 && Math.abs(zeroCostModel.tokens.input - 1000) < 1e-9 && Math.abs(zeroCostModel.tokens.cacheRead - 500) < 1e-9 && Math.abs(zeroCostModel.costCny - 0.03294) < 1e-9 && Math.abs(fallbackDay22.cost - 0.03294) < 1e-9, JSON.stringify({ fallbackUsage, fallbackDay20, fallbackDay22 }));
+// Discount-rate segments, providerAliases and cross-segment write-off fixtures (synthetic demo data only).
+const demoR1 = 0.2; const demoR2 = 0.35;
+const p1Plan = [{ name: 'Demo Token Plan', price: 200, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, quotaTotal: 50000, quotaValueCny: 0.01, providerPrefixes: ['example-canonical-provider'], modelPrefixes: ['example-model'] }];
+const p1Days = [{ day: '2026-12-03', models: [{ provider: 'example-canonical-provider', model: 'example-model', costCny: 50 }, { provider: 'example-old-provider', model: 'example-model', costCny: 100 }] }];
+const p1Fund = computeFundingAmortization({ plans: p1Plan, days: p1Days, cnyPerUsd: 7.2, today: '2026-12-31' });
+const p1OldRow = (p1Fund.days['2026-12-03'].amortizedModels.find((m) => m.provider === 'example-old-provider' && m.model === 'example-model') || {});
+const p1ExpectedSelf = 200 * 0.1;
+check('legacy config without new fields keeps quota-calibration totals and does not attribute the old provider', Math.abs(p1Fund.totalSelfAmortizedCny - p1ExpectedSelf) < 1e-9 && Math.abs(p1Fund.totalAllocationCny - 200) < 1e-9 && Math.abs(p1Fund.plans[0].effectiveDiscount - (50 - p1ExpectedSelf) / 50) < 1e-9 && Math.abs(p1Fund.totalScheduledCny - 180) < 1e-9 && p1Fund.plans[0].usedPctSources.includes('quota-calibration') && !p1Fund.plans[0].usedPctSources.includes('discount-rate') && Math.abs((p1OldRow.costCny || 0) - 100) < 1e-9, JSON.stringify({ p1Fund, p1OldRow }));
+const p2Alias = { 'example-old-provider': 'example-canonical-provider' };
+const p2Plan = [{ name: 'Demo Token Plan', price: 600, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, providerPrefixes: ['example-canonical-provider'], modelPrefixes: [], discountFactor: demoR1 }];
+const p2Events = [
+  { id: 'p2-a', day: '2026-12-03', timestamp: null, provider: 'example-old-provider', model: 'example-model-a', costCny: 10 },
+  { id: 'p2-b', day: '2026-12-03', timestamp: null, provider: 'example-old-provider', model: 'example-model-b', costCny: 20 },
+  { id: 'p2-c', day: '2026-12-03', timestamp: null, provider: 'example-old-provider', model: 'example-model-c', costCny: 30 },
+  { id: 'p2-d', day: '2026-12-03', timestamp: null, provider: 'example-old-provider', model: 'example-model-d', costCny: 40 },
+  { id: 'p2-e', day: '2026-12-03', timestamp: null, provider: 'example-canonical-provider', model: 'example-model-e', costCny: 50 },
+  { id: 'p2-f', day: '2026-12-03', timestamp: null, provider: 'example-api-a', model: 'example-model-d', costCny: 100 },
+  { id: 'p2-g', day: '2026-12-03', timestamp: null, provider: 'example-api-b', model: 'example-model-a', costCny: 200 },
+  { id: 'p2-h', day: '2026-12-03', timestamp: null, provider: 'example-api-c', model: 'example-model-d', costCny: 300 },
+  { id: 'p2-i', day: '2026-12-03', timestamp: null, provider: 'example-old-provider-extra', model: 'example-model-a', costCny: 400 },
+];
+const p2Fund = computeFundingAmortization({ plans: p2Plan, days: [], events: p2Events, cnyPerUsd: 7.2, today: '2026-12-31', providerAliases: p2Alias });
+const p2FundNoAlias = computeFundingAmortization({ plans: p2Plan, days: [], events: p2Events, cnyPerUsd: 7.2, today: '2026-12-31' });
+const p2Day = p2Fund.days['2026-12-03'] || {};
+const p2Row = (provider, model) => (p2Day.amortizedModels || []).find((m) => m.provider === provider && m.model === model) || {};
+const p2ExpectedSelf = 150 * demoR1;
+check('providerAliases exact-matches the old provider into the canonical plan without swallowing API providers', Math.abs(p2Fund.totalSelfAmortizedCny - p2ExpectedSelf) < 1e-9 && Math.abs((p2Row('example-old-provider', 'example-model-a').costCny || 0) - 10 * demoR1) < 1e-9 && Math.abs((p2Row('example-old-provider', 'example-model-b').costCny || 0) - 20 * demoR1) < 1e-9 && Math.abs((p2Row('example-old-provider', 'example-model-c').costCny || 0) - 30 * demoR1) < 1e-9 && Math.abs((p2Row('example-old-provider', 'example-model-d').costCny || 0) - 40 * demoR1) < 1e-9 && Math.abs((p2Row('example-canonical-provider', 'example-model-e').costCny || 0) - 50 * demoR1) < 1e-9 && Math.abs((p2Row('example-api-a', 'example-model-d').costCny || 0) - 100) < 1e-9 && Math.abs((p2Row('example-api-b', 'example-model-a').costCny || 0) - 200) < 1e-9 && Math.abs((p2Row('example-api-c', 'example-model-d').costCny || 0) - 300) < 1e-9 && Math.abs((p2Row('example-old-provider-extra', 'example-model-a').costCny || 0) - 400) < 1e-9 && p2Fund.plans[0].usedPctSources.includes('discount-rate') && Math.abs(p2FundNoAlias.totalSelfAmortizedCny - 50 * demoR1) < 1e-9 && Math.abs(p2FundNoAlias.days['2026-12-03'].amortizedModels.filter((m) => m.provider === 'example-old-provider').reduce((n, m) => n + m.costCny, 0) - 100) < 1e-9, JSON.stringify({ p2Day, p2Self: p2Fund.totalSelfAmortizedCny, p2NoAlias: p2FundNoAlias.totalSelfAmortizedCny }));
+const p3T = '2026-12-16T18:52:55+08:00';
+const p3Plan = [{ name: 'Demo Token Plan', price: 100, currency: 'CNY', startAt: '2026-12-16', endAt: '2026-12-16', refreshDays: 1, providerPrefixes: ['example-canonical-provider'], modelPrefixes: [], segments: [{ startAt: '2026-12-16T00:00:00+08:00', endAt: p3T, discountFactor: demoR1 }, { startAt: p3T, endAt: '2026-12-17T00:00:00+08:00', discountFactor: demoR2 }] }];
+const p3Events = [
+  { id: 'p3-before', day: '2026-12-16', timestamp: Date.parse('2026-12-16T18:52:54+08:00'), provider: 'example-canonical-provider', model: 'example-model-a', costCny: 10 },
+  { id: 'p3-at', day: '2026-12-16', timestamp: Date.parse(p3T), provider: 'example-canonical-provider', model: 'example-model-a', costCny: 20 },
+  { id: 'p3-after', day: '2026-12-16', timestamp: Date.parse('2026-12-16T19:02:55+08:00'), provider: 'example-canonical-provider', model: 'example-model-a', costCny: 30 },
+];
+const p3Fund = computeFundingAmortization({ plans: p3Plan, days: [], events: p3Events, cnyPerUsd: 7.2, today: '2026-12-16' });
+const p3ExpectedSelf = 10 * demoR1 + 20 * demoR2 + 30 * demoR2;
+const p3Day = p3Fund.days['2026-12-16'] || {};
+check('segment boundary at T splits events half-open into r1 and r2 and books matching day total and scheduled block', Math.abs(p3Fund.totalAllocationCny - 100) < 1e-9 && Math.abs(p3Fund.totalSelfAmortizedCny - p3ExpectedSelf) < 1e-9 && Math.abs((p3Day.amortizedSelfCny || 0) - p3ExpectedSelf) < 1e-9 && Math.abs(((p3Day.amortizedModels || [])[0] || {}).costCny - p3ExpectedSelf) < 1e-9 && Math.abs(((p3Day.amortizedModels || [])[0] || {}).panelCostCny - 60) < 1e-9 && Math.abs((((p3Day.scheduledBlocks || [])[0] || {}).costCny || 0) - (100 - p3ExpectedSelf)) < 1e-9 && p3Fund.plans[0].usedPctSources.includes('discount-rate') && Math.abs(p3Fund.plans[0].effectiveDiscount - (60 - p3ExpectedSelf) / 60) < 1e-9, JSON.stringify({ p3Day, p3PlanSummary: p3Fund.plans[0] }));
+const p4Plan = [{ name: 'Demo Token Plan', price: 600, currency: 'CNY', startAt: '2026-12-15', endAt: '2026-12-22', refreshDays: 30, providerPrefixes: ['example-canonical-provider'], modelPrefixes: [], segments: [{ startAt: '2026-12-15T00:00:00+08:00', endAt: p3T, discountFactor: demoR1 }, { startAt: p3T, endAt: '2026-12-23T00:00:00+08:00', discountFactor: demoR2 }] }];
+const p4Events = [
+  { id: 'p4-a', day: '2026-12-15', timestamp: Date.parse('2026-12-15T18:56:06+08:00'), provider: 'example-canonical-provider', model: 'example-model-a', costCny: 1 },
+  { id: 'p4-b', day: '2026-12-16', timestamp: Date.parse('2026-12-16T19:02:55+08:00'), provider: 'example-canonical-provider', model: 'example-model-a', costCny: 2 },
+  { id: 'p4-c', day: '2026-12-16', timestamp: Date.parse('2026-12-16T21:07:42+08:00'), provider: 'example-canonical-provider', model: 'example-model-a', costCny: 3 },
+];
+const p4Panel = 50;
+const p4Shares = [0.1, 0.2, 0.15, 0.25, 0.1, 0.2];
+const p4SplitDays = [];
+for (let i = 0; i < 6; i += 1) {
+  const day = '2026-12-' + String(17 + i);
+  const costCny = p4Panel * p4Shares[i];
+  p4Events.push({ id: 'p4-s' + i, day, timestamp: Date.parse(day + 'T12:00:00+08:00'), provider: 'example-canonical-provider', model: 'example-model-a', costCny });
+  p4SplitDays.push({ day, costCny });
+}
+const p4Fund = computeFundingAmortization({ plans: p4Plan, days: [], events: p4Events, cnyPerUsd: 7.2, today: '2026-12-31' });
+const p4SelfA = 1 * demoR1;
+const p4SelfBC = 5 * demoR2;
+const p4ExpectedTotal = p4SelfA + p4SelfBC + p4Panel * demoR2;
+const p4Day15 = ((p4Fund.days['2026-12-15'] || {}).amortizedModels || [])[0] || {};
+const p4Day16 = ((p4Fund.days['2026-12-16'] || {}).amortizedModels || [])[0] || {};
+const p4SplitOk = p4SplitDays.every((item) => { const row = (((p4Fund.days[item.day] || {}).amortizedModels || [])[0] || {}); return Math.abs((row.costCny || 0) - item.costCny * demoR2) < 1e-9; });
+check('example-model-a cross-segment write-off matches per-event and total expectations', Math.abs((p4Day15.costCny || 0) - p4SelfA) < 1e-9 && Math.abs((p4Day16.costCny || 0) - p4SelfBC) < 1e-9 && p4SplitOk && Math.abs(p4Fund.totalSelfAmortizedCny - p4ExpectedTotal) < 1e-6 && Math.abs(p4Fund.totalAllocationCny - 600) < 1e-9 && p4Fund.plans[0].usedPctSources.includes('discount-rate'), JSON.stringify({ p4Day15, p4Day16, total: p4Fund.totalSelfAmortizedCny, days: p4Fund.days }));
+const p6Plan = [{ name: 'Demo Token Plan', price: 200, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, providerPrefixes: ['example-canonical-provider'], modelPrefixes: [], discountFactor: 0.2 }];
+const p6Days = [{ day: '2026-12-03', models: [{ provider: 'example-canonical-provider', model: 'example-model-a', costCny: 50 }] }, { day: '2026-12-20', models: [{ provider: 'example-canonical-provider', model: 'example-model-b', costCny: 30 }] }, { day: '2026-12-30', models: [{ provider: 'example-canonical-provider', model: 'example-model-c', costCny: 20 }] }];
+const p6Fund = computeFundingAmortization({ plans: p6Plan, days: p6Days, cnyPerUsd: 7.2, today: '2026-12-31' });
+check('top-level discountFactor=0.2 writes off the whole cycle at cost x 0.2 with discount-rate source', Math.abs(p6Fund.totalSelfAmortizedCny - 20) < 1e-9 && Math.abs((((p6Fund.days['2026-12-03'] || {}).amortizedModels || [])[0] || {}).costCny - 10) < 1e-9 && Math.abs((((p6Fund.days['2026-12-20'] || {}).amortizedModels || [])[0] || {}).costCny - 6) < 1e-9 && Math.abs((((p6Fund.days['2026-12-30'] || {}).amortizedModels || [])[0] || {}).costCny - 4) < 1e-9 && Math.abs(p6Fund.totalAllocationCny - 200) < 1e-9 && Math.abs(((p6Fund.days['2026-12-30'] || {}).scheduledBlocks || []).reduce((n, b) => n + b.costCny, 0) - 180) < 1e-9 && p6Fund.plans[0].usedPctSources.includes('discount-rate') && Math.abs(p6Fund.plans[0].effectiveDiscount - 0.8) < 1e-9, JSON.stringify({ p6Fund }));
+const p5Day = today;
+const p5NextDay = shiftDay(1);
+const p5Boundary = p5Day + 'T12:00:00+08:00';
+const p5LocalAt = (hour) => new Date(Number(p5Day.slice(0, 4)), Number(p5Day.slice(5, 7)) - 1, Number(p5Day.slice(8, 10)), hour, 0, 0).getTime();
+const p5Plan = { name: 'Demo Token Plan', price: 200, currency: 'CNY', startAt: p5Day, endAt: p5Day, refreshDays: 1, providerPrefixes: ['example-canonical-provider'], modelPrefixes: [], segments: [{ startAt: p5Day + 'T00:00:00+08:00', endAt: p5Boundary, discountFactor: demoR1 }, { startAt: p5Boundary, endAt: p5NextDay + 'T00:00:00+08:00', discountFactor: demoR2 }] };
+const p5Bucket = (usd) => ({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 1, cost: usd, apiCost: usd });
+const homeP5 = path.join(root, 'home-alias-e2e');
+fs.mkdirSync(path.join(homeP5, 'storages', 'cost-meter'), { recursive: true });
+fs.writeFileSync(path.join(homeP5, 'storages', 'cost-meter', 'ledger.json'), JSON.stringify({ version: 1, config: {}, days: { [p5Day]: { date: p5Day, input: 200, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 2, cost: 0.3, apiCost: 0.3, byProviderModel: { 'example-old-provider:example-model-a': p5Bucket(0.1), 'example-old-provider:example-model-b': p5Bucket(0.2) }, sessions: [{ id: 'p5-s1', at: p5LocalAt(10), byProviderModel: { 'example-old-provider:example-model-a': p5Bucket(0.1) } }, { id: 'p5-s2', at: p5LocalAt(13), byProviderModel: { 'example-old-provider:example-model-b': p5Bucket(0.2) } }] } } }));
+const envP5 = { ...env, DSH_HOME: homeP5, DSH_BUDGET_OFFICER_OFFLINE: '1' };
+const p5ExpectedSelf = 0.1 * 7.2 * demoR1 + 0.2 * 7.2 * demoR2;
+const p5Collected = await collectAdapters({ env: envP5, config: { providerAliases: { 'example-old-provider': 'example-canonical-provider' }, fundingPlans: [p5Plan], cnyPerUsd: 7.2 } });
+const p5Usage = (p5Collected.data['dsh-cost-meter'] && p5Collected.data['dsh-cost-meter'].usage) || {};
+const p5Row = (p5Usage.daily || []).find((row) => row.day === p5Day) || {};
+const p5Models = p5Row.amortizedModels || [];
+const p5RowModel = (model) => p5Models.find((m) => m.model === model) || {};
+check('cost-meter adapter applies segments to session.at ledger events and exposes amortizedModels', Math.abs(((p5Usage.funding || {}).totalSelfAmortizedCny || 0) - p5ExpectedSelf) < 1e-9 && Math.abs((p5RowModel('example-model-a').costCny || 0) - 0.1 * 7.2 * demoR1) < 1e-9 && Math.abs((p5RowModel('example-model-b').costCny || 0) - 0.2 * 7.2 * demoR2) < 1e-9 && ((p5Usage.funding || {}).plans || []).some((plan) => plan.usedPctSources && plan.usedPctSources.includes('discount-rate')), JSON.stringify({ funding: p5Usage.funding, p5Row }));
+const p5State = createConfigState({ providerAliases: { 'example-old-provider': 'example-canonical-provider' }, fundingPlans: [p5Plan] }, envP5);
+const p5Overview = await createDashboardActions({ state: p5State, envProvider: () => envP5 }).overview();
+const p5OverviewUsage = (p5Overview.usage && p5Overview.usage.usage) || {};
+const p5OverviewRow = (p5OverviewUsage.daily || []).find((row) => row.day === p5Day) || {};
+check('overview exposes discounted funding totalSelfAmortizedCny and daily amortizedModels', Math.abs(((p5OverviewUsage.funding || {}).totalSelfAmortizedCny || 0) - p5ExpectedSelf) < 1e-9 && Math.abs((((p5OverviewUsage.funding || {}).plans || [])[0] || {}).allocationCny - 200) < 1e-9 && (p5OverviewRow.amortizedModels || []).some((m) => m.model === 'example-model-a' && Math.abs((m.costCny || 0) - 0.1 * 7.2 * demoR1) < 1e-9), JSON.stringify({ funding: p5OverviewUsage.funding, p5OverviewRow }));
+const p5OldPlan = { ...p5Plan }; delete p5OldPlan.segments;
+const p5ClearAlias = p5State.set('providerAliases', {});
+const p5ClearSegments = p5State.set('fundingPlans', [p5OldPlan]);
+const p5Fallback = await createDashboardActions({ state: p5State, envProvider: () => envP5 }).overview();
+const p5FallbackUsage = (p5Fallback.usage && p5Fallback.usage.usage) || {};
+const p5FallbackRow = (p5FallbackUsage.daily || []).find((row) => row.day === p5Day) || {};
+const p5FallbackModel = (p5FallbackRow.amortizedModels || []).find((m) => m.model === 'example-model-a') || {};
+check('removing providerAliases and segments falls back to legacy uncalibrated model with original-price pass-through', p5ClearAlias.ok === true && p5ClearSegments.ok === true && Math.abs(((p5FallbackUsage.funding || {}).totalSelfAmortizedCny || 0)) < 1e-9 && Math.abs((p5FallbackModel.costCny || 0) - 0.72) < 1e-9 && ((p5FallbackUsage.funding || {}).plans || []).some((plan) => plan.usedPctSources && plan.usedPctSources.includes('uncalibrated') && !plan.usedPctSources.includes('discount-rate')), JSON.stringify({ funding: p5FallbackUsage.funding, p5FallbackRow }));
+check('probe provider alias helper accepts providerAliases and keeps unknown synthetic providers unresolved', resolveProbeProvider({ providerPrefixes: ['example-old-provider'] }, { 'example-old-provider': 'example-canonical-provider' }) === '' && resolveProbeProvider({ providerPrefixes: ['example-old-provider'] }) === '' && resolveProbeProvider({ providerPrefixes: ['example-old-provider'] }, {}) === '');
+// Config validation and isolation fixtures for providerAliases, discountFactor and segments.
+const baseGoodPlan = { name: 'Demo Token Plan', price: 100, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, providerPrefixes: ['example-canonical-provider'], modelPrefixes: [] };
+const segGood = [{ startAt: '2026-12-01T00:00:00+08:00', endAt: p3T, discountFactor: demoR1 }, { startAt: p3T, endAt: '2026-12-31T00:00:00+08:00', discountFactor: demoR2 }];
+const cfgAlias = createConfigState({}, { ...env, DSH_HOME: path.join(root, 'home-alias-cfg') });
+check('providerAliases defaults to empty object and config normalizes keys and values to lowercase', Boolean(DEFAULTS.providerAliases) && typeof DEFAULTS.providerAliases === 'object' && !Array.isArray(DEFAULTS.providerAliases) && Object.keys(DEFAULTS.providerAliases).length === 0 && cfgAlias.config.providerAliases && Object.keys(cfgAlias.config.providerAliases).length === 0 && cfgAlias.set('providerAliases', { 'Example-Old-Provider': 'Example-Canonical-Provider' }).ok === true && cfgAlias.config.providerAliases['example-old-provider'] === 'example-canonical-provider' && Object.keys(cfgAlias.config.providerAliases).length === 1, JSON.stringify(cfgAlias.config.providerAliases));
+const badAliases = [
+  ['non-object array', []], ['non-object string', 'example-old-provider=example-canonical-provider'], ['non-object null', null],
+  ['empty key', { '': 'example-canonical-provider' }], ['blank key', { '   ': 'example-canonical-provider' }], ['empty value', { 'example-old-provider': '' }], ['blank value', { 'example-old-provider': '   ' }],
+  ['non-string value', { 'example-old-provider': 1 }], ['wildcard key', { 'example*': 'example-canonical-provider' }], ['wildcard question key', { 'example?': 'example-canonical-provider' }], ['whitespace key', { 'example old': 'example-canonical-provider' }],
+  ['self loop', { 'example-old-provider': 'example-old-provider' }], ['alias chain', { 'example-old-provider': 'example-mid-provider', 'example-mid-provider': 'example-canonical-provider' }], ['alias cycle', { 'example-old-provider': 'example-mid-provider', 'example-mid-provider': 'example-old-provider' }],
+];
+for (const [label, value] of badAliases) check('providerAliases rejects ' + label, validateField('providerAliases', value).ok === false && cfgAlias.set('providerAliases', value).ok === false && JSON.stringify(cfgAlias.config.providerAliases) === JSON.stringify({ 'example-old-provider': 'example-canonical-provider' }));
+check('providerAliases empty object removes mapping', cfgAlias.set('providerAliases', {}).ok === true && Object.keys(cfgAlias.config.providerAliases).length === 0);
+const cfgDiscount = createConfigState({}, { ...env, DSH_HOME: path.join(root, 'home-discount-cfg') });
+check('fundingPlans accepts top-level discountFactor in (0,1]', cfgDiscount.set('fundingPlans', [{ ...baseGoodPlan, discountFactor: 0.2 }]).ok === true && cfgDiscount.config.fundingPlans[0].discountFactor === 0.2 && cfgDiscount.set('fundingPlans', [{ ...baseGoodPlan, discountFactor: 1 }]).ok === true && cfgDiscount.config.fundingPlans[0].discountFactor === 1);
+const badFactors = [['zero', 0], ['negative', -0.1], ['above one', 1.01], ['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY], ['numeric string', '0.5'], ['non-numeric string', 'abc'], ['boolean', true]];
+for (const [label, value] of badFactors) check('fundingPlans rejects discountFactor ' + label, validateField('fundingPlans', [{ ...baseGoodPlan, discountFactor: value }]).ok === false && cfgDiscount.set('fundingPlans', [{ ...baseGoodPlan, discountFactor: value }]).ok === false && cfgDiscount.config.fundingPlans[0].discountFactor === 1);
+check('fundingPlans treats null/undefined/empty discountFactor as omitted', validateField('fundingPlans', [{ ...baseGoodPlan, discountFactor: null }]).ok === true && !('discountFactor' in validateField('fundingPlans', [{ ...baseGoodPlan, discountFactor: null }]).value[0]) && validateField('fundingPlans', [{ ...baseGoodPlan, discountFactor: '' }]).ok === true && !('discountFactor' in validateField('fundingPlans', [{ ...baseGoodPlan, discountFactor: '' }]).value[0]));
+check('fundingPlans accepts contiguous explicit-timezone segments', cfgDiscount.set('fundingPlans', [{ ...baseGoodPlan, segments: segGood }]).ok === true && cfgDiscount.config.fundingPlans[0].segments.length === 2 && Math.abs(cfgDiscount.config.fundingPlans[0].segments[0].discountFactor - demoR1) < 1e-12 && Math.abs(cfgDiscount.config.fundingPlans[0].segments[1].discountFactor - demoR2) < 1e-12);
+check('fundingPlans rejects discountFactor combined with non-empty segments', validateField('fundingPlans', [{ ...baseGoodPlan, discountFactor: 0.2, segments: segGood }]).ok === false && cfgDiscount.set('fundingPlans', [{ ...baseGoodPlan, discountFactor: 0.2, segments: segGood }]).ok === false && cfgDiscount.config.fundingPlans[0].segments.length === 2);
+check('fundingPlans accepts discountFactor with empty segments array', validateField('fundingPlans', [{ ...baseGoodPlan, discountFactor: 0.2, segments: [] }]).ok === true);
+const segSnapshot = JSON.stringify(cfgDiscount.config.fundingPlans);
+const badSegments = [
+  ['non-array string', '2026-12-01T00:00:00+08:00'], ['non-array object', {}],
+  ['missing start timezone offset', [{ startAt: '2026-12-01T00:00:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.2 }]],
+  ['missing end timezone offset', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00', discountFactor: 0.2 }]],
+  ['pure date start', [{ startAt: '2026-12-01', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.2 }]],
+  ['invalid start date', [{ startAt: '2026-13-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.2 }]],
+  ['invalid end date', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: 'not-a-date', discountFactor: 0.2 }]],
+  ['equal boundaries', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-01T00:00:00+08:00', discountFactor: 0.2 }]],
+  ['start after end', [{ startAt: '2026-12-02T00:00:00+08:00', endAt: '2026-12-01T00:00:00+08:00', discountFactor: 0.2 }]],
+  ['overlapping segments', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-16T00:00:00+08:00', discountFactor: 0.2 }, { startAt: '2026-12-15T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.3 }]],
+  ['gapped segments', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-15T00:00:00+08:00', discountFactor: 0.2 }, { startAt: '2026-12-16T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.3 }]],
+  ['unordered segments', [{ startAt: '2026-12-16T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.3 }, { startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-16T00:00:00+08:00', discountFactor: 0.2 }]],
+  ['missing segment discountFactor', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00' }]],
+  ['second segment missing discountFactor', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-16T00:00:00+08:00', discountFactor: 0.2 }, { startAt: '2026-12-16T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00' }]],
+  ['segment discountFactor zero', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0 }]],
+  ['segment discountFactor above one', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 1.5 }]],
+  ['segment discountFactor negative', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: -0.2 }]],
+  ['segment discountFactor string', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: '0.2' }]],
+  ['segment discountFactor NaN', [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: Number.NaN }]],
+  ['segment non-object', ['bad']],
+];
+for (const [label, segments] of badSegments) check('fundingPlans rejects bad segments: ' + label, validateField('fundingPlans', [{ ...baseGoodPlan, segments }]).ok === false && cfgDiscount.set('fundingPlans', [{ ...baseGoodPlan, segments }]).ok === false && JSON.stringify(cfgDiscount.config.fundingPlans) === segSnapshot);
+const homeIso = path.join(root, 'home-config-isolation');
+const isoEnv = { ...env, DSH_HOME: homeIso };
+const cfgIso = createConfigState({}, isoEnv);
+const isoAliasSet = cfgIso.set('providerAliases', { 'example-old-provider': 'example-canonical-provider' });
+const isoPlanSet = cfgIso.set('fundingPlans', [{ ...baseGoodPlan, segments: segGood }]);
+const isoDiskFile = path.join(homeIso, 'budget-officer', 'config.json');
+const isoMemBefore = JSON.stringify({ providerAliases: cfgIso.config.providerAliases, fundingPlans: cfgIso.config.fundingPlans });
+const isoDiskBefore = fs.readFileSync(isoDiskFile, 'utf8');
+const isoBadAlias = cfgIso.set('providerAliases', { 'example-old-provider': 'example-old-provider' });
+const isoBadFactor = cfgIso.set('fundingPlans', [{ ...baseGoodPlan, discountFactor: 0 }]);
+const isoBadSegments = cfgIso.set('fundingPlans', [{ ...baseGoodPlan, segments: [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-01T00:00:00+08:00', discountFactor: 0.2 }] }]);
+const isoBadMix = cfgIso.set('fundingPlans', [{ ...baseGoodPlan, discountFactor: 0.2, segments: segGood }]);
+check('rejected config updates leave memory and persisted config.json at last valid values', isoAliasSet.ok === true && isoPlanSet.ok === true && isoBadAlias.ok === false && isoBadFactor.ok === false && isoBadSegments.ok === false && isoBadMix.ok === false && JSON.stringify({ providerAliases: cfgIso.config.providerAliases, fundingPlans: cfgIso.config.fundingPlans }) === isoMemBefore && fs.readFileSync(isoDiskFile, 'utf8') === isoDiskBefore);
+const isoDeleteAlias = cfgIso.set('providerAliases', {});
+const isoDeleteSegments = cfgIso.set('fundingPlans', [baseGoodPlan]);
+const isoReloadAfter = createConfigState({}, isoEnv);
+check('deleting providerAliases and segments persists fallback values to disk and reload', isoDeleteAlias.ok === true && isoDeleteSegments.ok === true && Object.keys(isoReloadAfter.config.providerAliases).length === 0 && isoReloadAfter.config.fundingPlans.length === 1 && !('segments' in isoReloadAfter.config.fundingPlans[0]) && !('discountFactor' in isoReloadAfter.config.fundingPlans[0]) && JSON.parse(fs.readFileSync(isoDiskFile, 'utf8')).providerAliases && Object.keys(JSON.parse(fs.readFileSync(isoDiskFile, 'utf8')).providerAliases).length === 0);
 fs.rmSync(root, { recursive: true, force: true });
 console.log('RESULT budget-officer test: pass=' + pass + ' fail=' + fail);
 if (fail > 0) process.exit(1);
