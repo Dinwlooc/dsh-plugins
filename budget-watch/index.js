@@ -18,7 +18,7 @@ import crypto from 'node:crypto';
 import { createRates } from './rates.js';
 import { MESSAGES, render } from './messages.js';
 import { overlayStored, handleSettings } from './settings.js';
-import { readOfficerSection, getOfficerPlatformService, createDiagnosticIssue } from './lib/officer-kit/index.js';
+import { readOfficerSection, getOfficerPlatformService, createDiagnosticIssue, createSseHub, rejectCrossOrigin } from './lib/officer-kit/index.js';
 
 export const name = 'budget-watch';
 export const inject = ['tools', 'webServer'];
@@ -493,6 +493,7 @@ function saveLedger(config, ledger) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         ledger.updatedAt = new Date().toISOString();
         fs.writeFileSync(file, JSON.stringify(ledger, null, 2) + '\n', 'utf8');
+        try { if (typeof config._notifyChange === 'function') config._notifyChange(); } catch { /* notification is best effort */ }
         return true;
     } catch {
         return false;
@@ -1184,6 +1185,7 @@ function createGrantHandler(config) {
 
 /** 面板路由：纯 GUI，不注册任何模型面工具。 */
 export const PANEL_ROUTE = '/api/budget-watch/panel';
+export const EVENTS_ROUTE = '/api/budget-watch/events';
 
 
 
@@ -1354,6 +1356,18 @@ export const SETTINGS_FIELDS = Object.freeze([
 export function apply(ctx, rawConfig) {
     const config = normalizeConfig(rawConfig);
     overlayStored('budget-watch', SETTINGS_FIELDS, config);
+    const events = createSseHub({ eventName: 'budget' });
+    let notifyPending = false;
+    const notifyChange = () => {
+        if (notifyPending) return;
+        notifyPending = true;
+        const timer = setTimeout(() => {
+            notifyPending = false;
+            try { events.broadcast({ at: Date.now() }); } catch { /* best effort */ }
+        }, 30);
+        if (timer && typeof timer.unref === 'function') timer.unref();
+    };
+    try { Object.defineProperty(config, '_notifyChange', { value: notifyChange, enumerable: false, configurable: true }); } catch { config._notifyChange = notifyChange; }
 
     // 折算关系源：先用磁盘缓存顶上，缓存过期才在后台刷新。任何失败都退回 config.prices。
     // 绝不 await、绝不进入 llm/stream 路径——记账永远是同步的。
@@ -1364,6 +1378,7 @@ export function apply(ctx, rawConfig) {
             ttlHours: Number(config.ratesRefreshHours),
             disabled: process.env.DSH_BUDGET_WATCH_OFFLINE === '1',
             log: () => {},
+            onChange: notifyChange,
         });
         config.rates = rates;
         rates.load();
@@ -1407,9 +1422,32 @@ export function apply(ctx, rawConfig) {
 
     if (typeof ctx.webServer?.register === 'function' && typeof ctx.effect === 'function') {
         ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PANEL_ROUTE, handler: createPanelHandler(config, ctx) }));
-        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/budget-watch/config', handler: (req, res) => handleSettings('budget-watch', SETTINGS_FIELDS, config, req, res) }));
+        const settingsRoute = (req, res) => {
+            const result = handleSettings('budget-watch', SETTINGS_FIELDS, config, req, res);
+            if (req && req.method === 'POST') {
+                if (result && typeof result.then === 'function') result.then(() => notifyChange(), () => {});
+                else notifyChange();
+            }
+            return result;
+        };
+        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/budget-watch/config', handler: settingsRoute }));
         // 手动拨款（Owner 2026-12-03）：面板与指令集直接拨款，是唯一会置 topUpPending 的入口。
         ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: GRANT_ROUTE, handler: createGrantHandler(config) }));
+        ctx.effect(() => ctx.webServer.register({
+            kind: 'exact', path: EVENTS_ROUTE,
+            handler: (req, res) => {
+                if (req.method !== 'GET') { res.writeHead(405, { allow: 'GET' }); res.end(); return; }
+                if (rejectCrossOrigin(req, res)) return;
+                res.writeHead(200, {
+                    'content-type': 'text/event-stream; charset=utf-8',
+                    'cache-control': 'no-cache, no-transform',
+                    connection: 'keep-alive',
+                });
+                if (typeof res.flushHeaders === 'function') res.flushHeaders();
+                events.attach(res);
+            },
+        }));
+        ctx.effect(() => () => events.close());
     }
 }
 

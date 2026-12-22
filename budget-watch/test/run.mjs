@@ -528,6 +528,35 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     check('panel: still no notice across the run', agent.session.events.length === 0);
 }
 
+// 25b) 事件通道：SSE 路由注册、账本写入广播、同源拒绝、前端改用 EventSource
+{
+    const { routes, register } = makeEnv(home);
+    const eventsRoute = routes.find((r) => r.path === '/api/budget-watch/events');
+    check('events: route registered', Boolean(eventsRoute));
+    const frames = [];
+    const res = {
+        status: 0,
+        headers: null,
+        writeHead(code, headers) { this.status = code; this.headers = headers || {}; },
+        write(chunk) { frames.push(String(chunk)); },
+        end() {},
+        on() {},
+        flushHeaders() {},
+    };
+    eventsRoute.handler({ method: 'GET', headers: {}, url: '/api/budget-watch/events' }, res);
+    check('events: SSE route returns text/event-stream and initial comment', res.status === 200 && String(res.headers['content-type']).includes('text/event-stream') && frames.some((f) => f.includes(': connected')), JSON.stringify(res.headers));
+    const agent = agentWith('sevents');
+    await register.execute({ tokens: 1000, newTask: true }, { agent });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    check('events: ledger write broadcasts budget event', frames.some((f) => f.includes('event: budget') && f.includes('data:')), frames.join(''));
+    const blocked = [];
+    const badRes = { status: 0, writeHead(code) { this.status = code; }, end(text) { blocked.push({ status: this.status, body: text }); } };
+    eventsRoute.handler({ method: 'GET', headers: { origin: 'http://evil.example', host: '127.0.0.1:4321' }, url: '/api/budget-watch/events' }, badRes);
+    check('events: cross-origin rejected', badRes.status === 403 && blocked.length === 1, JSON.stringify(blocked));
+    const clientSource = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+    check('events: client subscribes to SSE instead of 3s polling', clientSource.includes('/api/budget-watch/events') && clientSource.includes('EventSource') && !clientSource.includes('setInterval(load, 3000)'));
+}
+
 // 15b) ¥ 归因：deepseek-v4.1-flash 必须命中自己的价目行，否则 attr 永远 0%
 // 锚定实测：本会话 models 桶是 deepseek-v4.1-flash，但 prices 只有 'deepseek-flash' 前缀，
 // 旧的子串匹配覆盖不到，行首 ¥ 全部按 defaultRates 估、attr 标 0%。

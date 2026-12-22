@@ -110,6 +110,8 @@ export function createRates(options = {}) {
     const fetchImpl = options.fetchImpl || globalThis.fetch;
     const now = options.now || Date.now;
     const log = typeof options.log === 'function' ? options.log : () => {};
+    const onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
+    function notifyChange() { try { onChange(); } catch { /* listener failure never affects rates */ } }
     const cacheFile = dir === '' ? '' : path.join(dir, CACHE_NAME);
 
     let byModel = new Map();
@@ -190,6 +192,7 @@ export function createRates(options = {}) {
             }
             finally {
                 inflight = null;
+                notifyChange();
             }
         })();
         return inflight;

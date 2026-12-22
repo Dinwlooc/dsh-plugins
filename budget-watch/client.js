@@ -31,6 +31,7 @@ window.__ModuleLoader__.load({
         function Chip(props) {
             const sessionId = props && typeof props.sessionId === "string" && props.sessionId !== "" ? props.sessionId : null;
             const endpoint = PANEL + (sessionId === null ? "" : "?session=" + encodeURIComponent(sessionId));
+            const eventsEndpoint = "/api/budget-watch/events" + (sessionId === null ? "" : "?session=" + encodeURIComponent(sessionId));
             const [state, setState] = react.useState(null);
             react.useEffect(() => {
                 let live = true;
@@ -39,7 +40,13 @@ window.__ModuleLoader__.load({
                     .then((json) => { if (live) setState(json); })
                     .catch(() => { if (live) setState(null); });
                 load();
-                const timer = setInterval(load, 3000);
+                if (typeof EventSource === "function") {
+                    const source = new EventSource(eventsEndpoint);
+                    const reload = () => { if (live) load(); };
+                    source.addEventListener("budget", reload);
+                    return () => { live = false; source.removeEventListener("budget", reload); source.close(); };
+                }
+                const timer = setInterval(load, 30000);
                 return () => { live = false; clearInterval(timer); };
             }, []);
             if (!state) return null;
