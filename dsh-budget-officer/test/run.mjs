@@ -244,6 +244,18 @@ check('pass-through folds multi-level children without double counting', overvie
 check('invisible parent and non-session ids hide child budget records', overviewPt.budgetWatch.records.every((r) => r.sessionId !== 'session-orphan' && r.sessionId !== 'bare-root') && overviewPt.budgetWatch.hiddenOrphans === 2 && overviewPt.budgetWatch.summary.sessions === 1 && overviewPt.budgetWatch.summary.totalUsedWeighted === 300 && overviewPt.summary.budgetSessions === 1 && overviewPt.summary.totalUsedWeighted === 300);
 check('session titles attach recursively to folded children', ptRoot.title === 'T:session-p1' && ptRoot.children[0].title === 'T:c1' && ptRoot.children[0].children[0].title === 'T:g');
 check('folded summary avoids duplicate pass-through counting', overviewPt.budgetWatch.summary.totalGranted === 1000 && overviewPt.budgetWatch.summary.usedPct === 30);
+const homeWs = path.join(root, 'home-ws');
+writeLedger(homeWs, 'session-p3.json', { ...ledgerBase('session-p3', null, 100, 1000, '2026-12-20T12:00:00.000Z'), subagents: {} });
+writeLedger(homeWs, 'c3.json', { ...ledgerBase('c3', 'session-p3', 200, 500, '2026-12-20T13:00:00.000Z'), subagents: {} });
+writeLedger(homeWs, 'g3.json', { ...ledgerBase('g3', 'c3', 50, 500, '2026-12-20T14:00:00.000Z'), subagents: {} });
+writeLedger(homeWs, 'session-foreign.json', { ...ledgerBase('session-foreign', null, 10, 100, '2026-12-20T15:00:00.000Z'), subagents: {} });
+const envWs = { ...env, DSH_HOME: homeWs };
+const overviewWs = await createDashboardActions({
+  state: createConfigState({}, envWs), envProvider: () => envWs,
+  serviceProbe: (name) => name === 'workspaceRegistry' ? { archivedSessionIds: [], list: () => [{ id: 'w1', sessionIds: ['session-p3'] }] } : undefined,
+}).overview();
+const wsRoot = overviewWs.budgetWatch.records[0];
+check('workspace-filtered overview keeps child ledgers under their active parent', overviewWs.budgetWatch.records.length === 1 && wsRoot.sessionId === 'session-p3' && wsRoot.children.length === 1 && wsRoot.children[0].sessionId === 'c3' && wsRoot.children[0].children.length === 1 && wsRoot.children[0].children[0].sessionId === 'g3' && wsRoot.subagentUsedWeighted === 200 && overviewWs.budgetWatch.filteredOut === 1, JSON.stringify({ records: overviewWs.budgetWatch.records, filteredOut: overviewWs.budgetWatch.filteredOut }));
 const cycle = foldBudgetRecords([
   { sessionId: 'session-a', parentSession: 'session-b', usedWeighted: 10, granted: 100 },
   { sessionId: 'session-b', parentSession: 'session-a', usedWeighted: 20, granted: 100 },

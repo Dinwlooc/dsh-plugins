@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { homeDir } from '../config.js';
 import { listJson, readJson, probePackage, clampPct, buildDescriptor } from './shared.js';
-import { detectFoldMode, foldBudgetRecords, summarizeFolded } from '../folding.js';
+import { canonicalSessionId, detectFoldMode, foldBudgetRecords, summarizeFolded } from '../folding.js';
 
 export const id = 'budget-watch';
 export const descriptor = buildDescriptor({
@@ -57,8 +57,29 @@ export function collect({ env = process.env, config = {}, sessionFilter = null }
     }
     let filteredOut = 0;
     if (typeof sessionFilter === 'function') {
+        const byKey = new Map();
+        for (const record of records) {
+            const key = canonicalSessionId(record.sessionId);
+            if (key) byKey.set(key, record);
+        }
+        const keepCache = new Map();
+        const keep = (record, stack = new Set()) => {
+            const key = canonicalSessionId(record.sessionId);
+            if (keepCache.has(key)) return keepCache.get(key);
+            if (stack.has(key)) return false;
+            stack.add(key);
+            let allowed = sessionFilter(record.sessionId) === true;
+            if (!allowed) {
+                const parentKey = canonicalSessionId(record.parentSession);
+                const parent = parentKey && parentKey !== key ? byKey.get(parentKey) : null;
+                if (parent) allowed = keep(parent, stack);
+            }
+            stack.delete(key);
+            keepCache.set(key, allowed);
+            return allowed;
+        };
         const before = records.length;
-        const kept = records.filter((record) => sessionFilter(record.sessionId));
+        const kept = records.filter((record) => keep(record));
         filteredOut = before - kept.length;
         records.length = 0;
         records.push(...kept);
