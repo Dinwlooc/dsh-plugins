@@ -2,9 +2,12 @@ import { createConfigState } from './config.js';
 import { createDashboardActions, mountRoutes, OFFICER_ID, OFFICER_VERSION, OFFICER_CAPABILITIES } from './routes.js';
 import { MESSAGES, ISSUE_MESSAGES, render } from './messages.js';
 import { listSchemes, previewScheme } from './schemes.js';
+import { ADAPTERS } from './adapters/index.js';
 import {
     resolveRuntimeEnv, serviceProbeOf, registerOwnedTool, mountOfficerPanel,
     registerOfficerPlatform, createDiagnosticIssue,
+    collectOfficerPatches, normalizeOfficerPatch, serializeOfficerPatch, hashPatchText,
+    saveOfficerPatch, enableOfficerPatch, disableOfficerPatch, rollbackOfficerPatch,
 } from './lib/officer-kit/index.js';
 
 export const name = 'budget-officer';
@@ -54,7 +57,7 @@ function createConvertTool(actions) {
             properties: {
                 amount: { type: 'number', description: 'Positive budget amount.' },
                 unit: { type: 'string', enum: ['CNY','USD','weightedTokens','rawTokens'], description: 'Input unit.' },
-                schemeId: { type: 'string', description: 'Optional target scheme id (soft-budget-watch or hard-os-quota).' },
+                schemeId: { type: 'string', description: 'Optional target scheme id (soft-budget-watch or hard-budget-guard).' },
             },
             required: ['amount','unit'],
         },
@@ -101,6 +104,65 @@ function createConfigTool(state, actions) {
     };
 }
 
+function jsonSafe(value) {
+    try { return JSON.parse(JSON.stringify(value)); } catch { return String(value); }
+}
+function createPatchTool(state, envProvider, serviceProbe) {
+    const resolveEnv = () => (typeof envProvider === 'function' ? envProvider() : process.env);
+    const dirName = 'budget-officer';
+    const adapters = () => ADAPTERS.map((adapter) => adapter.id);
+    const issuesOf = (result) => (result && Array.isArray(result.issues) ? result.issues : []);
+    const failed = (action, message, code, facts) => jsonSafe({ ok: false, action, error: message, issues: [createDiagnosticIssue({ code: code || 'E_PATCH_TOOL_FAILED', severity: 'warn', layer: 'patch', source: OFFICER_ID, user: { title: { zh: '补丁操作失败', en: 'Patch action failed' }, summary: { zh: message, en: message }, nextSteps: [] }, developer: { observed: message }, llm: { summary: message, facts: facts || {} } })] });
+    return {
+        name: MESSAGES.patchToolName,
+        description: MESSAGES.patchDescription,
+        parameters: {
+            type: 'object', additionalProperties: false,
+            properties: {
+                action: { type: 'string', enum: ['list', 'validate', 'save', 'enable', 'disable', 'rollback'], description: 'list collected patches; validate a patch object and return its sha256; save a declarative patch (disabled); enable/disable/rollback a saved patch.' },
+                patch: { type: 'object', additionalProperties: true, description: 'Declarative patch object for validate or save (schema dsh-officer-kit/patch@1; no executable code, routes or RPC).' },
+                id: { type: 'string', description: 'Patch id for enable, disable or rollback.' },
+                sha256: { type: 'string', description: 'sha256 returned by validate/save; required by enable and must match the current file.' },
+            },
+        },
+        output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }] },
+        async execute(args = {}) {
+            const action = typeof args.action === 'string' && args.action !== '' ? args.action : 'list';
+            try {
+                if (action === 'list') {
+                    const collection = collectOfficerPatches({ officerId: OFFICER_ID, dirName, env: resolveEnv(), profileDir: '', patchesEnabled: state.config.patchesEnabled === true, existingAdapters: adapters(), serviceProbe, now: new Date() });
+                    return jsonSafe({ ok: true, action, ...collection, issues: issuesOf(collection) });
+                }
+                if (action === 'validate') {
+                    const normalized = normalizeOfficerPatch(args.patch, { officerId: OFFICER_ID, existingAdapters: adapters() });
+                    if (!normalized.ok) return jsonSafe({ ok: false, action, issues: issuesOf(normalized) });
+                    const sha256 = hashPatchText(serializeOfficerPatch(normalized.patch));
+                    return jsonSafe({ ok: true, action, id: normalized.patch.id, sha256, enabled: false, patch: normalized.patch, issues: issuesOf(normalized) });
+                }
+                if (action === 'save') {
+                    const result = saveOfficerPatch({ officerId: OFFICER_ID, dirName, env: resolveEnv(), input: args.patch, existingAdapters: adapters(), enabledBy: 'llm' });
+                    return jsonSafe({ action, ...result, issues: issuesOf(result) });
+                }
+                if (action === 'enable') {
+                    const result = enableOfficerPatch({ officerId: OFFICER_ID, existingAdapters: adapters(), dirName, env: resolveEnv(), id: args.id, sha256: args.sha256, enabledBy: 'llm', patchesEnabled: state.config.patchesEnabled === true });
+                    return jsonSafe({ action, ...result, issues: issuesOf(result) });
+                }
+                if (action === 'disable') {
+                    const result = disableOfficerPatch({ dirName, env: resolveEnv(), id: args.id, enabledBy: 'llm' });
+                    return jsonSafe({ action, ...result, issues: issuesOf(result) });
+                }
+                if (action === 'rollback') {
+                    const result = rollbackOfficerPatch({ officerId: OFFICER_ID, existingAdapters: adapters(), dirName, env: resolveEnv(), id: args.id, enabledBy: 'llm' });
+                    return jsonSafe({ action, ...result, issues: issuesOf(result) });
+                }
+                return failed(action, render(MESSAGES.patchInvalidAction, { action: String(action) }), 'E_INVALID_PATCH_ACTION', { action: String(action) });
+            } catch (error) {
+                return failed(action, String(error && error.message ? error.message : error), 'E_PATCH_TOOL_FAILED', { action: String(action) });
+            }
+        },
+    };
+}
+
 export function apply(ctx, rawConfig = {}) {
     const runtimeEnv = () => resolveRuntimeEnv(ctx);
     const state = createConfigState(rawConfig, runtimeEnv());
@@ -118,6 +180,7 @@ export function apply(ctx, rawConfig = {}) {
     registerOwnedTool(ctx, createStatusTool(actions, state), 'dsh-budget-officer: budget_officer_status');
     registerOwnedTool(ctx, createConvertTool(actions), 'dsh-budget-officer: budget_officer_convert');
     registerOwnedTool(ctx, createConfigTool(state, actions), 'dsh-budget-officer: budget_officer_config');
+    registerOwnedTool(ctx, createPatchTool(state, runtimeEnv, serviceProbe), 'dsh-budget-officer: budget_officer_patch');
     mountOfficerPanel(ctx, {
         name: 'dsh-budget-officer-panel',
         inject: ['webServer'],

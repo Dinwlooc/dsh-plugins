@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { homeDir, profileDir } from '../config.js';
+import { normalizeAdapterDescriptor } from '../lib/officer-kit/index.js';
 
 export function readJson(file) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
@@ -41,7 +42,7 @@ export function isoOrNull(value) {
     return value;
 }
 export function buildDescriptor(overrides) {
-    return {
+    return normalizeAdapterDescriptor({
         id: overrides.id,
         name: overrides.name,
         role: overrides.role || 'data',
@@ -52,6 +53,9 @@ export function buildDescriptor(overrides) {
         install: overrides.install || null,
         suggested: Boolean(overrides.suggested),
         compatibility: overrides.compatibility || 'compatible',
-    };
+        maturity: overrides.maturity || 'stable',
+        origin: overrides.origin || 'builtin',
+        ...(overrides.maturityNote ? { maturityNote: overrides.maturityNote } : {}),
+    });
 }
 export { homeDir, profileDir };

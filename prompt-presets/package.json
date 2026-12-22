@@ -35,6 +35,13 @@
         "@deepseek-ai/dsh-client-ui-conversation"
       ],
       "external": []
+    },
+    "capabilities": {
+      "filesystem": ["read:$DSH_HOME", "write:$DSH_HOME/prompt-presets"],
+      "network": ["local:web-server-route"],
+      "env": ["DSH_HOME"],
+      "ui": ["panel:main"],
+      "host": ["webServer.register", "sessions", "workingDirectory"]
     }
   }
 }

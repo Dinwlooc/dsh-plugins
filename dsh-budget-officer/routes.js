@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { collectAdapters } from './adapters/index.js';
+import { collectAdapters, ADAPTERS } from './adapters/index.js';
 import * as budgetWatchAdapter from './adapters/budget-watch.js';
 import { listSchemes, previewScheme, applyScheme } from './schemes.js';
-import { homeDir, DEFAULTS } from './config.js';
+import { homeDir, DEFAULTS, profileDir } from './config.js';
 import { loadPriceCatalog, matchModel, estimateCostFromMatch } from './pricing.js';
 import { runProbe } from './probe.js';
 import { resolveProviderAlias } from './funding.js';
@@ -11,6 +11,10 @@ import { listActionsForCliItem, executeIntegrationAction, checkBudgetWatchGrantC
 import {
     sendJson, sendJsonError, rejectCrossOrigin, readJsonBody, registerExactRoute,
     createSection, createOfficerReadModel, createDiagnosticIssue, createActionDescriptor,
+    readOfficerChangelogFile, normalizeAdapterDescriptor,
+    collectOfficerPatches, createOfficerPatchesSection,
+    normalizeOfficerPatch, serializeOfficerPatch, hashPatchText,
+    saveOfficerPatch, enableOfficerPatch, disableOfficerPatch, rollbackOfficerPatch,
 } from './lib/officer-kit/index.js';
 import { ISSUE_MESSAGES } from './messages.js';
 
@@ -106,18 +110,81 @@ async function attachSessionTitles(budgetWatch, sessionQuery) {
     return diag;
 }
 
+const PATCH_DIR_NAME = 'budget-officer';
+const PATCH_CONTROL_LABELS = Object.freeze({
+    enable: Object.freeze({ zh: '启用补丁', en: 'Enable patch' }),
+    disable: Object.freeze({ zh: '停用补丁', en: 'Disable patch' }),
+    rollback: Object.freeze({ zh: '回滚补丁', en: 'Rollback patch' }),
+});
+function buildPatchControls(record) {
+    const controls = [];
+    const id = record && typeof record.id === 'string' ? record.id : '';
+    if (id === '') return controls;
+    const status = record.status;
+    if (status === 'enabled' || status === 'degraded') controls.push({ id: 'patch-disable', label: { ...PATCH_CONTROL_LABELS.disable }, params: { id }, tone: 'default' });
+    else if (status === 'disabled') controls.push({ id: 'patch-enable', label: { ...PATCH_CONTROL_LABELS.enable }, params: { id, sha256: record.sha256 || null }, tone: 'primary' });
+    if (record.canRollback === true && (status === 'enabled' || status === 'degraded' || status === 'disabled' || status === 'quarantined')) controls.push({ id: 'patch-rollback', label: { ...PATCH_CONTROL_LABELS.rollback }, params: { id }, tone: 'danger' });
+    return controls;
+}
+function collectBudgetPatches({ env, state, serviceProbe, observedAt }) {
+    const raw = collectOfficerPatches({
+        officerId: OFFICER_ID, dirName: PATCH_DIR_NAME, env, profileDir: profileDir(env) || '',
+        patchesEnabled: state.config.patchesEnabled === true,
+        existingAdapters: ADAPTERS.map((adapter) => adapter.id), serviceProbe, now: new Date(),
+    });
+    const patches = (Array.isArray(raw.patches) ? raw.patches : []).map((record) => ({
+        ...record, origin: record && record.origin ? record.origin : 'patch',
+        maturity: record && record.maturity ? record.maturity : 'experimental', controls: buildPatchControls(record),
+    }));
+    const collection = { ...raw, patches };
+    return { collection, section: createOfficerPatchesSection(collection, { observedAt }) };
+}
+
+export function describeControllers(adapters = [], data = {}) {
+    const list = Array.isArray(adapters) ? adapters : [];
+    const find = (id) => list.find((adapter) => adapter && adapter.id === id) || null;
+    const hard = find('dsh-budget-guard'); const soft = find('budget-watch');
+    const active = (adapter) => Boolean(adapter && adapter.installed === true && adapter.enabled !== false && ['compatible', 'degraded'].includes(String(adapter.compatibility || '')));
+    const hardActive = active(hard); const softActive = active(soft);
+    const overlap = hardActive && softActive;
+    return {
+        schema: 'dsh-budget-officer/controllers@1',
+        overlap,
+        recommendation: 'hard cap: dsh-budget-guard-plugin; soft/advisory + pass-through + reverse-link: budget-watch',
+        singleMaster: overlap ? 'both per-session budget controllers are active; keep the auto hard blocker on dsh-budget-guard-plugin and keep budget-watch advisory/pass-through, and ensure only one auto-blocker' : 'no per-session controller overlap',
+        controllers: {
+            'dsh-budget-guard': { role: 'hard-cap', dimension: 'amount+token', installed: Boolean(hard && hard.installed), enabled: Boolean(hard && hard.enabled), active: hardActive, compatibility: hard ? hard.compatibility : 'missing', shadowCost: Number(data && data.budgetGuard && data.budgetGuard.summary ? data.budgetGuard.summary.totalShadowCost : 0) || 0, notes: 'auto-cancel/pre-step reject with shadowCost protection; read-only adapter' },
+            'budget-watch': { role: 'advisory+pass-through+reverse-link', dimension: 'weightedTokens', installed: Boolean(soft && soft.installed), enabled: Boolean(soft && soft.enabled), active: softActive, compatibility: soft ? soft.compatibility : 'missing', notes: 'warn-only ledger; local plugin consumes budget-officer read model' },
+        },
+    };
+}
+function controllerOverlapIssue(controllers) {
+    if (!controllers || controllers.overlap !== true) return null;
+    return createDiagnosticIssue({
+        code: 'E_CONTROLLER_OVERLAP', severity: 'info', layer: 'officer', source: OFFICER_ID,
+        user: { title: { zh: '预算控制器重叠提示', en: 'Budget controller overlap notice' }, summary: { zh: 'dsh-budget-guard-plugin 与 budget-watch 同时启用：前者做会话级硬上限，后者保持告警、透传与反向联动；同一会话只保留一个自动阻断源。', en: 'dsh-budget-guard-plugin and budget-watch are both active: keep the session hard cap on the former and advisory/pass-through/reverse-link on the latter; keep only one auto-blocker per session.' }, nextSteps: [] },
+        developer: { observed: controllers.singleMaster },
+        llm: { summary: 'per-session controllers overlap: ' + controllers.singleMaster, facts: { overlap: true, recommendation: controllers.recommendation } },
+    });
+}
+
 export const OFFICER_ID = 'budget-officer';
 export const OFFICER_VERSION = '0.1.0';
+export const CHANGELOG_PLUGIN_NAME = '@dinwlooc/dsh-budget-officer';
+const PACKAGE_CHANGELOG_FILE = new URL('./changelog.json', import.meta.url);
 export const READ_MODEL_SECTION_SCHEMAS = Object.freeze({
     sessions: 'dsh-budget-officer/budget.sessions@1',
     usage: 'dsh-budget-officer/budget.usage@1',
     pricing: 'dsh-budget-officer/budget.pricing@1',
     funding: 'dsh-budget-officer/budget.funding@1',
     adapters: 'dsh-budget-officer/budget.adapters@1',
+    controllers: 'dsh-budget-officer/budget.controllers@1',
     issues: 'dsh-budget-officer/budget.issues@1',
+    changelog: 'dsh-officer-kit/officer.changelog@1',
+    patches: 'dsh-officer-kit/officer.patches@1',
 });
 export const OFFICER_CAPABILITIES = Object.freeze([
-    'budget.sessions', 'budget.usage', 'budget.pricing', 'budget.funding', 'budget.adapters', 'budget.issues', 'actions', 'issues',
+    'budget.sessions', 'budget.usage', 'budget.pricing', 'budget.funding', 'budget.adapters', 'budget.controllers', 'budget.issues', 'officer.changelog', 'officer.patches', 'actions', 'issues',
 ]);
 
 function adapterIssues(adapters = []) {
@@ -165,7 +232,7 @@ function adapterIssues(adapters = []) {
 }
 
 function anomalyIssues(anomalies = []) {
-    return (Array.isArray(anomalies) ? anomalies : []).map((anomaly) => {
+    return (Array.isArray(anomalies) ? anomalies : []).filter((anomaly) => anomaly && String(anomaly.id || '').startsWith('plan-error:')).map((anomaly) => {
         if (!anomaly || typeof anomaly !== 'object') return null;
         const idText = String(anomaly.id || 'anomaly');
         const code = idText === 'budget-over' ? 'E_BUDGET_OVER'
@@ -332,13 +399,36 @@ function buildSections({ data, issues, observedAt }) {
         issues,
     });
 
+    const changelogSection = data.changelog && data.changelog.schema === 'dsh-officer-kit/officer.changelog@1'
+        ? data.changelog
+        : (data.changelog && data.changelog.section ? data.changelog.section : createSection({
+            schema: READ_MODEL_SECTION_SCHEMAS.changelog, status: 'unavailable', observedAt, stale: false,
+            source: 'changelog.json',
+            data: { ok: false, plugin: CHANGELOG_PLUGIN_NAME, currentVersion: OFFICER_VERSION, entries: [] },
+            summary: { entries: 0, latestVersion: null },
+            issues: [],
+        }));
+
+    const patchesSection = data.patchSection && typeof data.patchSection === 'object'
+        ? data.patchSection
+        : createOfficerPatchesSection({ enabled: false, patches: [], adapters: [], issues: [], audit: [] }, { observedAt });
+    const controllers = data.controllers && typeof data.controllers === 'object' ? data.controllers : describeControllers(adapters, data);
+    const controllersSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.controllers, status: 'ok', observedAt, stale: false,
+        source: OFFICER_ID, data: controllers,
+        summary: { overlap: controllers.overlap === true, hardActive: Boolean(controllers.controllers && controllers.controllers['dsh-budget-guard'] && controllers.controllers['dsh-budget-guard'].active), softActive: Boolean(controllers.controllers && controllers.controllers['budget-watch'] && controllers.controllers['budget-watch'].active) },
+        issues: [],
+    });
     return {
         'budget.sessions': sessionsSection,
         'budget.usage': usageSection,
         'budget.pricing': pricingSection,
         'budget.funding': fundingSection,
         'budget.adapters': adaptersSection,
+        'budget.controllers': controllersSection,
         'budget.issues': issuesSection,
+        'officer.changelog': changelogSection,
+        'officer.patches': patchesSection,
     };
 }
 
@@ -430,14 +520,21 @@ function buildActions({ data, state, serviceProbe }) {
         availability: enabled ? 'ready' : 'disabled',
         ...(enabled ? {} : { disabledIssue: actionIssue('E_ACTION_SCHEME_APPLY_UNAVAILABLE', { zh: '方案应用不可用', en: 'Scheme apply unavailable' }, { zh: '插件已停用', en: 'Plugin disabled' }, 'plugin disabled') }),
         confirm: { zh: '确认切换控制方案？', en: 'Switch the control scheme?' },
-        paramsSchema: { type: 'object', properties: { schemeId: { type: 'string', enum: ['soft-budget-watch', 'hard-os-quota'] } }, required: ['schemeId'] },
+        paramsSchema: { type: 'object', properties: { schemeId: { type: 'string', enum: ['soft-budget-watch', 'hard-budget-guard'] } }, required: ['schemeId'] },
         ...(canApply ? {} : { fallbackCommands: ['POST /budget-officer/api/scheme/apply ' + JSON.stringify({ schemeId: 'soft-budget-watch' })] }),
     }));
     return actions;
 }
 
-export function createDashboardActions({ state, envProvider, serviceProbe, probeOptions } = {}) {
+export function createDashboardActions({ state, envProvider, serviceProbe, probeOptions, changelogFile } = {}) {
     const resolveEnv = () => ({ ...(typeof envProvider === 'function' ? envProvider() : process.env) });
+    const changelogPath = changelogFile || PACKAGE_CHANGELOG_FILE;
+    const readChangelog = () => readOfficerChangelogFile(changelogPath, {
+        pluginName: CHANGELOG_PLUGIN_NAME, currentVersion: OFFICER_VERSION, now: new Date(),
+    });
+    async function getChangelog() {
+        return { ok: true, section: readChangelog().section };
+    }
     let lastModel = null;
     let lastModelAt = 0;
     let lastSessionsSection = null;
@@ -527,6 +624,7 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
         }
     }
     async function overview(payload = {}) {
+        const changelog = readChangelog();
         const env = resolveEnv();
         env._home = state.home;
         const priceCatalog = await loadPriceCatalog({ env, config: state.config, allowFetch: state.config.enableModelsDev === true });
@@ -550,13 +648,17 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
             return true;
         };
         const collected = await collectAdapters({ env, config: state.config, serviceProbe, priceCatalog, sessionFilter, quotaHint: payload && payload.quotaHint ? payload.quotaHint : null });
+        const patchResult = collectBudgetPatches({ env, state, serviceProbe, observedAt: new Date().toISOString() });
+        const patchAdapters = Array.isArray(patchResult.collection.adapters) ? patchResult.collection.adapters.map((adapter) => normalizeAdapterDescriptor(adapter)) : [];
+        const allAdapters = [...collected.adapters, ...patchAdapters];
+        const controllers = describeControllers(allAdapters, { budgetGuard: collected.data['dsh-budget-guard'] });
         const bw = collected.data['budget-watch'] || { summary: {} };
         const sessionQuery = typeof serviceProbe === 'function' ? serviceProbe('sessionQuery') : undefined;
         const sessionTitleDiag = await attachSessionTitles(bw, sessionQuery);
         const sessionTitleStats = { sourceAvailable: Boolean(sessionQuery && typeof sessionQuery.readTitleSnapshots === 'function'), withTitle: (bw.records || []).filter((r) => typeof r.title === 'string' && r.title).length };
         const cm = collected.data['dsh-cost-meter'] || {};
         const usage = cm.available ? cm : { ...cm, usage: cm.usage || {}, balances: cm.balances || [], plans: cm.plans || [] };
-        const schemes = listSchemes({ env, adapters: collected.adapters, config: { ...state.config, _home: state.home } });
+        const schemes = listSchemes({ env, adapters: allAdapters, config: { ...state.config, _home: state.home } });
         const anomalies = [];
         if (bw.summary && bw.summary.overBudget > 0) anomalies.push({ id: 'budget-over', level: 'warn', source: 'budget-watch', count: bw.summary.overBudget, messageKey: 'anomalies.budgetOver', params: { count: bw.summary.overBudget } });
         if (bw.summary && bw.summary.overThreshold > 0) anomalies.push({ id: 'budget-threshold', level: 'info', source: 'budget-watch', count: bw.summary.overThreshold, messageKey: 'anomalies.budgetThreshold', params: { count: bw.summary.overThreshold } });
@@ -569,8 +671,8 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
             todayCostCny: usage.usage && usage.usage.today ? usage.usage.today.cost || 0 : 0,
             totalCostCny: usage.usage ? usage.usage.totalCostCny || 0 : 0,
             balances: (usage.balances || []).length,
-            installedAdapters: collected.adapters.filter((a) => a.installed).length,
-            totalAdapters: collected.adapters.length,
+            installedAdapters: allAdapters.filter((a) => a.installed).length,
+            totalAdapters: allAdapters.length,
             activeSchemeId: schemes.activeSchemeId,
             sessionTitles: sessionTitleStats,
         };
@@ -581,23 +683,28 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
             ok: true,
             schema: 'dsh-budget-officer/overview@1',
             capturedAt,
+            changelog: changelog.section,
+            patches: patchResult.collection,
+            patchSection: patchResult.section,
+            controllers,
             config: { enabled: state.config.enabled, displayCurrency: state.config.displayCurrency, cnyPerUsd: state.config.cnyPerUsd, refreshIntervalSec: state.config.refreshIntervalSec, conversionPolicy: state.config.conversionPolicy, weightedPriceCnyPerMillion: state.config.weightedPriceCnyPerMillion, weightedRatios: state.config.weightedRatios, watchedPlugins: state.config.watchedPlugins, enableModelsDev: state.config.enableModelsDev, pricingCacheTtlMs: state.config.pricingCacheTtlMs, pricingFetchTimeoutMs: state.config.pricingFetchTimeoutMs, crossCheckDeltaPct: state.config.crossCheckDeltaPct, fundingPlans: Array.isArray(state.config.fundingPlans) ? state.config.fundingPlans : [], providerAliases: { ...(state.config.providerAliases || {}) } },
-            summary, anomalies, adapters: collected.adapters, suggestions: collected.suggestions,
+            summary, anomalies, adapters: allAdapters, suggestions: collected.suggestions,
             schemes,
             budgetWatch: collected.data['budget-watch'],
             usage,
             cliChecklist,
             priceCatalog: { source: priceCatalog.source, fetchedAt: priceCatalog.fetchedAt, available: priceCatalog.available, stale: Boolean(priceCatalog.stale), error: priceCatalog.error || null, entries: Array.isArray(priceCatalog.entries) ? priceCatalog.entries.length : 0 },
             costMeter: collected.data['dsh-cost-meter'],
-            osQuota: collected.data['dsh-os-quota'],
+            budgetGuard: collected.data['dsh-budget-guard'],
             probeHistory: publicProbeHistory(env),
         };
         const issues = [
             ...anomalyIssues(anomalies),
-            ...adapterIssues(collected.adapters),
             ...pricingIssues(priceCatalog),
             ...probeIssues(base.probeHistory),
-        ];
+            ...(Array.isArray(changelog.issues) ? changelog.issues : []),
+            ...(Array.isArray(patchResult.collection.issues) ? patchResult.collection.issues : []),
+        ].filter(Boolean);
         const actions = buildActions({ data: base, state, serviceProbe });
         const overviewResult = { ...base, observedAt: capturedAt, issues, actions };
         lastModel = buildReadModel(overviewResult, capturedAt);
@@ -619,8 +726,32 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
     }
     function configList() { return { ok: true, ...state.describe() }; }
     function configSet(key, value) { return state.set(key, value); }
+    async function patchAction(actionId, params = {}) {
+        const env = resolveEnv(); env._home = state.home;
+        const id = params && typeof params.id === 'string' ? params.id : '';
+        const existingAdapters = ADAPTERS.map((adapter) => adapter.id);
+        let result;
+        if (actionId === 'patch-enable') {
+            result = enableOfficerPatch({ officerId: OFFICER_ID, existingAdapters, dirName: PATCH_DIR_NAME, env, id, sha256: params && typeof params.sha256 === 'string' ? params.sha256 : '', enabledBy: 'ui', patchesEnabled: state.config.patchesEnabled === true });
+        } else if (actionId === 'patch-disable') {
+            result = disableOfficerPatch({ dirName: PATCH_DIR_NAME, env, id, enabledBy: 'ui' });
+        } else if (actionId === 'patch-rollback') {
+            result = rollbackOfficerPatch({ officerId: OFFICER_ID, existingAdapters, dirName: PATCH_DIR_NAME, env, id, enabledBy: 'ui' });
+        } else {
+            const message = 'unknown patch action: ' + String(actionId);
+            return { ok: false, id, issues: [actionIssue('E_UNKNOWN_PATCH_ACTION', { zh: '未知补丁动作', en: 'Unknown patch action' }, { zh: message, en: message }, message)] };
+        }
+        if (result && result.ok === true) { lastModel = null; lastModelAt = 0; if (lastSessionsSection) { lastSessionsSection = null; lastSessionsAt = 0; } }
+        return result;
+    }
+    async function getPatches() {
+        const env = resolveEnv();
+        return collectBudgetPatches({ env, state, serviceProbe, observedAt: new Date().toISOString() });
+    }
     async function runAction(payload = {}) {
-        return executeIntegrationAction({ actionId: payload && payload.actionId, serviceProbe });
+        const actionId = String(payload && payload.actionId ? payload.actionId : '');
+        if (actionId.startsWith('patch-')) return patchAction(actionId, payload && payload.params && typeof payload.params === 'object' ? payload.params : {});
+        return executeIntegrationAction({ actionId, serviceProbe });
     }
     async function grantBudget(payload = {}, host = '') {
         const env = resolveEnv(); env._home = state.home;
@@ -676,6 +807,10 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
     async function getSection(sectionId) {
         // Lightweight hook for reverse consumers: budget.sessions only reads the budget-watch
         // ledger adapter and never triggers the full overview (price catalog, cost-meter scan).
+        if (sectionId === 'officer.patches') {
+            const env = resolveEnv();
+            return collectBudgetPatches({ env, state, serviceProbe, observedAt: new Date().toISOString() }).section;
+        }
         if (sectionId !== 'budget.sessions') return undefined;
         if (lastSessionsSection && Date.now() - lastSessionsAt < 1000) return lastSessionsSection;
         const env = resolveEnv(); env._home = state.home;
@@ -692,7 +827,7 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
         return section;
     }
     function setPublisher(fn) { publisher = typeof fn === 'function' ? fn : null; }
-    return { overview, preview, apply, configList, configSet, runAction, probe, grantBudget, issuesNow, getReadModel, getSection, setPublisher };
+    return { overview, preview, apply, configList, configSet, patchAction, getPatches, runAction, probe, grantBudget, issuesNow, getReadModel, getSection, getChangelog, setPublisher };
 }
 
 export function mountRoutes(webServer, actions) {
@@ -712,6 +847,11 @@ export function mountRoutes(webServer, actions) {
         if (request.method !== 'GET') { response.writeHead(405, { allow: 'GET' }); response.end(); return; }
         if (typeof actions.getReadModel !== 'function') { sendJsonError(response, 503, new Error('read model unavailable')); return; }
         try { sendJson(response, 200, await actions.getReadModel()); } catch (error) { sendJsonError(response, 500, error); }
+    });
+    register('/budget-officer/api/changelog', async (request, response) => {
+        if (request.method !== 'GET') { response.writeHead(405, { allow: 'GET' }); response.end(); return; }
+        if (typeof actions.getChangelog !== 'function') { sendJsonError(response, 503, new Error('changelog unavailable')); return; }
+        try { sendJson(response, 200, await actions.getChangelog()); } catch (error) { sendJsonError(response, 500, error); }
     });
     register('/budget-officer/api/scheme/preview', async (request, response) => {
         if (request.method !== 'POST') { response.writeHead(405, { allow: 'POST' }); response.end(); return; }

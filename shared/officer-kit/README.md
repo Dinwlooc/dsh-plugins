@@ -22,6 +22,8 @@
 | `adapters.js` | 统一兼容状态机（`missing/disabled/pending/compatible/degraded/mismatch/unhealthy/unverified`）、服务与工具探针 |
 | `host.js` | `resolveRuntimeEnv`、`serviceProbeOf`、`registerOwnedTool`、`mountOfficerPanel` |
 | `read-model.js` | 版本化读模型 `dsh-officer-platform/read-model@1`、只读 `officerPlatform` 宿主服务注册与 section 查询 |
+| `changelog.js` | 插件自身更新日志契约 `dsh-officer-kit/changelog@1`、校验、section 构造与文件读取 |
+| `patches.js` | Phase 1 声明式本地补丁通道 `dsh-officer-kit/patch@1`：校验、保存/启用/停用/回滚、哈希锁定、敏感路径拒绝与采集 |
 | `platform-client.js` | 消费方只读客户端：发现 `officerPlatform` 服务，按 schema/新鲜度读取 section，失败返回可回退结果 |
 | `index.js` | 汇总导出 |
 | `client/officer-shell.js` | 权威浏览器面板壳：`ActionBar`、`IssuesPanel`、卡片级 `CardBoundary` 与客户端脱敏；由 `scripts/officer-client-shell.mjs` 内联到各 Officer `client.js` 标记区间 |
@@ -70,16 +72,36 @@
 
 模型工具返回必须携带结构化 `issues`；面板默认展示 `user`，可展开 `developer`，复制诊断 JSON；不得只返回裸错误字符串。
 
+### 3.6 插件更新日志
+
+- 各 Officer 随包维护 `changelog.json`（`schema: dsh-officer-kit/changelog@1`），条目含 `version`、`date`、`title/summary` 与 `changes`；兼容层变更使用 `kind: compatibility` 与 `action: added|experimental|deprecated|retired|replaced`，必要时写 `migration`。
+- 通过 `readOfficerChangelogFile()` 读取并构造 `officer.changelog` section（schema `dsh-officer-kit/officer.changelog@1`），同时暴露 `GET <prefix>/api/changelog`；文件无效时降级并产出 `DiagnosticIssue`，不得阻塞 overview。
+- 前端使用 `officerShell.ChangelogCard` 展示；安全官须把“插件更新日志”与“DeepSeek Harness 本体发布说明”分开命名与展示。
+
+### 3.7 声明式补丁通道（Phase 1）
+
+- 补丁文件放在 `$DSH_HOME/<dirName>/patches/<patchId>.patch.json`，状态在同目录 `state.json`；全局配置键 `patchesEnabled` 默认 `true`，单补丁默认禁用。
+- 契约 `dsh-officer-kit/patch@1` 仅允许声明式目标插件、受限只读 JSON 源、点路径投影/信号、人工命令或 https 外链动作；禁止可执行代码、任意路由/RPC 动作与覆盖活跃内置适配器。
+- `saveOfficerPatch` 强制 `enabled:false` 并返回 `sha256`；`enableOfficerPatch` 必须携带匹配 `sha256`；`disableOfficerPatch` 与 `rollbackOfficerPatch` 恢复或停用并写审计。`collectOfficerPatches` 把启用补丁以 `origin:'patch'`、`maturity:'experimental'` 并入适配器列表，坏补丁隔离为 `quarantined` 并产出 `layer:'patch'` 的 `DiagnosticIssue`。
+- 敏感位置（会话、认证、凭据、密钥、`.env`/`.key`/`.pem`）与符号链接越界一律拒绝；展示与诊断文本必须脱敏并标明“本地补丁”。
+
+### 3.8 适配器成熟度与来源
+
+- 所有适配器描述符统一经 `normalizeAdapterDescriptor` 归一化：`maturity` 取 `stable|experimental|deprecated`（默认 `stable`），`origin` 取 `builtin|patch`（默认 `builtin`）。
+- 新引入联动默认标记 `experimental`，前端按字段渲染“实验性联动”；补丁来源按 `origin` 渲染本地补丁标记，不按插件名写死。
+
 ## 4 新同类插件起步清单（LLM 必读）
 
 1. 复制 `dsh-plugins/shared/officer-kit/` 到 `<plugin>/lib/officer-kit/`。
 2. `config.js` 只描述字段并调用 `createConfigStore`；`index.js` 使用 `resolveRuntimeEnv` / `serviceProbeOf` / `registerOwnedTool` / `mountOfficerPanel`。
 3. `routes.js` 所有 POST/PUT/DELETE 先调用 `rejectCrossOrigin`；JSON 收发用 kit。
 4. 定义领域 section schema、`getSnapshot`，注册 `officerPlatform` 并挂 `GET <prefix>/api/read-model`。
-5. 所有错误/降级/告警构造 `DiagnosticIssue`；所有快捷按钮构造 `ActionDescriptor`。
-6. 编写夹具覆盖：配置持久化与回读、同源拒绝、诊断脱敏、读模型 schema/陈旧回退、动作可用性与降级。
-7. 运行本包夹具与 `node dsh-plugins/test/officer-kit-consistency.test.mjs`，全绿后再提交。
+5. 随包提供 `changelog.json` 并挂 `GET <prefix>/api/changelog`，将 `officer.changelog` 加入读模型 sections。
+6. 所有错误/降级/告警构造 `DiagnosticIssue`；所有快捷按钮构造 `ActionDescriptor`。
+7. 需要补丁通道的 Officer 在客户端与服务端接入 `patches.js`，并补正/坏样本夹具；未接入前不得在文档中宣称已支持。
+8. 编写夹具覆盖：配置持久化与回读、同源拒绝、诊断脱敏、读模型 schema/陈旧回退、动作可用性与降级、更新日志降级、适配器成熟度徽标。
+9. 运行本包夹具与 `node dsh-plugins/test/officer-kit-consistency.test.mjs`，全绿后再提交。
 
 ## 5 版本
 
-当前 kit 版本：`1.0.0`（见 `config.js` 的 `OFFICER_KIT_VERSION`）。kit 行为发生不兼容变化时必须提升版本并同步全部内联副本。
+当前 kit 版本：`1.1.0`（见 `config.js` 的 `OFFICER_KIT_VERSION`）。kit 行为发生不兼容变化时必须提升版本并同步全部内联副本。

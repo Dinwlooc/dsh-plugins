@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
 function createOfficerShell(options) {
     const react = options && options.react;
     const h = options && options.h;
-    const version = '1.0.0';
+    const version = '1.1.0';
     const css = [
         '.os-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center;}',
         '.os-btn{appearance:none;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 86%, transparent);color:var(--dsw-alias-label-primary);border-radius:9px;padding:7px 12px;font-size:12px;font-weight:550;cursor:pointer;}',
@@ -41,6 +41,14 @@ function createOfficerShell(options) {
         '.os-issue-summary{flex-basis:100%;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);padding-left:16px;white-space:pre-line;}',
         '.os-issue-dev{flex-basis:100%;padding-left:16px;font-size:10px;color:var(--dsw-alias-label-tertiary);}',
         '.os-issue-dev pre{margin:4px 0 0;padding:8px;border-radius:8px;overflow:auto;white-space:pre-wrap;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 80%, transparent);}',
+        '.os-changelog-list{display:flex;flex-direction:column;gap:10px;}',
+        '.os-changelog-entry{padding:9px 11px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-default,#30384b) 65%, transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 45%, transparent);font-size:12px;}',
+        '.os-changelog-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;}',
+        '.os-changelog-version{font-weight:650;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}',
+        '.os-changelog-date{font-size:10px;color:var(--dsw-alias-label-tertiary);}',
+        '.os-changelog-change{margin:5px 0 0;line-height:1.5;color:var(--dsw-alias-label-secondary);}',
+        '.os-changelog-action{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));margin-right:6px;}',
+        '.os-changelog-migration{color:var(--dsw-alias-label-tertiary);font-size:11px;}',
     ].join('\n');
     const SECRET_PATTERNS = [
         [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
@@ -174,7 +182,55 @@ function createOfficerShell(options) {
             ),
         );
     }
-    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel };
+    function ChangelogCard(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const section = props && props.section ? props.section : null;
+        const data = section && section.data && typeof section.data === 'object' ? section.data : null;
+        const entries = data && Array.isArray(data.entries) ? data.entries.slice(0, 20) : [];
+        const stateHook = react && typeof react.useState === 'function' ? react.useState : (initial) => [initial, () => {}];
+        const [open, setOpen] = stateHook(props && props.defaultOpen === true);
+        if (entries.length === 0) return null;
+        const zh = isZh(t);
+        const defaults = zh
+            ? { title: '插件更新日志', sub: '本插件自身的版本说明，含兼容层轮替与面向用户变更。', stats: '共 {total} 条', migration: '迁移：', empty: '暂无更新日志条目。' }
+            : { title: 'Plugin changelog', sub: 'This plugin\'s own release notes, including compatibility rotations and user-facing changes.', stats: '{total} entries', migration: 'Migration: ', empty: 'No changelog entries.' };
+        const labels = Object.assign({}, defaults, props && props.labels ? props.labels : {});
+        const actionLabels = zh
+            ? { added: '新增兼容', experimental: '实验性兼容', deprecated: '弃用兼容', retired: '退役兼容', replaced: '兼容替换' }
+            : { added: 'compat added', experimental: 'experimental compat', deprecated: 'compat deprecated', retired: 'compat retired', replaced: 'compat replaced' };
+        return h('div', { className: 'os-card os-collapsible' + (open ? ' is-open' : '') },
+            h('div', { className: 'os-card-head', style: { marginBottom: 0 } },
+                h('button', { type: 'button', className: 'os-card-toggle', 'aria-expanded': open, onClick: () => setOpen((value) => !value) },
+                    h('span', { className: 'os-group-chevron', 'aria-hidden': 'true' },
+                        h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+                            h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                        ),
+                    ),
+                    h('span', { className: 'os-card-title' }, labels.title),
+                    h('span', { className: 'os-card-stats' }, fill(labels.stats, { total: entries.length })),
+                ),
+            ),
+            h('div', { className: 'os-group-body', 'aria-hidden': !open },
+                h('div', { className: 'os-group-inner' },
+                    h('div', { className: 'os-card-sub', style: { marginBottom: '8px' } }, labels.sub),
+                    h('div', { className: 'os-changelog-list' }, entries.map((entry, index) => h('div', { className: 'os-changelog-entry', key: entry.version || ('entry:' + index) },
+                        h('div', { className: 'os-changelog-head' },
+                            h('span', { className: 'os-changelog-version' }, redactText(entry.version, 40)),
+                            entry.date ? h('span', { className: 'os-changelog-date' }, redactText(entry.date, 20)) : null,
+                            entry.title ? h('span', null, redactText(localized(entry.title, t), 160)) : null,
+                        ),
+                        entry.summary ? h('div', { className: 'os-changelog-change' }, redactText(localized(entry.summary, t), 400)) : null,
+                        (Array.isArray(entry.changes) ? entry.changes : []).map((change, changeIndex) => h('div', { className: 'os-changelog-change', key: changeIndex },
+                            change && change.kind === 'compatibility' && change.action ? h('span', { className: 'os-changelog-action' }, actionLabels[change.action] || change.action) : null,
+                            h('span', null, redactText(localized(change && change.text, t), 400)),
+                            change && change.migration ? h('div', { className: 'os-changelog-migration' }, labels.migration + redactText(localized(change.migration, t), 400)) : null,
+                        )),
+                    ))),
+                ),
+            ),
+        );
+    }
+    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel, ChangelogCard };
 }
 // END officer-client-shell
     const officerShell = createOfficerShell({ react, h });
@@ -207,6 +263,9 @@ function createOfficerShell(options) {
       '.so-stat-hint{font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:2px;}',
       '.so-main{display:grid;grid-template-columns:minmax(280px,1.05fr) minmax(280px,1fr);gap:12px;align-items:stretch;min-height:0;}',
       '.so-main > .so-card{display:flex;flex-direction:column;min-height:0;max-height:480px;}',
+'.so-main > .os-card{display:flex;flex-direction:column;min-height:0;max-height:480px;align-self:start;}',
+'.so-main > .os-card.is-open{contain:size;align-self:stretch;}',
+'.so-main > .os-card.is-open .os-group-body{min-height:0;flex:1;overflow-y:auto;}',
       '.so-card-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px;}',
       '.so-inventory-scroll{max-height:420px;overflow-y:auto;padding-right:2px;}',
       '.so-card{padding:14px 16px;border-radius:14px;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 88%, transparent);min-width:0;}',
@@ -441,6 +500,15 @@ function createOfficerShell(options) {
       'integrations.role.defend': '功能：运行时检测并处置提示注入、越狱与密钥泄漏，注册 defend_report 工具与 /defend 命令。',
       'integrations.role.airlock': '功能：安装前扫描、门禁、安全评分与插件页标记；需外部扫描器才能完整生效。\n联动：安全官探测 airlock 服务并读取最近报告，统一展示扫描器就绪/缺失清单与最近扫描结果。',
       'integrations.role.unadapted': '功能：未登记适配描述。',
+      'integrations.capability.patch': '本地补丁',
+      'integrations.maturity.experimental': '实验性联动',
+      'integrations.maturity.deprecated': '已弃用联动',
+      'integrations.origin.patch': '本地补丁',
+      'integrations.data.patchLocal': '本地补丁',
+      'integrations.data.patchStatus': '补丁状态：{status}',
+      'integrations.data.patchSummary': '补丁摘要：{summary}',
+      'integrations.data.patchMetric': '{label}：{value}',
+      'integrations.data.patchAction': '手动动作：{label} · {detail}',
       'integrations.data.defend': '联动数据：规则包 {version} · 外部扫描器 {count} 个',
       'integrations.data.airlockScanners': '联动数据：扫描器就绪 {ready}/{total}；缺失：{missing}',
       'integrations.data.none': '无',
@@ -484,6 +552,8 @@ function createOfficerShell(options) {
       'decisions.confirm': '可在此重新扫描或确认并启用。',
       'decisions.rescan': '重新扫描',
       'decisions.approve': '确认并启用',
+      'decisions.review': '标记已审阅',
+      'decisions.enable': '启用插件',
       'decisions.fallback': '{provider} 联动不可用（{state}），请前往对应插件页面处理，或向插件作者提交 issue 请求更新兼容。',
       'decisions.issue': '提交 issue',
       'decisions.airlockState.missing': '未安装',
@@ -520,7 +590,33 @@ function createOfficerShell(options) {
       'issues.item': '{severity} · {code}',
       'decisions.rescanInstalledOk': '{name} 已重新扫描。',
       'decisions.trustOk': '{name} 已确认并启用。',
+      'decisions.reviewOk': '{name} 已标记为已审阅。',
+      'decisions.enableOk': '{name} 已启用。',
       'decisions.actionFailed': '{name} 操作失败：{message}',
+      'changelog.title': '插件更新日志',
+      'changelog.sub': '本插件自身的版本变更，与 DeepSeek Harness 本体更新日志分开显示。',
+      'changelog.loading': '正在读取插件更新日志…',
+      'changelog.error': '插件更新日志读取失败：{message}',
+      'changelog.none': '暂无插件更新日志。',
+      'patches.title': '本地补丁',
+      'patches.sub': '声明式本地补丁：默认禁用，启用需匹配 sha256；仅支持受限只读 JSON 源、手动命令与 https 外链。',
+      'patches.channelOn': '补丁通道已开启',
+      'patches.channelOff': '补丁通道已关闭',
+      'patches.empty': '暂无本地补丁。',
+      'patches.localBadge': '本地补丁',
+      'patches.status.enabled': '已启用',
+      'patches.status.disabled': '已禁用',
+      'patches.status.degraded': '已启用（数据读取降级）',
+      'patches.status.quarantined': '已隔离',
+      'patches.status.unknown': '未知状态',
+      'patches.metrics': '指标：',
+      'patches.summary': '摘要：',
+      'patches.source': '来源：{source}',
+      'patches.sha': 'sha256：{sha}',
+      'patches.manualActions': '手动动作：',
+      'patches.working': '处理中…',
+      'patches.actionOk': '补丁 {id} 操作已完成。',
+      'patches.actionFailed': '补丁 {id} 操作失败：{message}',
       'release.title': 'DeepSeek Harness 更新日志',
       'release.sub': '跟踪 DeepSeek Harness 本体（非本插件）的版本发布说明与风险更新。',
       'release.refresh': '刷新',
@@ -672,6 +768,15 @@ function createOfficerShell(options) {
       'integrations.role.defend': 'Function: runtime detection and handling of prompt injection, jailbreak and secret leaks; registers the defend_report tool and /defend command.',
       'integrations.role.airlock': 'Function: pre-install scanning, install gate, security scores and plugin-page badges; external scanners are required for full coverage.\nLinkage: the officer probes the airlock service and reads its latest report to show scanner readiness/missing list and the latest scan result.',
       'integrations.role.unadapted': 'Function: no adapter description registered.',
+      'integrations.capability.patch': 'Local patch',
+      'integrations.maturity.experimental': 'Experimental linkage',
+      'integrations.maturity.deprecated': 'Deprecated linkage',
+      'integrations.origin.patch': 'Local patch',
+      'integrations.data.patchLocal': 'Local patch',
+      'integrations.data.patchStatus': 'Patch status: {status}',
+      'integrations.data.patchSummary': 'Patch summary: {summary}',
+      'integrations.data.patchMetric': '{label}: {value}',
+      'integrations.data.patchAction': 'Manual action: {label} · {detail}',
       'integrations.data.defend': 'Linked data: rule pack {version} · {count} external scanner(s)',
       'integrations.data.airlockScanners': 'Linked data: scanners ready {ready}/{total}; missing: {missing}',
       'integrations.data.none': 'none',
@@ -715,6 +820,8 @@ function createOfficerShell(options) {
       'decisions.confirm': 'Rescan or approve and enable here.',
       'decisions.rescan': 'Rescan',
       'decisions.approve': 'Approve & enable',
+      'decisions.review': 'Mark reviewed',
+      'decisions.enable': 'Enable plugin',
       'decisions.fallback': '{provider} linkage unavailable ({state}); handle it on the provider page or open an issue to the plugin author for a compatibility update.',
       'decisions.issue': 'Open an issue',
       'decisions.airlockState.missing': 'not installed',
@@ -751,7 +858,33 @@ function createOfficerShell(options) {
       'issues.item': '{severity} · {code}',
       'decisions.rescanInstalledOk': '{name} rescanned.',
       'decisions.trustOk': '{name} approved and enabled.',
+      'decisions.reviewOk': '{name} marked reviewed.',
+      'decisions.enableOk': '{name} enabled.',
       'decisions.actionFailed': '{name} action failed: {message}',
+      'changelog.title': 'Plugin changelog',
+      'changelog.sub': 'This plugin\'s own release notes, shown separately from DeepSeek Harness core release notes.',
+      'changelog.loading': 'Loading plugin changelog…',
+      'changelog.error': 'Plugin changelog unavailable: {message}',
+      'changelog.none': 'No plugin changelog entries.',
+      'patches.title': 'Local patches',
+      'patches.sub': 'Declarative local patches: disabled by default; enabling requires the matching sha256; only restricted read-only JSON sources, manual commands and https links are accepted.',
+      'patches.channelOn': 'Patch channel enabled',
+      'patches.channelOff': 'Patch channel disabled',
+      'patches.empty': 'No local patches.',
+      'patches.localBadge': 'Local patch',
+      'patches.status.enabled': 'enabled',
+      'patches.status.disabled': 'disabled',
+      'patches.status.degraded': 'enabled (source degraded)',
+      'patches.status.quarantined': 'quarantined',
+      'patches.status.unknown': 'unknown',
+      'patches.metrics': 'Metrics: ',
+      'patches.summary': 'Summary: ',
+      'patches.source': 'Source: {source}',
+      'patches.sha': 'sha256: {sha}',
+      'patches.manualActions': 'Manual actions: ',
+      'patches.working': 'Working…',
+      'patches.actionOk': 'Patch {id} action completed.',
+      'patches.actionFailed': 'Patch {id} action failed: {message}',
       'release.title': 'DeepSeek Harness release notes',
       'release.sub': 'Tracks DeepSeek Harness core (not this plugin) release notes and risk-related updates.',
       'release.refresh': 'Refresh',
@@ -849,6 +982,14 @@ function createOfficerShell(options) {
     ];
     function fmt(template, values) {
       return String(template).replace(/\{(\w+)\}/g, (match, key) => (Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : match));
+    }
+    function isSafeLocalRoute(route) {
+        if (typeof route !== 'string') return false;
+        if (route.length < 2 || route[0] !== '/') return false;
+        if (route.startsWith('//') || route.includes('\\')) return false;
+        if (route.includes('://') || /^\/[a-zA-Z][a-zA-Z0-9+.-]*:/.test(route)) return false;
+        if (/[\u0000-\u001f\s]/.test(route)) return false;
+        return true;
     }
     // Defense in depth: never render an unredacted secret snippet even if an old cached payload carried one.
     function redactSnippet(value, maxLength = 160) {
@@ -1041,6 +1182,23 @@ function createOfficerShell(options) {
       if (!data) return [];
       const lines = [];
       const capability = item.adapter && item.adapter.capability;
+      if (capability === 'patch') {
+        lines.push(t('integrations.data.patchLocal'));
+        if (data.status) lines.push(fmt(t('integrations.data.patchStatus'), { status: String(data.status) }));
+        const summaryText = officerShell.localized(data.summary, t);
+        if (summaryText) lines.push(fmt(t('integrations.data.patchSummary'), { summary: summaryText }));
+        for (const metric of Array.isArray(data.metrics) ? data.metrics : []) {
+          const label = officerShell.localized(metric && metric.label, t) || String(metric && metric.path || '');
+          const value = metric && metric.value !== undefined ? String(metric.value) : '—';
+          lines.push(fmt(t('integrations.data.patchMetric'), { label, value }));
+        }
+        for (const action of Array.isArray(data.actions) ? data.actions : []) {
+          const label = officerShell.localized(action && action.label, t) || String(action && action.id || 'action');
+          const detail = action && action.transport === 'manual-command' ? String(action.command || '') : String(action && action.url || '');
+          lines.push(fmt(t('integrations.data.patchAction'), { label, detail }));
+        }
+        return lines;
+      }
       if (capability === 'airlock') {
         if (!data.available && !data.latestReport) lines.push(t('integrations.data.airlockNoReport'));
         else {
@@ -1073,9 +1231,14 @@ function createOfficerShell(options) {
     function IntegrationCapsule({ item, showLinkage, t }) {
       const [open, setOpen] = react.useState(!(item.installed === true));
       const adapter = item.adapter || null;
+      const display = adapter && adapter.display && typeof adapter.display === 'object' ? adapter.display : null;
       const compatibility = item.compatibility || 'unverified';
+      const capLabel = (display && officerShell.localized(display.capabilityLabel, t)) || (adapter ? t('integrations.capability.' + adapter.capability) : '');
+      const roleText = (display && officerShell.localized(display.role, t)) || t(adapter ? 'integrations.role.' + adapter.capability : 'integrations.role.unadapted');
+      const linkageText = display ? officerShell.localized(display.linkage, t) : '';
+      const maturityNote = adapter && adapter.maturityNote ? officerShell.localized(adapter.maturityNote, t) : '';
       const tooltip = adapter
-        ? [t('integrations.capability.' + adapter.capability), adapter.surface, adapter.testedVersion ? ('tested ' + adapter.testedVersion) : '', item.probe ? t('integrations.probe.service').replace('{name}', item.probe.name) : ''].filter(Boolean).join(' · ')
+        ? [capLabel, adapter.surface, adapter.testedVersion ? ('tested ' + adapter.testedVersion) : '', item.probe ? t('integrations.probe.service').replace('{name}', item.probe.name) : '', maturityNote].filter(Boolean).join(' · ')
         : '';
       const lines = integrationDataLines(item, t);
       return h('div', { className: 'so-int so-int-node so-int-capsule' + (open ? ' is-open' : ''), title: tooltip },
@@ -1088,13 +1251,16 @@ function createOfficerShell(options) {
           h('span', { className: 'so-dot ' + statusClass(item) }),
           h('span', { className: 'so-int-name' }, item.name),
           h('span', { className: 'so-int-meta' }, item.version || '—'),
-          adapter ? h('span', { className: 'so-int-cap' }, t('integrations.capability.' + adapter.capability)) : null,
+          adapter ? h('span', { className: 'so-int-cap' }, capLabel) : null,
+          adapter && adapter.maturity === 'experimental' ? h('span', { className: 'so-int-state so-maturity-badge' }, t('integrations.maturity.experimental')) : null,
+          adapter && adapter.maturity === 'deprecated' ? h('span', { className: 'so-int-state so-maturity-badge' }, t('integrations.maturity.deprecated')) : null,
+          adapter && adapter.origin === 'patch' ? h('span', { className: 'so-int-state so-origin-badge' }, t('integrations.origin.patch')) : null,
           h('span', { className: 'so-int-state' }, item.installed ? (item.enabled ? t('integrations.installed') : t('integrations.disabled')) : t('integrations.missing')),
           showLinkage && adapter ? h('span', { className: 'so-int-state ' + compatClass(compatibility) }, t('integrations.compat.' + compatibility)) : null,
         ),
         h('div', { className: 'so-int-capsule-body', 'aria-hidden': !open },
           h('div', { className: 'so-int-capsule-inner' },
-            h('div', { className: 'so-int-desc' }, t(adapter ? 'integrations.role.' + adapter.capability : 'integrations.role.unadapted')),
+            h('div', { className: 'so-int-desc' }, [roleText, linkageText].filter(Boolean).join('\n')),
             lines.length > 0 ? h('div', { className: 'so-int-data' }, lines.join('\n')) : null,
           ),
         ),
@@ -1214,6 +1380,27 @@ function createOfficerShell(options) {
       );
     }
 
+    function PluginChangelogCard({ t, section: initialSection }) {
+      const [state, setState] = react.useState(() => (initialSection ? { phase: 'ready', section: initialSection } : { phase: 'loading' }));
+      react.useEffect(() => {
+        if (initialSection) { setState({ phase: 'ready', section: initialSection }); return undefined; }
+        let alive = true;
+        fetch('/security-officer/api/changelog', { headers: { accept: 'application/json' } })
+          .then(async (response) => {
+            const body = await response.json().catch(() => null);
+            if (!response.ok || !body || body.ok !== true || !body.section) throw new Error((body && body.error) || ('HTTP ' + response.status));
+            if (alive) setState({ phase: 'ready', section: body.section });
+          })
+          .catch((error) => { if (alive) setState({ phase: 'error', message: error instanceof Error ? error.message : String(error) }); });
+        return () => { alive = false; };
+      }, [initialSection]);
+      if (state.phase === 'loading') return h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('changelog.loading'));
+      if (state.phase === 'error') return h('div', { className: 'so-status err' }, fmt(t('changelog.error'), { message: state.message }));
+      const entries = state.section && state.section.data && Array.isArray(state.section.data.entries) ? state.section.data.entries : [];
+      if (entries.length === 0) return h('div', { className: 'so-empty' }, t('changelog.none'));
+      return h(officerShell.ChangelogCard, { section: state.section, t, defaultOpen: true, labels: { title: t('changelog.title'), sub: t('changelog.sub') } });
+    }
+
     function SecurityOfficerPanel({ t, rpcCall, host: entryHost }) {
       const panelClass = 'so-panel' + (entryHost === 'main' ? ' so-panel-main' : '');
       const [state, setState] = react.useState(() => {
@@ -1224,9 +1411,12 @@ function createOfficerShell(options) {
       const [notice, setNotice] = react.useState(null);
       const [decisionBusy, setDecisionBusy] = react.useState(null);
       const [decisionNotice, setDecisionNotice] = react.useState(null);
+      const [patchBusy, setPatchBusy] = react.useState(null);
+      const [patchNotice, setPatchNotice] = react.useState(null);
       const [inventoryOpen, setInventoryOpen] = react.useState(false);
       const [anomaliesOpen, setAnomaliesOpen] = react.useState(true);
       const [privacyTestOpen, setPrivacyTestOpen] = react.useState(false);
+      const [patchesOpen, setPatchesOpen] = react.useState(false);
 
       const load = react.useCallback(() => {
         setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: true, error: null } : { phase: 'loading' }));
@@ -1298,12 +1488,26 @@ function createOfficerShell(options) {
           setBusy(null);
         }
       }, [load, t]);
-      const runDecision = react.useCallback(async (action, name) => {
+      const runDecision = react.useCallback(async (action, item) => {
+        const name = item && item.packageName;
         setDecisionBusy(action.id + ':' + name);
         setDecisionNotice(null);
         try {
-          if (typeof rpcCall !== 'function') throw new Error('Integration connection unavailable');
-          await rpcCall(action.rpc, { name });
+          if (action.route) {
+            if (!isSafeLocalRoute(action.route)) throw new Error('Invalid action route: ' + String(action.route));
+            const payload = { name, ...(item && item.version ? { version: item.version } : {}), ...(action.body && typeof action.body === 'object' ? action.body : {}) };
+            const response = await fetch(action.route, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', accept: 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const body = await response.json().catch(() => null);
+            if (!response.ok || !body) throw new Error((body && (body.error || body.reason)) || ('HTTP ' + response.status));
+            if (body.ok === false) throw new Error(body.error || body.reason || 'action failed');
+          } else {
+            if (typeof rpcCall !== 'function') throw new Error('Integration connection unavailable');
+            await rpcCall(action.rpc, { name });
+          }
           setDecisionNotice({ ok: true, actionId: action.id, name });
           await load();
         } catch (error) {
@@ -1312,6 +1516,35 @@ function createOfficerShell(options) {
           setDecisionBusy(null);
         }
       }, [rpcCall, load]);
+      const runPatchControl = react.useCallback(async (control) => {
+        if (!control || typeof control.id !== 'string') return;
+        const params = control.params && typeof control.params === 'object' ? control.params : {};
+        const name = typeof params.id === 'string' ? params.id : '';
+        const busyKey = control.id + ':' + name;
+        setPatchBusy(busyKey);
+        setPatchNotice(null);
+        try {
+          const response = await fetch('/security-officer/api/action', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ actionId: control.id, params }),
+          });
+          const body = await response.json().catch(() => null);
+          let message = (body && body.error) || ('HTTP ' + response.status);
+          const issue = body && Array.isArray(body.issues) ? body.issues[0] : null;
+          if (issue && issue.user) {
+            const summary = officerShell.localized(issue.user.summary || issue.user.title || '', t);
+            if (summary) message = summary;
+          }
+          if (!response.ok || !body || body.ok !== true) throw new Error(message);
+          setPatchNotice({ ok: true, id: name, actionId: control.id });
+          await load();
+        } catch (error) {
+          setPatchNotice({ ok: false, id: name, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          setPatchBusy(null);
+        }
+      }, [load, t]);
 
       const header = h('div', { className: 'so-hero' },
         h('div', { className: 'so-brand' },
@@ -1372,33 +1605,47 @@ function createOfficerShell(options) {
         if (report && typeof report.packageName === 'string' && !airlockByPackage.has(report.packageName)) airlockByPackage.set(report.packageName, report);
       }
       const decisionProvider = integrations.find((item) => item.adapter && Array.isArray(item.adapter.actions) && item.adapter.actions.length > 0) || null;
-      const decisionState = (() => {
-        const adapter = decisionProvider && decisionProvider.adapter;
+      // With a provider name, resolve only that exact provider (a miss stays not-ready);
+      // without a name, aggregate with the first action-declaring provider.
+      const decisionStateFor = (...args) => {
+        const providerName = args[0];
+        const aggregate = args.length === 0;
+        const provider = aggregate
+          ? decisionProvider
+          : (integrations.find((item) => item && item.name === providerName && item.adapter && Array.isArray(item.adapter.actions) && item.adapter.actions.length > 0) || null);
+        const adapter = provider && provider.adapter;
         const actions = adapter && Array.isArray(adapter.actions) ? adapter.actions : [];
-        const required = actions.map((action) => String(action.rpc || '').split('.').pop()).filter(Boolean);
+        const required = actions.filter((action) => action && action.rpc).map((action) => String(action.rpc).split('.').pop()).filter(Boolean);
         const declared = adapter && Array.isArray(adapter.rpc) ? adapter.rpc : [];
         const missingRpc = required.filter((method) => !declared.includes(method));
-        const installed = Boolean(decisionProvider && decisionProvider.installed);
-        const enabled = Boolean(decisionProvider && decisionProvider.enabled);
-        const compatibility = decisionProvider && decisionProvider.compatibility ? decisionProvider.compatibility : 'missing';
+        const installed = Boolean(provider && provider.installed);
+        const enabled = Boolean(provider && provider.enabled);
+        const compatibility = provider && provider.compatibility ? provider.compatibility : 'missing';
         const ready = installed && enabled && compatibility === 'compatible' && missingRpc.length === 0 && actions.length > 0;
         const state = !installed ? 'missing' : !enabled ? 'disabled' : compatibility !== 'compatible' ? compatibility : 'mismatch';
-        return { ready, state, missingRpc, installed, provider: decisionProvider ? decisionProvider.name : '' };
-      })();
-      const airlockFallback = decisionState.ready || !decisionState.installed ? null : h('div', { className: 'so-status err' }, fmt(t('decisions.fallback'), { provider: decisionState.provider, state: t('decisions.airlockState.' + decisionState.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')));
-      const decisionActionLabel = (action) => t(action.id === 'trust' ? 'decisions.approve' : 'decisions.' + action.id);
-      const decisionDoneKey = (actionId) => (actionId === 'trust' ? 'decisions.trustOk' : 'decisions.rescanInstalledOk');
+        return { ready, state, missingRpc, installed, provider: provider ? provider.name : '' };
+      };
+      const decisionProviders = integrations.filter((item) => item && item.adapter && Array.isArray(item.adapter.actions) && item.adapter.actions.length > 0);
+      const providerFallbacks = decisionProviders
+        .map((provider) => decisionStateFor(provider.name))
+        .filter((state) => state.installed && !state.ready);
+      const airlockFallback = providerFallbacks.length === 0 ? null : h('div', { className: 'so-fallback-list' }, providerFallbacks.map((state) => h('div', { key: state.provider, className: 'so-status err' }, fmt(t('decisions.fallback'), { provider: state.provider, state: t('decisions.airlockState.' + state.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')))));
+      const decisionActionLabels = { trust: 'decisions.approve', rescan: 'decisions.rescan', review: 'decisions.review', enable: 'decisions.enable' };
+      const decisionDoneKeys = { trust: 'decisions.trustOk', rescan: 'decisions.rescanInstalledOk', review: 'decisions.reviewOk', enable: 'decisions.enableOk' };
+      const decisionActionLabel = (action) => t(decisionActionLabels[action.id] || ('decisions.' + action.id));
+      const decisionDoneKey = (actionId) => decisionDoneKeys[actionId] || 'decisions.rescanInstalledOk';
       const renderDecisionActions = (item) => {
         const actions = Array.isArray(item.actions) ? item.actions : [];
         if (actions.length === 0) return null;
+        const providerState = decisionStateFor(item.provider);
         return h('div', { className: 'so-decision-actions' }, actions.map((action) => {
           const busyKey = action.id + ':' + item.packageName;
           return h('button', {
             key: action.id,
             type: 'button',
             className: 'so-btn so-btn-mini' + (action.primary === true ? ' so-btn-primary' : ''),
-            disabled: !decisionState.ready || decisionBusy !== null || busy !== null,
-            onClick: () => runDecision(action, item.packageName),
+            disabled: !providerState.ready || decisionBusy !== null || busy !== null,
+            onClick: () => runDecision(action, item),
           }, decisionBusy === busyKey ? t('action.working') : decisionActionLabel(action));
         }));
       };
@@ -1673,7 +1920,7 @@ function createOfficerShell(options) {
                   h('span', { className: 'so-dot ' + (item.level === 'block' ? 'err' : 'warn') }),
                   h('span', { className: 'so-int-name' }, item.packageName),
                   h('span', { className: 'so-int-meta' }, version),
-                  h('span', { className: 'so-int-state find' }, fmt(t('anomalies.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
+                  h('span', { className: 'so-int-state find' }, item.summary ? item.summary : fmt(t('anomalies.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
                   h('span', { className: 'so-int-state on' }, t('anomalies.enabled')),
                   h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('anomalies.note')),
                   renderDecisionActions(item),
@@ -1690,11 +1937,11 @@ function createOfficerShell(options) {
         h('div', { className: 'so-list' }, decisions.map((item) => {
           const version = item.version || '—';
           const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('decisions.reason'), { reason: item.reasons.join(' / ') }) : '';
-          return h('div', { className: 'so-int so-int-node', key: item.packageName },
+          return h('div', { className: 'so-int so-int-node', key: (item.provider || 'provider') + ':' + item.packageName },
             h('span', { className: 'so-dot warn' }),
             h('span', { className: 'so-int-name' }, item.packageName),
             h('span', { className: 'so-int-meta' }, version),
-            h('span', { className: 'so-int-state find' }, fmt(t('decisions.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
+            h('span', { className: 'so-int-state find' }, item.summary ? item.summary : fmt(t('decisions.item'), { package: item.packageName, version, score: item.score ?? '—', level: item.level || '—' })),
             item.enabled === false ? h('span', { className: 'so-int-state find' }, t('decisions.disabled')) : null,
             h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('decisions.confirm')),
             renderDecisionActions(item),
@@ -1702,6 +1949,70 @@ function createOfficerShell(options) {
         })),
       );
 
+      const patchInfo = data.checks && data.checks.patches ? data.checks.patches : null;
+      const patchRecords = patchInfo && Array.isArray(patchInfo.patches) ? patchInfo.patches : [];
+      const patchChannelEnabled = patchInfo ? patchInfo.enabled !== false : false;
+      const patchLabel = (value) => officerShell.localized(value, t) || '';
+      const renderPatchManualActions = (record) => {
+        const manualActions = record && Array.isArray(record.actions) ? record.actions : [];
+        if (manualActions.length === 0) return null;
+        return h('div', { className: 'so-int-desc' },
+          h('span', { className: 'so-card-sub' }, t('patches.manualActions')),
+          manualActions.map((action) => {
+            const label = patchLabel(action && action.label) || String(action && action.id || 'action');
+            const detail = action && action.transport === 'manual-command' ? String(action.command || '') : String(action && action.url || '');
+            return h('div', { key: action && action.id || label }, label + (detail ? ' · ' + detail : ''));
+          }),
+        );
+      };
+      const patchesCard = patchInfo === null ? null : h('div', { className: 'so-card so-collapsible' + (patchesOpen ? ' is-open' : '') },
+        h('div', { className: 'so-card-head', style: { marginBottom: 0 } },
+          h('button', { type: 'button', className: 'so-card-toggle', 'aria-expanded': patchesOpen, onClick: () => setPatchesOpen((value) => !value) },
+            h('span', { className: 'so-group-chevron', 'aria-hidden': 'true' },
+              h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+                h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+              ),
+            ),
+            h('span', { className: 'so-card-title' }, t('patches.title')),
+            h('span', { className: 'so-card-toggle-stats' }, patchChannelEnabled ? t('patches.channelOn') : t('patches.channelOff')),
+          ),
+        ),
+        h('div', { className: 'so-group-body', 'aria-hidden': !patchesOpen },
+          h('div', { className: 'so-group-inner' },
+            h('div', { style: { paddingTop: '10px' } },
+              h('div', { className: 'so-card-sub', style: { marginBottom: '8px' } }, t('patches.sub')),
+              patchNotice ? h('div', { className: 'so-status ' + (patchNotice.ok ? 'ok' : 'err') }, fmt(t(patchNotice.ok ? 'patches.actionOk' : 'patches.actionFailed'), { id: patchNotice.id, message: patchNotice.error || '' })) : null,
+              patchRecords.length === 0 ? h('div', { className: 'so-empty' }, t('patches.empty')) : h('div', { className: 'so-list' }, patchRecords.map((record) => {
+          const status = record && record.status ? String(record.status) : 'unknown';
+          const statusKey = 'patches.status.' + status;
+          const statusText = t(statusKey) === statusKey ? t('patches.status.unknown') : t(statusKey);
+          const metrics = record && Array.isArray(record.metrics) ? record.metrics : [];
+          const controls = record && Array.isArray(record.controls) ? record.controls : [];
+          const summaryText = patchLabel(record && record.summary);
+          const source = record && record.source && typeof record.source === 'object' ? [record.source.root, record.source.relativePath].filter(Boolean).join('/') : '';
+          return h('div', { className: 'so-int so-int-node so-patch', key: 'patch:' + String(record && record.id || 'unknown') },
+            h('span', { className: 'so-dot ' + (status === 'enabled' ? 'ok' : status === 'degraded' ? 'warn' : status === 'disabled' ? 'off' : 'err') }),
+            h('span', { className: 'so-int-name' }, String(record && record.targetPlugin || record && record.id || 'patch')),
+            h('span', { className: 'so-int-meta' }, String(record && record.version || record && record.id || '')),
+            h('span', { className: 'so-int-state privacy' }, t('patches.localBadge')),
+            h('span', { className: 'so-int-state find' }, statusText),
+            record && record.sha256 ? h('div', { className: 'so-card-sub' }, fmt(t('patches.sha'), { sha: String(record.sha256) })) : null,
+            source ? h('div', { className: 'so-card-sub' }, fmt(t('patches.source'), { source })) : null,
+            summaryText ? h('div', { className: 'so-int-desc' }, t('patches.summary') + ' ' + summaryText) : null,
+            metrics.length > 0 ? h('div', { className: 'so-int-desc' }, t('patches.metrics') + ' ' + metrics.map((metric) => (patchLabel(metric && metric.label) || String(metric && metric.path || '')) + '=' + (metric && metric.value !== undefined ? String(metric.value) : '—')).join(' · ')) : null,
+            renderPatchManualActions(record),
+            controls.length > 0 ? h('div', { className: 'so-decision-actions' }, controls.map((control) => {
+              const busyKey = control.id + ':' + String(control.params && control.params.id || '');
+              const disabled = patchBusy !== null || busy !== null;
+              return h('button', { key: control.id, type: 'button', className: 'so-btn so-btn-mini' + (control.tone === 'primary' ? ' so-btn-primary' : ''), disabled, onClick: () => runPatchControl(control) },
+                patchBusy === busyKey ? t('patches.working') : (patchLabel(control.label) || control.id));
+            })) : null,
+          );
+              })),
+            ),
+          ),
+        ),
+      );
       const privacyFindingCount = privacySignals.reduce((sum, signal) => sum + (signal && Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
       const privacyCard = privacySignals.length === 0 ? null : h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('privacy.title')), h('span', { className: 'so-card-sub' }, t('privacy.sub')), h('span', { className: 'so-card-toggle-stats' }, fmt(t('privacy.stats'), { packages: privacySignals.length, findings: privacyFindingCount }))),
@@ -1791,7 +2102,8 @@ function createOfficerShell(options) {
           h('div', { className: 'so-stat-value' }, String(value)),
           h('div', { className: 'so-stat-hint' }, hintKey),
         ))),
-        h('div', { className: 'so-main' }, safeCard('pulse', t('pulse.title'), pulseCard), safeCard('runtime', t('runtime.title'), runtimeCard)),
+        h('div', { className: 'so-main' }, safeCard('pulse', t('pulse.title'), pulseCard), safeCard('changelog', t('changelog.title'), h(PluginChangelogCard, { t, section: data.changelog }))),
+        h('div', { className: 'so-main' }, safeCard('runtime', t('runtime.title'), runtimeCard), safeCard('host', t('host.title'), hostCard)),
         safeCard('decisions', t('decisions.title'), decisionsCard),
         safeCard('anomalies', t('anomalies.title'), anomaliesCard),
         safeCard('privacy', t('privacy.title'), privacyCard),
@@ -1800,7 +2112,8 @@ function createOfficerShell(options) {
         safeCard('issues', t('issues.title'), issuesCard),
         safeCard('release', t('release.title'), h(ReleaseNotesCard, { t })),
         safeCard('inventory', t('inventory.title'), inventoryCard),
-        h('div', { className: 'so-main' }, safeCard('findings', t('findings.title'), findingsCard), h('div', { className: 'so-side' }, safeCard('host', t('host.title'), hostCard), safeCard('integration', { zh: '集成联动', en: 'Integrations' }, integrationCard), safeCard('suggested', { zh: '建议安装', en: 'Suggested installs' }, suggestedCard), safeCard('updates', t('updates.title'), updateCard))),
+        h('div', { className: 'so-main' }, safeCard('findings', t('findings.title'), findingsCard), h('div', { className: 'so-side' }, safeCard('integration', { zh: '集成联动', en: 'Integrations' }, integrationCard), safeCard('suggested', { zh: '建议安装', en: 'Suggested installs' }, suggestedCard), safeCard('updates', t('updates.title'), updateCard))),
+        safeCard('patches', t('patches.title'), patchesCard),
         h('div', { className: 'so-ack' }, t('footer.ack')),
         h('div', { className: 'so-footer' },
           h('span', { className: 'so-card-sub' }, t('footer.mode')),

@@ -3,7 +3,7 @@ import { INTEGRATION_ADAPTERS } from './descriptors.js';
 import { runtimeState, probeService, probeTools, adapterSummary } from './probes.js';
 import { collectAirlock, collectAirlockSignals } from './airlock.js';
 import { collectScore } from './score.js';
-import { collectTrust } from './trust.js';
+import { collectTrust, collectTrustSignals } from './trust.js';
 import { mergeTrustAudit } from './trust-merge.js';
 
 export { INTEGRATION_ADAPTERS };
@@ -13,11 +13,12 @@ export { mergeTrustAudit } from './trust-merge.js';
 const COLLECTORS = Object.freeze({
     airlock: ({ profileDir }) => collectAirlock(profileDir),
     score: ({ env }) => collectScore(env),
-    trust: ({ env }) => collectTrust(env),
+    trust: ({ env, profileDir }) => collectTrust(env, profileDir),
 });
 
 const SIGNAL_COLLECTORS = Object.freeze({
     airlock: collectAirlockSignals,
+    trust: collectTrustSignals,
 });
 
 export function collectIntegrationData(name, context = {}) {

@@ -1,6 +1,6 @@
 {
     "name": "@dinwlooc/dsh-budget-watch",
-    "version": "0.8.0",
+    "version": "0.8.2",
     "keywords": [
         "dsh-plugin",
         "deepseek-harness",
@@ -25,6 +25,7 @@
         "README.md",
         "README.zh-CN.md",
         "client.js",
+        "LICENSE",
         "settings.js",
         "rates.js",
         "lib/**/*.js"
@@ -51,6 +52,13 @@
         "client": {
             "platform": "web",
             "external": []
+        },
+        "capabilities": {
+            "filesystem": ["read:$DSH_HOME", "write:$DSH_HOME/budget-watch"],
+            "network": ["local:web-server-route"],
+            "env": ["DSH_HOME", "DSH_BUDGET_WATCH_OFFLINE"],
+            "ui": ["panel:main", "panel:conversation-view", "sidebar:panellist"],
+            "host": ["webServer.register", "profileContext", "officerPlatform"]
         }
     },
     "publishConfig": {

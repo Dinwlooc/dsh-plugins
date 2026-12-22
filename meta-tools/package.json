@@ -1,7 +1,7 @@
 {
     "name": "@dinwlooc/dsh-meta-tools",
-    "version": "1.0.0",
-    "description": "Integrated meta-library tools for DeepSeek Harness (v1.0.0): routing + cold-start plan + provisioning, unified project routing declarations (meta_config), independent seat tool with ordered model candidates and parallel dispatch (meta_seat), prompt injection for the main agent and delegated children, and a vendored tool-search disclosure engine",
+    "version": "1.0.1",
+    "description": "Integrated meta-library tools for DeepSeek Harness (v1.0.1): routing + cold-start plan + provisioning, unified project routing declarations (meta_config), independent seat tool with ordered model candidates and parallel dispatch (meta_seat), prompt injection for the main agent and delegated children, and a vendored tool-search disclosure engine",
     "author": "Dinwlooc",
     "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "meta-tools" },
     "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/meta-tools#readme",
@@ -60,6 +60,16 @@
         "client": {
             "platform": "web",
             "external": []
+        },
+        "capabilities": {
+            "filesystem": ["read:workspace", "read:$DSH_HOME", "read:plugin-sources", "write:workspace/.dsh", "write:$DSH_HOME"],
+            "network": ["local:web-server-route", "configurable:matcher.endpoint"],
+            "session": ["read"],
+            "exec": ["spawn:node-worker"],
+            "process": ["cli:exit"],
+            "env": ["DSH_HOME"],
+            "ui": ["panel:main"],
+            "host": ["webServer.register", "workingDirectory", "agents", "agentPresets", "subagents"]
         }
     },
     "peerDependenciesMeta": {

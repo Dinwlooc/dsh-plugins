@@ -1,5 +1,6 @@
 // Web routes for the Security Officer conversation-view panel and the open read-only data channel.
 import { unifiedChecks, runSecurityUpdate, scanUpdates } from './update.js';
+import { INTEGRATION_ADAPTERS } from './integrations.js';
 import { buildReleaseNotes } from './release-notes.js';
 import {
     sendJson,
@@ -13,12 +14,19 @@ import {
     createOfficerReadModel,
     createSection,
     issueFromError,
+    readOfficerChangelogFile,
+    createOfficerPatchesSection,
+    enableOfficerPatch,
+    disableOfficerPatch,
+    rollbackOfficerPatch,
 } from './lib/officer-kit/index.js';
 import { hostUnavailableIssue, officerErrorIssue, mergeIssues } from './issues.js';
 import { MESSAGES } from './messages.js';
 
 export const OFFICER_ID = 'security-officer';
-export const OFFICER_VERSION = '0.2.1';
+export const OFFICER_PACKAGE_NAME = '@dinwlooc/dsh-security-officer';
+const CHANGELOG_FILE = new URL('./changelog.json', import.meta.url);
+export const OFFICER_VERSION = '0.3.0';
 export const OFFICER_DISPLAY_NAME = 'Security Officer';
 export const OFFICER_CAPABILITIES = Object.freeze([
     'security.checks',
@@ -27,6 +35,8 @@ export const OFFICER_CAPABILITIES = Object.freeze([
     'security.inventory',
     'security.risks',
     'security.privacy',
+    'officer.changelog',
+    'officer.patches',
 ]);
 
 function buildDashboardActions({ manager, capturedAt }) {
@@ -66,9 +76,14 @@ function summaryOfIssues(issues) {
     return { total: issues.length, critical: issues.filter((item) => item.severity === 'critical').length, error: issues.filter((item) => item.severity === 'error').length, warn: issues.filter((item) => item.severity === 'warn').length, info: issues.filter((item) => item.severity === 'info').length };
 }
 
+function readPluginChangelog() {
+    return readOfficerChangelogFile(CHANGELOG_FILE, { pluginName: OFFICER_PACKAGE_NAME, currentVersion: OFFICER_VERSION });
+}
+
 function buildReadModel(current) {
     const checks = current.checks || {};
-    const allIssues = Array.isArray(current.issues) ? current.issues : [];
+    const changelog = readPluginChangelog();
+    const allIssues = mergeIssues(Array.isArray(current.issues) ? current.issues : [], changelog.issues);
     const hostIssues = allIssues.filter((item) => item.layer === 'host');
     const integrationIssues = allIssues.filter((item) => item.code === 'E_INTEGRATION_MISMATCH' || item.code === 'E_INTEGRATION_ANOMALY' || item.code === 'E_INTEGRATION_CLI_MISSING');
     const privacyIssues = allIssues.filter((item) => item.code === 'E_PRIVACY_SECRET_FOUND' || item.code === 'E_PRIVACY_TEST_UNVERIFIED');
@@ -80,6 +95,9 @@ function buildReadModel(current) {
     const privacyTestFindingCount = privacyTestSignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
     const observedAt = typeof checks.capturedAt === 'string' ? checks.capturedAt : current.capturedAt;
     const source = 'security-officer';
+    const patchSection = checks.patchSection && typeof checks.patchSection === 'object'
+        ? checks.patchSection
+        : createOfficerPatchesSection({ enabled: false, patches: [], adapters: [], issues: [], audit: [] }, { observedAt });
     const sections = {
         'security.checks': createSection({
             schema: 'dsh-security-officer/security.checks@1',
@@ -131,6 +149,8 @@ function buildReadModel(current) {
             summary: { packages: privacySignals.length, findings: privacyFindingCount, testUnverifiedPackages: privacyTestUnverifiedSignals.length, testUnverifiedFindings: privacyTestUnverifiedFindingCount, testPackages: privacyTestSignals.length, testFindings: privacyTestFindingCount },
             issues: privacyIssues,
         }),
+        'officer.changelog': changelog.section,
+        'officer.patches': patchSection,
     };
     return createOfficerReadModel({
         officerId: OFFICER_ID,
@@ -189,6 +209,7 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
             schema: 'dsh-security-officer/overview@1',
             capturedAt,
             checks,
+            changelog: readPluginChangelog().section,
             issues,
             issueSummary: summaryOfIssues(issues),
             actions,
@@ -228,7 +249,37 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
             env: resolveEnv(),
         });
     }
-    return { overview, readModel, perform, releaseNotes, attachEventClient, closeEventClients, invalidate, broadcast };
+    async function changelog() {
+        return readPluginChangelog().section;
+    }
+    async function patchAction(actionId, params = {}) {
+        const env = resolveEnv();
+        const id = params && typeof params.id === 'string' ? params.id : '';
+        const dirName = 'security-officer';
+        let result;
+        if (actionId === 'patch-enable') {
+            result = enableOfficerPatch({
+                officerId: OFFICER_ID,
+                existingAdapters: Object.keys(INTEGRATION_ADAPTERS),
+                dirName,
+                env,
+                id,
+                sha256: params && typeof params.sha256 === 'string' ? params.sha256 : '',
+                enabledBy: 'ui',
+                patchesEnabled: state.config.patchesEnabled === true,
+            });
+        } else if (actionId === 'patch-disable') {
+            result = disableOfficerPatch({ dirName, env, id, enabledBy: 'ui' });
+        } else if (actionId === 'patch-rollback') {
+            result = rollbackOfficerPatch({ officerId: OFFICER_ID, existingAdapters: Object.keys(INTEGRATION_ADAPTERS), dirName, env, id, enabledBy: 'ui' });
+        } else {
+            const message = 'unknown patch action: ' + String(actionId);
+            return { ok: false, id, issues: [officerErrorIssue(message, { code: 'E_UNKNOWN_PATCH_ACTION', facts: { actionId: String(actionId) } })] };
+        }
+        if (result && result.ok === true) broadcast();
+        return result;
+    }
+    return { overview, readModel, perform, releaseNotes, changelog, patchAction, attachEventClient, closeEventClients, invalidate, broadcast };
 }
 
 export function mountRoutes(webServer, actions) {
@@ -283,6 +334,19 @@ export function mountRoutes(webServer, actions) {
             sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_UPDATE_FAILED', source: 'security-officer' })] });
         }
     });
+    registerExactRoute(webServer, disposers, '/security-officer/api/changelog', async (request, response) => {
+        if (request.method !== 'GET') {
+            response.writeHead(405, { allow: 'GET' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        try {
+            sendJson(response, 200, { ok: true, section: await actions.changelog() });
+        } catch (error) {
+            sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_CHANGELOG_UNAVAILABLE', source: 'security-officer' })] });
+        }
+    });
     registerExactRoute(webServer, disposers, '/security-officer/api/action', async (request, response) => {
         if (request.method !== 'POST') {
             response.writeHead(405, { allow: 'POST' });
@@ -298,7 +362,8 @@ export function mountRoutes(webServer, actions) {
             return;
         }
         const actionId = typeof body.actionId === 'string' ? body.actionId : '';
-        if (!['refresh', 'scan', 'check', 'full'].includes(actionId)) {
+        const patchActions = ['patch-enable', 'patch-disable', 'patch-rollback'];
+        if (!['refresh', 'scan', 'check', 'full', ...patchActions].includes(actionId)) {
             const message = 'unknown action: ' + String(actionId);
             sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_UNKNOWN_ACTION', facts: { actionId: String(actionId) } })] });
             return;
@@ -306,6 +371,18 @@ export function mountRoutes(webServer, actions) {
         try {
             if (actionId === 'refresh') {
                 sendJson(response, 200, createActionResult({ ok: true, actionId, status: 'completed', refresh: true, summary: null, issues: [] }));
+                return;
+            }
+            if (patchActions.includes(actionId)) {
+                const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+                const result = await actions.patchAction(actionId, params);
+                const ok = Boolean(result && result.ok === true);
+                const summary = {
+                    patchId: result && typeof result.id === 'string' ? result.id : (typeof params.id === 'string' ? params.id : null),
+                    status: result && typeof result.status === 'string' ? result.status : null,
+                    enabled: result && typeof result.enabled === 'boolean' ? result.enabled : null,
+                };
+                sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary, issues: Array.isArray(result && result.issues) ? result.issues : [], data: result }));
                 return;
             }
             const result = await actions.perform(actionId);

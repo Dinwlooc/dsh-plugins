@@ -5,7 +5,7 @@ import { DEFAULTS } from './config.js';
 
 export const BUILTIN_SCHEMES = Object.freeze([
     { id: 'soft-budget-watch', name: '软性提醒（budget-watch）', controller: 'budget-watch', mode: 'soft', scope: 'session', nativeUnit: 'weightedTokens', description: 'warn-only token 预算看门狗，不阻断请求或工具。' },
-    { id: 'hard-os-quota', name: '硬控制（dsh-os-quota）', controller: 'dsh-os-quota', mode: 'hard-tool', scope: 'session', nativeUnit: 'rawTokens', description: 'tool 级 pre-execute 准入；在隔离运行测试通过前仅作方案预览。' },
+    { id: 'hard-budget-guard', name: '硬熔断（dsh-budget-guard-plugin）', controller: 'dsh-budget-guard', mode: 'hard-stop', scope: 'session', nativeUnit: 'CNY', description: '会话级金额/Token 硬熔断；预算官只读其快照并转写预算方案，不写其配置、不做第二个阻断器。' },
 ]);
 
 export function stateFile(home) { return path.join(home, 'budget-officer', 'schemes.json'); }

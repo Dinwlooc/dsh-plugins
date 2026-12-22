@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
 function createOfficerShell(options) {
     const react = options && options.react;
     const h = options && options.h;
-    const version = '1.0.0';
+    const version = '1.1.0';
     const css = [
         '.os-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center;}',
         '.os-btn{appearance:none;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 86%, transparent);color:var(--dsw-alias-label-primary);border-radius:9px;padding:7px 12px;font-size:12px;font-weight:550;cursor:pointer;}',
@@ -39,6 +39,14 @@ function createOfficerShell(options) {
         '.os-issue-summary{flex-basis:100%;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);padding-left:16px;white-space:pre-line;}',
         '.os-issue-dev{flex-basis:100%;padding-left:16px;font-size:10px;color:var(--dsw-alias-label-tertiary);}',
         '.os-issue-dev pre{margin:4px 0 0;padding:8px;border-radius:8px;overflow:auto;white-space:pre-wrap;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 80%, transparent);}',
+        '.os-changelog-list{display:flex;flex-direction:column;gap:10px;}',
+        '.os-changelog-entry{padding:9px 11px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-default,#30384b) 65%, transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 45%, transparent);font-size:12px;}',
+        '.os-changelog-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;}',
+        '.os-changelog-version{font-weight:650;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}',
+        '.os-changelog-date{font-size:10px;color:var(--dsw-alias-label-tertiary);}',
+        '.os-changelog-change{margin:5px 0 0;line-height:1.5;color:var(--dsw-alias-label-secondary);}',
+        '.os-changelog-action{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));margin-right:6px;}',
+        '.os-changelog-migration{color:var(--dsw-alias-label-tertiary);font-size:11px;}',
     ].join('\n');
     const SECRET_PATTERNS = [
         [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
@@ -172,7 +180,55 @@ function createOfficerShell(options) {
             ),
         );
     }
-    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel };
+    function ChangelogCard(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const section = props && props.section ? props.section : null;
+        const data = section && section.data && typeof section.data === 'object' ? section.data : null;
+        const entries = data && Array.isArray(data.entries) ? data.entries.slice(0, 20) : [];
+        const stateHook = react && typeof react.useState === 'function' ? react.useState : (initial) => [initial, () => {}];
+        const [open, setOpen] = stateHook(props && props.defaultOpen === true);
+        if (entries.length === 0) return null;
+        const zh = isZh(t);
+        const defaults = zh
+            ? { title: '插件更新日志', sub: '本插件自身的版本说明，含兼容层轮替与面向用户变更。', stats: '共 {total} 条', migration: '迁移：', empty: '暂无更新日志条目。' }
+            : { title: 'Plugin changelog', sub: 'This plugin\'s own release notes, including compatibility rotations and user-facing changes.', stats: '{total} entries', migration: 'Migration: ', empty: 'No changelog entries.' };
+        const labels = Object.assign({}, defaults, props && props.labels ? props.labels : {});
+        const actionLabels = zh
+            ? { added: '新增兼容', experimental: '实验性兼容', deprecated: '弃用兼容', retired: '退役兼容', replaced: '兼容替换' }
+            : { added: 'compat added', experimental: 'experimental compat', deprecated: 'compat deprecated', retired: 'compat retired', replaced: 'compat replaced' };
+        return h('div', { className: 'os-card os-collapsible' + (open ? ' is-open' : '') },
+            h('div', { className: 'os-card-head', style: { marginBottom: 0 } },
+                h('button', { type: 'button', className: 'os-card-toggle', 'aria-expanded': open, onClick: () => setOpen((value) => !value) },
+                    h('span', { className: 'os-group-chevron', 'aria-hidden': 'true' },
+                        h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+                            h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                        ),
+                    ),
+                    h('span', { className: 'os-card-title' }, labels.title),
+                    h('span', { className: 'os-card-stats' }, fill(labels.stats, { total: entries.length })),
+                ),
+            ),
+            h('div', { className: 'os-group-body', 'aria-hidden': !open },
+                h('div', { className: 'os-group-inner' },
+                    h('div', { className: 'os-card-sub', style: { marginBottom: '8px' } }, labels.sub),
+                    h('div', { className: 'os-changelog-list' }, entries.map((entry, index) => h('div', { className: 'os-changelog-entry', key: entry.version || ('entry:' + index) },
+                        h('div', { className: 'os-changelog-head' },
+                            h('span', { className: 'os-changelog-version' }, redactText(entry.version, 40)),
+                            entry.date ? h('span', { className: 'os-changelog-date' }, redactText(entry.date, 20)) : null,
+                            entry.title ? h('span', null, redactText(localized(entry.title, t), 160)) : null,
+                        ),
+                        entry.summary ? h('div', { className: 'os-changelog-change' }, redactText(localized(entry.summary, t), 400)) : null,
+                        (Array.isArray(entry.changes) ? entry.changes : []).map((change, changeIndex) => h('div', { className: 'os-changelog-change', key: changeIndex },
+                            change && change.kind === 'compatibility' && change.action ? h('span', { className: 'os-changelog-action' }, actionLabels[change.action] || change.action) : null,
+                            h('span', null, redactText(localized(change && change.text, t), 400)),
+                            change && change.migration ? h('div', { className: 'os-changelog-migration' }, labels.migration + redactText(localized(change.migration, t), 400)) : null,
+                        )),
+                    ))),
+                ),
+            ),
+        );
+    }
+    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel, ChangelogCard };
 }
 // END officer-client-shell
     const officerShell = createOfficerShell({ react, h });
@@ -208,6 +264,9 @@ function createOfficerShell(options) {
 '.bo-stat-hint{font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:2px;}',
       '.bo-main{display:grid;grid-template-columns:minmax(280px,1.05fr) minmax(280px,1fr);gap:12px;align-items:stretch;min-height:0;}',
       '.bo-main.bo-main-single{grid-template-columns:minmax(0,1fr);}',
+      '.bo-changelog-wrap{position:relative;min-height:0;min-width:0;}',
+      '.bo-changelog-wrap > .os-card{position:absolute;inset:0;display:flex;flex-direction:column;min-height:0;overflow:hidden;}',
+      '.bo-changelog-wrap .os-group-body{flex:1 1 auto;min-height:0;overflow-y:auto;}',
 '.bo-main > .bo-card{display:flex;flex-direction:column;min-height:0;max-height:480px;}',
       '.bo-main.bo-main-single > .bo-card{max-height:760px;}',
 '.bo-card-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px;}',
@@ -499,6 +558,7 @@ function createOfficerShell(options) {
       'scheme.apply': '设为当前方案',
       'scheme.current': '当前：{name}（{mode}）',
       'grant.title': '会话预算拨款',
+      'grant.unverifiedWarning': '此面板的会话预算拨款功能尚未验证，请暂时不要使用；其余只读聚合与配置功能不受影响。',
       'grant.amount': '额度',
       'grant.unit': '单位',
       'grant.amountPlaceholder': '例如 1M、500k、100',
@@ -664,6 +724,24 @@ function createOfficerShell(options) {
             'matrix.compat.compatible': '兼容',
       'matrix.compat.unverified': '待核验',
       'matrix.compat.mismatch': '接口不匹配',
+      'matrix.experimental': '实验性联动',
+      'matrix.patch': '本地补丁',
+      'changelog.title': '插件更新日志',
+ 'patches.title': '本地补丁',
+ 'patches.sub': '声明式本地补丁：默认禁用，启用需匹配 sha256；仅支持受限只读 JSON 源、手动命令与 https 外链。',
+ 'patches.channelOn': '补丁通道已开启',
+ 'patches.channelOff': '补丁通道已关闭',
+ 'patches.empty': '暂无本地补丁。',
+ 'patches.localBadge': '本地补丁',
+ 'patches.status.enabled': '已启用',
+ 'patches.status.disabled': '已禁用',
+ 'patches.status.degraded': '已启用（数据读取降级）',
+ 'patches.status.quarantined': '已隔离',
+ 'patches.status.unknown': '未知状态',
+ 'patches.summary': '摘要：',
+ 'patches.working': '处理中…',
+ 'patches.actionOk': '补丁 {id} 操作已完成。',
+ 'patches.actionFailed': '补丁 {id} 操作失败：{message}',
       'matrix.surfaceLine': '接口：{value}',
       'matrix.testedLine': '测试版本：{value}',
       'records.session': '会话 {id}',
@@ -753,6 +831,7 @@ function createOfficerShell(options) {
       'scheme.apply': 'Set active scheme',
       'scheme.current': 'Active: {name} ({mode})',
       'grant.title': 'Session budget grant',
+      'grant.unverifiedWarning': 'Session budget grants from this panel are not yet verified; do not use it for now. Other read-only aggregation and configuration features are unaffected.',
       'grant.amount': 'Amount',
       'grant.unit': 'Unit',
       'grant.amountPlaceholder': 'e.g. 1M, 500k, 100',
@@ -918,6 +997,24 @@ function createOfficerShell(options) {
             'matrix.compat.compatible': 'compatible',
       'matrix.compat.unverified': 'unverified',
       'matrix.compat.mismatch': 'interface mismatch',
+      'matrix.experimental': 'Experimental linkage',
+      'matrix.patch': 'Local patch',
+      'changelog.title': 'Plugin changelog',
+ 'patches.title': 'Local patches',
+ 'patches.sub': 'Declarative local patches: disabled by default; enabling requires the matching sha256; only restricted read-only JSON sources, manual commands and https links are accepted.',
+ 'patches.channelOn': 'Patch channel enabled',
+ 'patches.channelOff': 'Patch channel disabled',
+ 'patches.empty': 'No local patches.',
+ 'patches.localBadge': 'Local patch',
+ 'patches.status.enabled': 'enabled',
+ 'patches.status.disabled': 'disabled',
+ 'patches.status.degraded': 'enabled (source degraded)',
+ 'patches.status.quarantined': 'quarantined',
+ 'patches.status.unknown': 'unknown',
+ 'patches.summary': 'Summary: ',
+ 'patches.working': 'Working…',
+ 'patches.actionOk': 'Patch {id} action completed.',
+ 'patches.actionFailed': 'Patch {id} action failed: {message}',
       'matrix.surfaceLine': 'Surfaces: {value}',
       'matrix.testedLine': 'Tested: {value}',
       'records.session': 'Session {id}',
@@ -1174,14 +1271,17 @@ function createOfficerShell(options) {
           h('span', { className: 'bo-int-meta' }, item.version || '—'),
           h('span', { className: 'bo-int-cap' }, roleLabel(item.role, t)),
           h('span', { className: 'bo-int-state' }, stateText),
-          compatText ? h('span', { className: 'bo-int-state ' + (item.compatibility === 'compatible' ? 'on' : 'find') }, compatText) : null
+          compatText ? h('span', { className: 'bo-int-state ' + (item.compatibility === 'compatible' ? 'on' : 'find') }, compatText) : null,
+          item.maturity === 'experimental' ? h('span', { className: 'bo-int-state find' }, t('matrix.experimental')) : null,
+          item.origin === 'patch' ? h('span', { className: 'bo-int-state find' }, t('matrix.patch')) : null
         ),
         h('div', { className: 'bo-int-capsule-body', 'aria-hidden': !open },
           h('div', { className: 'bo-int-capsule-inner' },
             h('div', { className: 'bo-int-desc' }, summaryText + (linkageText ? '\n' + linkageText : '')),
             caps.length ? h('div', { className: 'bo-chips' }, caps.map((c, i) => h('span', { className: 'bo-int-cap', key: i }, capabilityLabel(c, t)))) : null,
             surfaces.length ? h('div', { className: 'bo-int-data' }, fmt(t('matrix.surfaceLine'), { value: surfaces.join(' · ') })) : null,
-            item.testedVersion ? h('div', { className: 'bo-int-data' }, fmt(t('matrix.testedLine'), { value: item.testedVersion })) : null
+            item.testedVersion ? h('div', { className: 'bo-int-data' }, fmt(t('matrix.testedLine'), { value: item.testedVersion })) : null,
+            item.maturityNote ? h('div', { className: 'bo-int-data' }, officerShell.localized(item.maturityNote, t)) : null
           )
         )
       );
@@ -1343,6 +1443,7 @@ function createOfficerShell(options) {
           thresholdPoints.length > 0 ? h('div', { className: 'bo-rec-thresholds' }, thresholdPoints.map((point, index) => h('span', { key: index, className: 'bo-rec-threshold' + (point.reached ? ' reached' : '') }, fmt(t('records.thresholdAt'), { pct: Math.round(point.ratio * 100), at: point.atWeighted === null || point.atWeighted === undefined ? '—' : tokens(point.atWeighted) }) + (point.reached ? ' · ' + t('records.reached') : '')))) : null,
           activeScheme ? h('div', { className: 'bo-rec-grant' },
             h('div', { className: 'bo-card-sub' }, t('grant.title') + ' · ' + activeScheme.name),
+            h('div', { className: 'bo-status err', style: { marginTop: '4px' } }, t('grant.unverifiedWarning')),
             grantAllowed ? h('div', { className: 'bo-rec-grant-form' },
               h('label', { className: 'bo-field' }, t('grant.amount'), h('input', { className: 'bo-input', type: 'text', inputMode: 'decimal', placeholder: t('grant.amountPlaceholder'), value: grantAmount, onChange: (e) => setGrantAmount(e.target.value) })),
               h('label', { className: 'bo-field' }, t('grant.unit'), h('select', { className: 'bo-input', value: grantUnit, onChange: (e) => setGrantUnit(e.target.value) }, ['weightedTokens', 'rawTokens', 'CNY', 'USD'].map((u) => h('option', { key: u, value: u }, u)))),
@@ -1729,6 +1830,9 @@ function createOfficerShell(options) {
       const [fundingNotice, setFundingNotice] = react.useState(null);
       const [probeNotice, setProbeNotice] = react.useState(null);
       const [agQuota, setAgQuota] = react.useState(() => readAgCached());
+      const [changelog, setChangelog] = react.useState(null);
+      const [patchBusy, setPatchBusy] = react.useState(null);
+      const [patchNotice, setPatchNotice] = react.useState(null);
       const [busy, setBusy] = react.useState(null);
       const agQuotaHint = quotaHintFromAg(agQuota);
 
@@ -1747,6 +1851,16 @@ function createOfficerShell(options) {
             const message = error instanceof Error ? error.message : String(error);
             setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: false, error: message, stale: true } : { phase: 'error', message, stale: false }));
           });
+      }, []);
+
+      const loadChangelog = react.useCallback(() => {
+        if (typeof fetch !== 'function') return Promise.resolve();
+        return fetch('/budget-officer/api/changelog', { headers: { accept: 'application/json' } })
+          .then(async (response) => ({ responseOk: response.ok, body: await response.json().catch(() => null) }))
+          .then(({ responseOk, body }) => {
+            if (responseOk && body && body.ok === true && body.section) setChangelog(body.section);
+          })
+          .catch(() => {});
       }, []);
 
       const loadAgQuota = react.useCallback(() => {
@@ -1775,6 +1889,11 @@ function createOfficerShell(options) {
       }, [load]);
 
       react.useEffect(() => { load(); loadAgQuota(); }, [load, loadAgQuota]);
+      react.useEffect(() => {
+        if (state.phase !== 'ready') return;
+        const delivered = state.data && state.data.changelog && state.data.changelog.schema === 'dsh-officer-kit/officer.changelog@1';
+        if (!delivered) loadChangelog();
+      }, [state.phase, state.data, loadChangelog]);
       const agQuotaHintKey = JSON.stringify(agQuotaHint);
       react.useEffect(() => {
         if (agQuotaHint.length > 0) load(agQuotaHint);
@@ -1838,6 +1957,19 @@ function createOfficerShell(options) {
         const cards = fundingPlansToCards(plans);
         setFundingDraft(cards.length > 0 ? cards : [emptyFundingCard()]);
       }, [fundingDraft]);
+
+      const runPatchControl = react.useCallback(async (control) => {
+        const id = control && control.params && typeof control.params.id === 'string' ? control.params.id : '';
+        setPatchNotice(null); setPatchBusy(String(control.id || 'patch') + ':' + id);
+        try {
+          const response = await fetch('/budget-officer/api/action', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ actionId: control.id, params: control.params || {} }) });
+          const body = await response.json().catch(() => ({}));
+          if (!response.ok || !body || body.ok !== true) throw new Error((body && (body.error || (body.issues && body.issues[0] && body.issues[0].llm && body.issues[0].llm.summary))) || ('HTTP ' + response.status));
+          setPatchNotice({ ok: true, id });
+          await load(agQuotaHint);
+        } catch (error) { setPatchNotice({ ok: false, id, message: error instanceof Error ? error.message : String(error) }); }
+        finally { setPatchBusy(null); }
+      }, [load, agQuotaHint]);
 
       const runCliAction = react.useCallback(async (item, action) => {
         setCliNotice(null); setBusy(action.id || 'action');
@@ -2112,8 +2244,40 @@ function createOfficerShell(options) {
         )))
       ) : null;
 
-      const budgetIssues = Array.isArray(data.issues) ? data.issues : [];
+      const budgetIssues = (Array.isArray(data.issues) ? data.issues : []).filter((issue) => issue && issue.code === 'E_PLAN_ERROR');
       const issuesCard = budgetIssues.length === 0 ? null : h(officerShell.IssuesPanel, { t, issues: budgetIssues });
+      const deliveredChangelog = data.changelog && data.changelog.schema === 'dsh-officer-kit/officer.changelog@1' ? data.changelog : null;
+      const activeChangelog = deliveredChangelog || changelog;
+      const changelogEntries = activeChangelog && activeChangelog.data && Array.isArray(activeChangelog.data.entries) ? activeChangelog.data.entries : [];
+      const changelogInner = activeChangelog && changelogEntries.length > 0 ? h(officerShell.ChangelogCard, { section: activeChangelog, t, defaultOpen: true }) : null;
+      const changelogCard = changelogInner ? h('div', { className: 'bo-changelog-wrap' }, changelogInner) : null;
+      const patchInfo = data.patches && typeof data.patches === 'object' ? data.patches : { enabled: false, patches: [] };
+      const patchRecords = Array.isArray(patchInfo.patches) ? patchInfo.patches : [];
+      const patchCard = h(CollapsibleCard, { title: t('patches.title'), subtitle: t('patches.sub'), count: patchRecords.length, defaultOpen: false },
+        h('div', { className: 'bo-card-sub', style: { marginBottom: '8px' } }, patchInfo.enabled === true ? t('patches.channelOn') : t('patches.channelOff')),
+        patchNotice ? h('div', { className: 'bo-status ' + (patchNotice.ok ? '' : 'err') }, patchNotice.ok ? fmt(t('patches.actionOk'), { id: patchNotice.id }) : fmt(t('patches.actionFailed'), { id: patchNotice.id, message: patchNotice.message || '' })) : null,
+        patchRecords.length === 0 ? h('div', { className: 'bo-empty' }, t('patches.empty')) : h('div', { className: 'bo-list' }, patchRecords.map((record) => {
+          const status = record && record.status ? String(record.status) : 'unknown';
+          const statusKey = 'patches.status.' + status;
+          const statusText = t(statusKey) === statusKey ? t('patches.status.unknown') : t(statusKey);
+          const summaryText = record && record.summary ? localized(record.summary, t) : '';
+          const controls = record && Array.isArray(record.controls) ? record.controls : [];
+          return h('div', { className: 'bo-int bo-int-node', key: 'patch:' + String(record && record.id || 'unknown') },
+            h('div', { className: 'bo-int-main' },
+              h('span', { className: 'bo-int-name' }, String(record && record.targetPlugin || record && record.id || 'patch')),
+              h('span', { className: 'bo-int-state ' + (status === 'enabled' || status === 'degraded' ? 'on' : status === 'quarantined' ? 'warn' : 'off') }, statusText),
+              h('span', { className: 'bo-int-state find' }, t('patches.localBadge'))
+            ),
+            record && record.sha256 ? h('div', { className: 'bo-int-data' }, 'sha256: ' + String(record.sha256)) : null,
+            summaryText ? h('div', { className: 'bo-int-desc' }, t('patches.summary') + ' ' + summaryText) : null,
+            controls.length === 0 ? null : h('div', { className: 'bo-actions-row' }, controls.map((control) => {
+              const busyKey = String(control.id || 'patch') + ':' + String(control.params && control.params.id || '');
+              return h('button', { key: control.id, type: 'button', className: 'bo-btn bo-btn-mini' + (control.tone === 'primary' ? ' bo-btn-primary' : ''), disabled: patchBusy !== null || busy !== null, onClick: () => runPatchControl(control) }, patchBusy === busyKey ? t('patches.working') : localized(control.label, t));
+            }))
+          );
+        }))
+      );
+
       const safeCard = (key, title, node) => node === null || node === undefined ? null : h(officerShell.CardBoundary, { key, title, t }, node);
 
       return h('div', { className: panelClass },
@@ -2125,13 +2289,14 @@ function createOfficerShell(options) {
           h('div', { className: 'bo-stat-value' }, value),
           h('div', { className: 'bo-stat-hint' }, t(hintKey))
         ))),
+        h('div', { className: 'bo-main' }, safeCard('pulse', t('pulse.title'), pulseCard), safeCard('changelog', t('changelog.title'), changelogCard)),
+        h('div', { className: 'bo-main' }, safeCard('quota', t('quota.title'), quotaCard), safeCard('cli', t('cli.title'), cliCard)),
+        h('div', { className: 'bo-main' }, safeCard('scheme', t('scheme.title'), schemeCard), safeCard('records', t('records.title'), recordsCard)),
         safeCard('anomalies', { zh: '异常工况', en: 'Anomalies' }, anomaliesCard),
         safeCard('issues', { zh: '问题与诊断', en: 'Issues & diagnostics' }, issuesCard),
-        h('div', { className: 'bo-main' }, safeCard('pulse', t('pulse.title'), pulseCard), safeCard('quota', t('quota.title'), quotaCard)),
-        h('div', { className: 'bo-main' }, safeCard('scheme', t('scheme.title'), schemeCard), safeCard('records', t('records.title'), recordsCard)),
         h('div', { className: 'bo-main bo-main-single' }, safeCard('usage', t('usage.title'), usageCard)),
-        safeCard('cli', t('cli.title'), cliCard),
         h('div', { className: 'bo-main' }, safeCard('matrix', t('matrix.title'), matrixCard), safeCard('suggest', t('suggest.title'), suggestedCard)),
+        safeCard('patches', t('patches.title'), patchCard),
         h('div', { className: 'bo-ack' }, t('footer.ack')),
         h('div', { className: 'bo-footer' },
           h('span', { className: 'bo-card-sub' }, t('footer.mode')),
@@ -2154,7 +2319,7 @@ function createOfficerShell(options) {
     }
     exports.apply = apply;
     exports.inject = inject;
-    exports.__internals = Object.freeze({ modelFamilyOf, buildModelColorMap, familyHueAt, variantColorFor, DailyCostChart, emptyFundingCard, fundingPlansToCards, fundingCardsToPlans, parseBudgetInput, IntegrationCapsule, CollapsibleCard, filterAnomalies, orderLegendLabels, money, setDisplayConfig, zh, en });
+    exports.__internals = Object.freeze({ modelFamilyOf, buildModelColorMap, familyHueAt, variantColorFor, DailyCostChart, emptyFundingCard, fundingPlansToCards, fundingCardsToPlans, parseBudgetInput, IntegrationCapsule, CollapsibleCard, ChangelogCard: officerShell.ChangelogCard, filterAnomalies, orderLegendLabels, money, setDisplayConfig, zh, en });
     return module.exports;
   },
 });

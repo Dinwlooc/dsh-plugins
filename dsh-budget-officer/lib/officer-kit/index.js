@@ -6,4 +6,6 @@ export * from './actions.js';
 export * from './adapters.js';
 export * from './host.js';
 export * from './read-model.js';
+export * from './changelog.js';
+export * from './patches.js';
 export { readOfficerSection } from './platform-client.js';

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const OFFICER_KIT_VERSION = '1.0.0';
+export const OFFICER_KIT_VERSION = '1.1.0';
 
 export function resolveHomeDir(env = process.env) {
     if (env && typeof env.DSH_HOME === 'string' && env.DSH_HOME !== '') return env.DSH_HOME;

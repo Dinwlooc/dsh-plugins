@@ -81,7 +81,7 @@ function normalizeLlm(input, fallbackSummary, facts = {}) {
 export function createDiagnosticIssue(input = {}) {
     const code = typeof input.code === 'string' && input.code !== '' ? input.code : 'E_OFFICER_ISSUE';
     const severity = ['info', 'warn', 'error', 'critical'].includes(input.severity) ? input.severity : 'error';
-    const layer = ['host', 'officer', 'adapter', 'downstream', 'external', 'ui'].includes(input.layer) ? input.layer : 'officer';
+    const layer = ['host', 'officer', 'adapter', 'downstream', 'external', 'ui', 'patch'].includes(input.layer) ? input.layer : 'officer';
     const source = typeof input.source === 'string' && input.source !== '' ? input.source : 'officer';
     const capturedAt = typeof input.capturedAt === 'string' && input.capturedAt !== '' ? input.capturedAt : new Date().toISOString();
     const fallbackSummary = input.llm && input.llm.summary ? input.llm.summary : code;

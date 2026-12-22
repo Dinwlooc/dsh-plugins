@@ -4,6 +4,18 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const REQUIRED_TOOLS = Object.freeze(['gh', 'npm']);
+const CLI_CHECK_TTL_MS = 30000;
+const cliCache = new Map();
+
+function cacheKey(env) {
+    return JSON.stringify([
+        env && env.PATH,
+        env && env.PATHEXT,
+        env && env.GH_CONFIG_DIR,
+        env && env.HOME,
+        env && env.USERPROFILE,
+    ]);
+}
 
 function extensions(env) {
     return String((env && env.PATHEXT) || process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
@@ -60,6 +72,9 @@ function findOnPath(command, env) {
 
 /** Return structured CLI availability for dsh-score. Never throws. */
 export function checkScoreCli(env = process.env) {
+    const key = cacheKey(env);
+    const cached = cliCache.get(key);
+    if (cached && Date.now() - cached.at < CLI_CHECK_TTL_MS) return cached.value;
     const tools = {};
     const missing = [];
     const invalid = [];
@@ -72,7 +87,7 @@ export function checkScoreCli(env = process.env) {
     }
     const auth = tools.gh && tools.gh.status === 'ok' ? checkGhAuth(env, tools.gh.path) : { status: 'unknown' };
     const authProblem = auth.status === 'required' || auth.status === 'failed';
-    return {
+    const value = {
         ok: missing.length === 0 && invalid.length === 0 && !authProblem,
         required: [...REQUIRED_TOOLS],
         missing,
@@ -80,4 +95,7 @@ export function checkScoreCli(env = process.env) {
         auth,
         tools,
     };
+    if (cliCache.size >= 32) cliCache.clear();
+    cliCache.set(key, { at: Date.now(), value });
+    return value;
 }

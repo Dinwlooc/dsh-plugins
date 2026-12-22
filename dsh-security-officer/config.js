@@ -7,6 +7,7 @@ import { TEST_PATH_DEFAULTS, TEST_MARKER_DEFAULT } from './audit.js';
 export const CATEGORY_IDS = Object.freeze(['network', 'shell', 'fs', 'env', 'eval']);
 export const DEFAULTS = Object.freeze({
     enabled: true,
+    patchesEnabled: true,
     maxFiles: 400,
     maxFileBytes: 1024 * 1024,
     maxDepth: 6,
@@ -30,6 +31,7 @@ export const DEFAULTS = Object.freeze({
 export const CONFIG_KEYS = Object.freeze(Object.keys(DEFAULTS));
 export const SETTINGS_FIELDS = Object.freeze([
     { key: 'enabled', type: 'boolean', description: 'Enable the security_audit tool. When false, security_audit returns a disabled result.' },
+    { key: 'patchesEnabled', type: 'boolean', description: 'Enable the declarative local patch channel. Individual patches remain disabled until explicitly enabled with their matching sha256.' },
     { key: 'maxFiles', type: 'integer', min: 1, max: 5000, description: 'Maximum source files read per package.' },
     { key: 'maxFileBytes', type: 'integer', min: 256, max: 10 * 1024 * 1024, description: 'Skip files larger than this many bytes.' },
     { key: 'maxDepth', type: 'integer', min: 0, max: 12, description: 'Maximum directory depth below the package root.' },
@@ -85,6 +87,8 @@ function stringList(value, options) {
 export function validateField(key, value) {
     switch (key) {
         case 'enabled':
+            return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
+        case 'patchesEnabled':
             return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
         case 'maxFiles': {
             const v = clampInt(value, 1, 5000);

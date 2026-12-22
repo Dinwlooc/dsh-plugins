@@ -4,7 +4,7 @@
 function createOfficerShell(options) {
     const react = options && options.react;
     const h = options && options.h;
-    const version = '1.0.0';
+    const version = '1.1.0';
     const css = [
         '.os-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center;}',
         '.os-btn{appearance:none;border:1px solid var(--dsw-alias-border-default,#30384b);background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 86%, transparent);color:var(--dsw-alias-label-primary);border-radius:9px;padding:7px 12px;font-size:12px;font-weight:550;cursor:pointer;}',
@@ -29,6 +29,14 @@ function createOfficerShell(options) {
         '.os-issue-summary{flex-basis:100%;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);padding-left:16px;white-space:pre-line;}',
         '.os-issue-dev{flex-basis:100%;padding-left:16px;font-size:10px;color:var(--dsw-alias-label-tertiary);}',
         '.os-issue-dev pre{margin:4px 0 0;padding:8px;border-radius:8px;overflow:auto;white-space:pre-wrap;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 80%, transparent);}',
+        '.os-changelog-list{display:flex;flex-direction:column;gap:10px;}',
+        '.os-changelog-entry{padding:9px 11px;border-radius:10px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-default,#30384b) 65%, transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 45%, transparent);font-size:12px;}',
+        '.os-changelog-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;}',
+        '.os-changelog-version{font-weight:650;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}',
+        '.os-changelog-date{font-size:10px;color:var(--dsw-alias-label-tertiary);}',
+        '.os-changelog-change{margin:5px 0 0;line-height:1.5;color:var(--dsw-alias-label-secondary);}',
+        '.os-changelog-action{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));margin-right:6px;}',
+        '.os-changelog-migration{color:var(--dsw-alias-label-tertiary);font-size:11px;}',
     ].join('\n');
     const SECRET_PATTERNS = [
         [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
@@ -162,5 +170,53 @@ function createOfficerShell(options) {
             ),
         );
     }
-    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel };
+    function ChangelogCard(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const section = props && props.section ? props.section : null;
+        const data = section && section.data && typeof section.data === 'object' ? section.data : null;
+        const entries = data && Array.isArray(data.entries) ? data.entries.slice(0, 20) : [];
+        const stateHook = react && typeof react.useState === 'function' ? react.useState : (initial) => [initial, () => {}];
+        const [open, setOpen] = stateHook(props && props.defaultOpen === true);
+        if (entries.length === 0) return null;
+        const zh = isZh(t);
+        const defaults = zh
+            ? { title: '插件更新日志', sub: '本插件自身的版本说明，含兼容层轮替与面向用户变更。', stats: '共 {total} 条', migration: '迁移：', empty: '暂无更新日志条目。' }
+            : { title: 'Plugin changelog', sub: 'This plugin\'s own release notes, including compatibility rotations and user-facing changes.', stats: '{total} entries', migration: 'Migration: ', empty: 'No changelog entries.' };
+        const labels = Object.assign({}, defaults, props && props.labels ? props.labels : {});
+        const actionLabels = zh
+            ? { added: '新增兼容', experimental: '实验性兼容', deprecated: '弃用兼容', retired: '退役兼容', replaced: '兼容替换' }
+            : { added: 'compat added', experimental: 'experimental compat', deprecated: 'compat deprecated', retired: 'compat retired', replaced: 'compat replaced' };
+        return h('div', { className: 'os-card os-collapsible' + (open ? ' is-open' : '') },
+            h('div', { className: 'os-card-head', style: { marginBottom: 0 } },
+                h('button', { type: 'button', className: 'os-card-toggle', 'aria-expanded': open, onClick: () => setOpen((value) => !value) },
+                    h('span', { className: 'os-group-chevron', 'aria-hidden': 'true' },
+                        h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+                            h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                        ),
+                    ),
+                    h('span', { className: 'os-card-title' }, labels.title),
+                    h('span', { className: 'os-card-stats' }, fill(labels.stats, { total: entries.length })),
+                ),
+            ),
+            h('div', { className: 'os-group-body', 'aria-hidden': !open },
+                h('div', { className: 'os-group-inner' },
+                    h('div', { className: 'os-card-sub', style: { marginBottom: '8px' } }, labels.sub),
+                    h('div', { className: 'os-changelog-list' }, entries.map((entry, index) => h('div', { className: 'os-changelog-entry', key: entry.version || ('entry:' + index) },
+                        h('div', { className: 'os-changelog-head' },
+                            h('span', { className: 'os-changelog-version' }, redactText(entry.version, 40)),
+                            entry.date ? h('span', { className: 'os-changelog-date' }, redactText(entry.date, 20)) : null,
+                            entry.title ? h('span', null, redactText(localized(entry.title, t), 160)) : null,
+                        ),
+                        entry.summary ? h('div', { className: 'os-changelog-change' }, redactText(localized(entry.summary, t), 400)) : null,
+                        (Array.isArray(entry.changes) ? entry.changes : []).map((change, changeIndex) => h('div', { className: 'os-changelog-change', key: changeIndex },
+                            change && change.kind === 'compatibility' && change.action ? h('span', { className: 'os-changelog-action' }, actionLabels[change.action] || change.action) : null,
+                            h('span', null, redactText(localized(change && change.text, t), 400)),
+                            change && change.migration ? h('div', { className: 'os-changelog-migration' }, labels.migration + redactText(localized(change.migration, t), 400)) : null,
+                        )),
+                    ))),
+                ),
+            ),
+        );
+    }
+    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel, ChangelogCard };
 }

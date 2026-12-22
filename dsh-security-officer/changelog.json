@@ -1,0 +1,66 @@
+{
+  "schema": "dsh-officer-kit/changelog@1",
+  "plugin": "@dinwlooc/dsh-security-officer",
+  "entries": [
+    {
+      "version": "0.3.0",
+      "date": "2026-12-23",
+      "title": {
+        "zh": "集成平台范式与信任联动",
+        "en": "Integration platform paradigm and trust linkage"
+      },
+      "summary": {
+        "zh": "统一 Officer 平台范式，补强联动矩阵、更新日志与本地补丁通道。",
+        "en": "Unifies the Officer platform paradigm and strengthens the integration matrix, changelog and local patch channel."
+      },
+      "changes": [
+        {
+          "kind": "compatibility",
+          "action": "experimental",
+          "text": {
+            "zh": "新增 @toryn899/dsh-plugin-trust 实验性联动：读取信任报告并在矩阵展示风险/审阅状态，未审阅与隔离项进入通用决策/异常窗口。",
+            "en": "Added experimental @toryn899/dsh-plugin-trust linkage: reads trust reports, shows risk/review status in the matrix, and routes pending/quarantined items into the shared decisions/anomalies windows."
+          },
+          "migration": {
+            "zh": "新联动标注为实验性联动；可在矩阵节点查看接口兼容状态。",
+            "en": "New linkages are marked experimental; inspect compatibility on the matrix node."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "retired",
+          "text": {
+            "zh": "移除已冻结的 dsh-cert-mcp 受支持联动，不再将其列入默认观察名单。",
+            "en": "Retired support for the frozen dsh-cert-mcp linkage; it is no longer in the default watched list."
+          },
+          "migration": {
+            "zh": "如仍依赖旧联动，可待补丁通道接入后编写本地声明式补丁，或迁移到受支持联动。",
+            "en": "If the retired linkage is still needed, prepare a local declarative patch after the patch channel is enabled, or migrate to a supported linkage."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "replaced",
+          "text": {
+            "zh": "恢复 provider 无关的五维汇总框架，评分图在插件清单行内展示。",
+            "en": "Restored the provider-neutral five-dimension summary with score charts shown inline on inventory rows."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增插件自身更新日志（本卡片）与本地声明式补丁通道，补丁可把自研插件接入联动矩阵。",
+            "en": "Added this plugin's own changelog card and a local declarative patch channel that can surface custom plugins in the integration matrix."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "dsh-score 的 gh/npm CLI 缺失与登录失效在联动数据与问题列表中产出修复提醒。",
+            "en": "dsh-score emits repair hints when gh/npm CLI is missing or gh auth is invalid."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/godot-creator-ui",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Godot Creator integration for DeepSeek Harness: editor MCP status UI, project-file tools, script self-check, quick launch and MCP troubleshooting.",
   "author": "Dinwlooc",
   "license": "MIT",
@@ -48,6 +48,27 @@
     "client": {
       "platform": "web",
       "external": []
+    },
+    "capabilities": {
+      "filesystem": [
+        "read:project-files",
+        "read:godot-config",
+        "read:plugin-sources",
+        "read:profile-packages",
+        "read:dsh-home",
+        "write:project-files",
+        "write:profile-config",
+        "write:dsh-home-skills",
+        "write:godot-doc-cache"
+      ],
+      "network": ["local:godot-editor-mcp", "local:web-server-route"],
+      "exec": ["cli:godot-editor", "cli:powershell", "cli:ps"],
+      "env": ["DSH_HOME", "GODOT_EXE", "GODOT_EXE_CONSOLE", "GODOT_SCAN_ROOTS", "LOCALAPPDATA", "XDG_CONFIG_HOME"],
+      "ui": ["dom:style-injection"],
+      "process": ["signal:godot-ai-processes"],
+      "credentials": ["read:godot-mcp-capability-token"],
+      "session": ["read:mcp-session-metadata"],
+      "host": ["webServer.register", "tools.register", "tools.guard", "event:agent/request", "slots.register"]
     }
   }
 }

@@ -14,6 +14,13 @@
     "private": true,
     "dsh": {
         "bundle": { "patch": "./cordis.patch.yml" },
-        "client": { "platform": "web", "external": [] }
+        "client": { "platform": "web", "external": [] },
+        "capabilities": {
+            "filesystem": ["read:$DSH_HOME", "write:$DSH_HOME/cache-keepalive"],
+            "network": ["local:web-server-route"],
+            "env": ["DSH_HOME", "DSH_SESSION_WARMTH_PERSIST"],
+            "ui": ["panel:main"],
+            "host": ["webServer.register"]
+        }
     }
 }

@@ -20,19 +20,19 @@ The packages are grouped by development track and availability. Integration-plat
 
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.1 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
-| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.1.0 | unpublished | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.3.0 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
+| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.1.0 | published | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
 
 #### Other published plugins
 
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
-| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.0 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine with automatic session-load repair for deterministic V4 relationship corruptions |
-| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | published | Progress-gated exploration brake (soft/hard thresholds) |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
-| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | published | Warn-only token budget watchdog |
-| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
-| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.1.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
+| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.1 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine with automatic session-load repair for deterministic V4 relationship corruptions |
+| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.1 | published | Progress-gated exploration brake (soft/hard thresholds) |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.1 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
+| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.2 | published | Warn-only token budget watchdog |
+| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.3 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
+| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.1.1 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
 
 #### Internal plugins (unpublished)
 
@@ -51,12 +51,15 @@ The packages are grouped by development track and availability. Integration-plat
 ### Install (from npm)
 
 ```bash
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer
+dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer
 dsh plugin --profile desktop add @dinwlooc/dsh-request-guard
 dsh plugin --profile desktop add @dinwlooc/dsh-exploration-guard
 dsh plugin --profile desktop add @dinwlooc/dsh-meta-tools
 dsh plugin --profile desktop add @dinwlooc/dsh-budget-watch
 dsh plugin --profile desktop add @dinwlooc/dsh-file-ops
 dsh plugin --profile desktop add @dinwlooc/godot-creator-ui
+```
 ```
 
 ## For developers
@@ -80,10 +83,10 @@ node dsh-request-guard/test/run.mjs        # RESULT run.mjs: pass=11 fail=0
 node dsh-request-guard/test/rollback.mjs   # RESULT rollback.mjs: pass=17 fail=0
 node dsh-request-guard/test/auto-repair.mjs # RESULT auto-repair.mjs: pass=11 fail=0
 node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=23 fail=0
-node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=113 fail=0
+node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=134 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
-node dsh-budget-officer/test/run.mjs        # RESULT budget-officer test: pass=56 fail=0
-node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=37 fail=0
+node dsh-budget-officer/test/run.mjs        # RESULT budget-officer test: pass=316 fail=0
+node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=64 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=129 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=96 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0

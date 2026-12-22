@@ -1,5 +1,27 @@
 // Officer integration kit - shared integration contributor probes and compatibility states.
+import { redactSecrets } from './diagnostics.js';
 export const COMPATIBILITY_STATES = Object.freeze(['missing', 'disabled', 'pending', 'compatible', 'degraded', 'mismatch', 'unhealthy', 'unverified']);
+export const ADAPTER_MATURITY = Object.freeze(['stable', 'experimental', 'deprecated']);
+export const ADAPTER_ORIGINS = Object.freeze(['builtin', 'patch']);
+
+export function normalizeAdapterDescriptor(descriptor) {
+    const source = descriptor && typeof descriptor === 'object' && !Array.isArray(descriptor) ? descriptor : {};
+    const out = { ...source };
+    out.maturity = ADAPTER_MATURITY.includes(source.maturity) ? source.maturity : 'stable';
+    out.origin = ADAPTER_ORIGINS.includes(source.origin) ? source.origin : 'builtin';
+    if (source.maturityNote && typeof source.maturityNote === 'object' && !Array.isArray(source.maturityNote)) {
+        out.maturityNote = {
+            zh: redactSecrets(source.maturityNote.zh ?? source.maturityNote.en ?? '', 240),
+            en: redactSecrets(source.maturityNote.en ?? source.maturityNote.zh ?? '', 240),
+        };
+    } else if (typeof source.maturityNote === 'string' && source.maturityNote.trim() !== '') {
+        const text = redactSecrets(source.maturityNote.trim(), 240);
+        out.maturityNote = { zh: text, en: text };
+    } else {
+        delete out.maturityNote;
+    }
+    return out;
+}
 
 export function probeService(serviceProbe, name, requiredMethods = []) {
     let service;

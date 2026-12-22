@@ -51,7 +51,18 @@ export function adapterSummary(descriptor) {
         mode: descriptor.mode ?? 'matrix',
         surface: descriptor.surface,
         testedVersion: descriptor.testedVersion ?? null,
+        maturity: ['stable', 'experimental', 'deprecated'].includes(descriptor.maturity) ? descriptor.maturity : 'stable',
+        origin: descriptor.origin === 'patch' ? 'patch' : 'builtin',
     };
+    if (descriptor.maturityNote && typeof descriptor.maturityNote === 'object' && !Array.isArray(descriptor.maturityNote)) {
+        summary.maturityNote = { zh: String(descriptor.maturityNote.zh ?? descriptor.maturityNote.en ?? ''), en: String(descriptor.maturityNote.en ?? descriptor.maturityNote.zh ?? '') };
+    } else if (typeof descriptor.maturityNote === 'string' && descriptor.maturityNote !== '') {
+        summary.maturityNote = descriptor.maturityNote;
+    }
+    if (descriptor.display && typeof descriptor.display === 'object' && !Array.isArray(descriptor.display)) {
+        summary.display = JSON.parse(JSON.stringify(descriptor.display));
+    }
+    if (typeof descriptor.patchId === 'string') summary.patchId = descriptor.patchId;
     if (typeof descriptor.collector === 'string') summary.collector = descriptor.collector;
     if (Array.isArray(descriptor.tools)) summary.tools = [...descriptor.tools];
     if (Array.isArray(descriptor.routes)) summary.routes = [...descriptor.routes];

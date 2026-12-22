@@ -26,6 +26,17 @@ export const MESSAGES = Object.freeze({
     unknownKey: 'Unknown configuration key: {key}.',
     invalidValue: 'Invalid value for {key}: {reason}',
     readOnlyDenied: 'Configuration write rejected: {reason}',
+    patchToolName: 'security_officer_patch',
+    patchInvalidAction: 'Unsupported patch action: {action}. Expected list, validate, save, enable, disable or rollback.',
+    patchDescription:
+        'Manage declarative local patches for security-officer (Phase 1, no executable code). '
+        + 'action=list shows collected patches and their status; '
+        + 'action=validate normalizes a patch object and returns its sha256; '
+        + 'action=save writes a validated patch (forced disabled) and returns its sha256; '
+        + 'action=enable enables a saved patch only when the supplied sha256 matches and patchesEnabled is true; '
+        + 'action=disable disables an enabled patch; '
+        + 'action=rollback restores the previous saved patch snapshot (disabled). '
+        + 'Only declarative JSON sources, manual commands and https links are accepted; patches remain local-only.',
 });
 
 /** 渲染一条模型面文案：单次替换全部占位符。 */

@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/dsh-security-officer",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Read-only capability audit for DeepSeek Harness plugins: scans installed plugin sources for network, shell, filesystem, environment-variable and dynamic-code touchpoints; integrates the capability-audit approach from dsh-xray.",
   "author": "Dinwlooc",
   "keywords": [
@@ -31,6 +31,7 @@
     "lib/**/*.js",
     "integrations",
     "release-notes.js",
+    "changelog.json",
     "issues.js",
     "routes.js",
     "messages.js",
@@ -74,10 +75,11 @@
         "read:profile-packages",
         "read:score-storage",
         "read:trust-report",
+        "read:$DSH_HOME",
         "write:$DSH_HOME/security-officer",
         "write:release-notes-cache"
       ],
-      "network": ["local:web-server-route"],
+      "network": ["local:web-server-route", "https://api.github.com"],
       "exec": ["cli:gh-auth-status", "cli:process-probes"],
       "env": ["DSH_HOME", "DSH_PROFILE", "DSH_PROFILE_DIR", "DSH_INSTALL_DIR"],
       "ui": ["panel:main", "panel:conversation-view", "sidebar:panellist"],

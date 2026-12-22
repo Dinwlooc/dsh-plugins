@@ -148,7 +148,7 @@ export function anomalyIssue(anomaly, capturedAt) {
             summary: { zh: '插件 ' + packageName + ' 被下游扫描器标记为异常（' + (anomaly && anomaly.level ? anomaly.level : 'unknown') + '）。', en: 'Plugin ' + packageName + ' is flagged by a downstream scanner (' + (anomaly && anomaly.level ? anomaly.level : 'unknown') + ').' },
             nextSteps: [],
         },
-        developer: { channels: { airlock: observed }, observed },
+        developer: { channels: { [(anomaly && anomaly.provider) || 'integration']: observed }, observed },
         llm: { summary: 'integration anomaly: ' + packageName + ' level=' + String(anomaly && anomaly.level), facts: { packageName, provider: anomaly && anomaly.provider || null, level: anomaly && anomaly.level || null } },
     });
 }

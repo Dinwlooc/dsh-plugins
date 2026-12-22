@@ -6,11 +6,101 @@ import path from 'node:path';
 import { collectAudit, resolveProfile, resolvePackageDir, scanPrivacy } from './audit.js';
 import { MESSAGES } from './messages.js';
 import { computeRisk, riskLevelForCategory } from './risk.js';
-import { describeIntegration, collectIntegrationSignals, buildFiveDimensionSummary, mergeTrustAudit } from './integrations.js';
-import { redactSecrets } from './lib/officer-kit/index.js';
+import { describeIntegration, collectIntegrationSignals, buildFiveDimensionSummary, mergeTrustAudit, INTEGRATION_ADAPTERS } from './integrations.js';
+import { redactSecrets, collectOfficerPatches, createOfficerPatchesSection } from './lib/officer-kit/index.js';
 import { officerErrorIssue, hostUnavailableIssue, mergeIssues, collectChecksIssues } from './issues.js';
 
 export const UPDATE_TOOL_SCHEMA = 'dsh-security-officer/security-update@1';
+
+const PATCH_DIR_NAME = 'security-officer';
+const PATCH_OFFICER_ID = 'security-officer';
+const PATCH_CONTROL_LABELS = Object.freeze({
+    enable: Object.freeze({ zh: '启用补丁', en: 'Enable patch' }),
+    disable: Object.freeze({ zh: '停用补丁', en: 'Disable patch' }),
+    rollback: Object.freeze({ zh: '回滚补丁', en: 'Rollback patch' }),
+});
+
+function buildPatchControls(record) {
+    const controls = [];
+    const id = record && typeof record.id === 'string' ? record.id : '';
+    if (id === '') return controls;
+    const status = record.status;
+    if (status === 'enabled' || status === 'degraded') {
+        controls.push({ id: 'patch-disable', label: { ...PATCH_CONTROL_LABELS.disable }, params: { id }, tone: 'default' });
+    } else if (status === 'disabled') {
+        controls.push({ id: 'patch-enable', label: { ...PATCH_CONTROL_LABELS.enable }, params: { id, sha256: record.sha256 || null }, tone: 'primary' });
+    }
+    if (record.canRollback === true && (status === 'enabled' || status === 'degraded' || status === 'disabled' || status === 'quarantined')) {
+        controls.push({ id: 'patch-rollback', label: { ...PATCH_CONTROL_LABELS.rollback }, params: { id }, tone: 'danger' });
+    }
+    return controls;
+}
+
+function derivePatchCompatibility(record, inventory) {
+    const target = record && typeof record.targetPlugin === 'string' ? record.targetPlugin : '';
+    const inv = Array.isArray(inventory) ? inventory.find((entry) => entry && entry.name === target) : null;
+    const installed = Boolean(inv && inv.installed === true);
+    const enabled = Boolean(inv && inv.enabled === true);
+    const base = {
+        installed,
+        enabled,
+        version: inv && inv.version ? inv.version : null,
+        availability: inv && inv.availability ? inv.availability : (inv ? 'profile' : 'missing'),
+        error: inv && inv.error ? inv.error : null,
+        probe: null,
+        toolProbe: null,
+    };
+    if (!installed) return { ...base, compatibility: 'missing' };
+    if (!enabled) return { ...base, compatibility: 'disabled' };
+    const probeSpec = record && record.probe && typeof record.probe === 'object' ? record.probe : {};
+    let compatibility = 'compatible';
+    let probe = null;
+    let toolProbe = null;
+    if (probeSpec.service && typeof probeSpec.service === 'object') {
+        const service = probeSpec.service;
+        const missing = Array.isArray(service.missingMethods) ? service.missingMethods.map(String) : [];
+        probe = { kind: 'service', name: typeof service.name === 'string' ? service.name : '', available: service.available === true, compatible: service.available === true && missing.length === 0, missingMethods: missing };
+        compatibility = probe.compatible ? 'compatible' : 'mismatch';
+    }
+    if (probeSpec.tools && typeof probeSpec.tools === 'object') {
+        const tools = probeSpec.tools;
+        const missingTools = Array.isArray(tools.missingTools) ? tools.missingTools.map(String) : [];
+        toolProbe = { kind: 'tools', available: tools.available === true, compatible: tools.available === true && missingTools.length === 0, missingTools };
+        if (compatibility === 'compatible' && !toolProbe.compatible) compatibility = 'mismatch';
+    }
+    if (record && record.status === 'degraded' && compatibility === 'compatible') compatibility = 'degraded';
+    return { ...base, compatibility, probe, toolProbe };
+}
+
+function buildPatchIntegrationItem(adapter, record, inventory) {
+    const compatibility = derivePatchCompatibility(record || {}, inventory);
+    const target = adapter && typeof adapter.name === 'string' && adapter.name !== '' ? adapter.name : (record && record.targetPlugin) || 'patch';
+    const data = record ? {
+        status: record.status || 'disabled',
+        metrics: Array.isArray(record.metrics) ? record.metrics : [],
+        summary: record.summary || null,
+        source: record.source || null,
+        actions: Array.isArray(record.actions) ? record.actions : [],
+        origin: 'patch',
+        patchId: record.id || null,
+    } : null;
+    return {
+        name: target,
+        installed: compatibility.installed,
+        enabled: compatibility.enabled,
+        version: compatibility.version,
+        availability: compatibility.availability,
+        error: compatibility.error,
+        compatibility: compatibility.compatibility,
+        runtimeState: 'unknown',
+        probe: compatibility.probe,
+        toolProbe: compatibility.toolProbe,
+        mode: adapter && adapter.mode === 'suggested' ? 'suggested' : 'matrix',
+        adapter: adapter || null,
+        data,
+        patchId: record ? record.id : (adapter && adapter.patchId ? adapter.patchId : null),
+    };
+}
 
 function jsonSafe(value) {
     if (value === undefined) return null;
@@ -311,6 +401,28 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
             profileDir: resolvedProfile ? resolvedProfile.dir : null,
         }));
     }
+    const patchRaw = collectOfficerPatches({
+        officerId: PATCH_OFFICER_ID,
+        dirName: PATCH_DIR_NAME,
+        env,
+        profileDir: resolvedProfile ? resolvedProfile.dir : '',
+        patchesEnabled: config.patchesEnabled !== false,
+        existingAdapters: Object.keys(INTEGRATION_ADAPTERS),
+        serviceProbe,
+        now,
+    });
+    const patchRecords = (Array.isArray(patchRaw.patches) ? patchRaw.patches : []).map((record) => ({
+        ...record,
+        origin: record && record.origin ? record.origin : 'patch',
+        maturity: record && record.maturity ? record.maturity : 'experimental',
+        controls: buildPatchControls(record),
+    }));
+    const patchCollection = { ...patchRaw, patches: patchRecords };
+    const patchSection = createOfficerPatchesSection(patchCollection, { observedAt: capturedAt });
+    for (const adapter of Array.isArray(patchRaw.adapters) ? patchRaw.adapters : []) {
+        const record = patchRecords.find((entry) => entry && entry.id === adapter.patchId);
+        integrations.push(buildPatchIntegrationItem(adapter, record, inventory));
+    }
     const signals = collectIntegrationSignals({ integrations, inventory, capturedAt });
     const fiveDimensions = buildFiveDimensionSummary(integrations, capturedAt);
     const trustIntegration = integrations.find((item) => item && item.adapter && item.adapter.capability === 'trust' && item.data);
@@ -365,8 +477,10 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
     };
     const ok = audit.ok === true && host.ok === true;
     const risk = computeRisk({ findings, errors: host.errors, weights: config.riskWeights });
-    const issues = collectChecksIssues({ audit, host, integrations, anomalies, runtime, privacy: privacySignals, privacyTestUnverified: privacyTestUnverifiedSignals, capturedAt });
-    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities: capabilitiesOut, host, integrations, fiveDimensions, inventory, runtime, risk, decisions, anomalies, privacy, issues };
+    const baseIssues = collectChecksIssues({ audit, host, integrations, anomalies, runtime, privacy: privacySignals, privacyTestUnverified: privacyTestUnverifiedSignals, capturedAt });
+    const patchIssues = Array.isArray(patchCollection.issues) ? patchCollection.issues : [];
+    const issues = mergeIssues(baseIssues, patchIssues);
+    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities: capabilitiesOut, host, integrations, fiveDimensions, inventory, runtime, risk, decisions, anomalies, privacy, patches: patchCollection, patchSection, issues };
 }
 
 export async function runSecurityUpdate({ action = 'scan', pluginManager, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe } = {}) {

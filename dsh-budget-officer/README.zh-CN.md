@@ -13,30 +13,35 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 
 ### 开箱即用
 
-- 预算官界面开箱提供只读总览：聚合联动适配器的套餐额度、费用、会话预算账本与资金核销，展示联动矩阵、建议安装、建议性控制方案切换与异常卡片；模型工具 `budget_officer_status`、`budget_officer_convert` 与 `budget_officer_config` 暴露同一视图与配置。
+- 预算官界面开箱提供只读总览：聚合联动适配器的套餐额度、费用、会话预算账本与资金核销，展示联动矩阵、建议安装、建议性控制方案切换与异常卡片；模型工具 `budget_officer_status`、`budget_officer_convert`、`budget_officer_config` 与 `budget_officer_patch` 暴露同一视图、配置与本地补丁通道。
 - 无需额外配置即可在联动插件存在时读取，并在插件或其 CLI 缺失时安全降级；不保存凭据、不抓取 provider 套餐接口、不重复 cost-meter 计费口径，也不阻断请求。
+- **未验证功能提示：** 本面板内的会话预算拨款功能尚未验证，请暂时不要使用会话行拨款表单或 `POST /budget-officer/api/grant`；其余只读聚合与配置功能不受影响。
 
 ### 与其他插件的相互作用
 
-- 联动 `dsh-cost-meter`（本地账本与 `costMeter.getState()`）、`@dinwlooc/dsh-budget-watch`（按工作区活跃会话过滤的每会话账本；拨款优先经 `budgetWatch.grant` 服务，缺失时回退 loopback HTTP 并报告降级）与仅做探测的 `dsh-os-quota`（兼容性标记为待核验）；前端还同源读取 `/api/antigravity-native/quota`。
+- 联动 `dsh-cost-meter`（本地账本与 `costMeter.getState()`）、`@dinwlooc/dsh-budget-watch`（按工作区活跃会话过滤的每会话账本；拨款优先经 `budgetWatch.grant` 服务，缺失时回退 loopback HTTP 并报告降级）；`dsh-os-quota` 0.2.6 实地检验不兼容，已从联动矩阵移除；前端还同源读取 `/api/antigravity-native/quota`。
 - 除显式兼容动作与 budget-watch 拨款外，对联动插件只读；同时发布 `officerPlatform` 服务与 `GET /budget-officer/api/read-model` 供其他插件使用。建议安装只作提示、不自动安装；在适配器报告可运行时写入契约前，控制方案切换只作建议记录。
 
 ### 自定义行为
 
 - 使用 `budget_officer_config`（`list`/`get`/`set`）或 `GET/POST /budget-officer/api/config` 修改币种、汇率、刷新间隔、换算策略、加权 token 定价、观察名单、定价目录拉取与资金核销套餐；配置持久化在 `$DSH_HOME/budget-officer/config.json`。
-- 单会话拨款使用会话行表单或 `POST /budget-officer/api/grant`，支持 `1M`、`100 CNY` 等单位；资金套餐支持别名、按日月历刷新日、折扣因子与连续分段；控制方案经 `/budget-officer/api/scheme/preview` 与 `/apply` 预览/记录。可选探测标定（`POST /budget-officer/api/probe` 或界面按钮）仅在本机存在已登录受支持 CLI 时可用，不完整结果被拒绝；所有 POST 路由校验同源。
+- **未验证——请暂时不要使用：** 单会话拨款使用会话行表单或 `POST /budget-officer/api/grant`，支持 `1M`、`100 CNY` 等单位；资金套餐支持别名、按日月历刷新日、折扣因子与连续分段；控制方案经 `/budget-officer/api/scheme/preview` 与 `/apply` 预览/记录。可选探测标定（`POST /budget-officer/api/probe` 或界面按钮）仅在本机存在已登录受支持 CLI 时可用，不完整结果被拒绝；所有 POST 路由校验同源。
 
 ## 面向开发者
 
 ### 功能与行为
 
-- 联动适配器：`dsh-cost-meter` 读取本地账本与 `costMeter.getState()`（余额、套餐额度窗口、网关额度与定价交叉核验）；`@dinwlooc/dsh-budget-watch` 读取按工作区活跃会话过滤后的每会话预算账本；`dsh-os-quota` 仅做安装探测，兼容性标记为 `待核验`，控制方案仅作预览。前端同源读取 `/api/antigravity-native/quota`，未安装或 404 时静默降级；stale 缓存不参与额度提示也不抑制异常。
+- 联动适配器：`dsh-cost-meter` 读取本地账本与 `costMeter.getState()`（余额、套餐额度窗口、网关额度与定价交叉核验）；`@dinwlooc/dsh-budget-watch` 读取按工作区活跃会话过滤后的每会话预算账本；`dsh-budget-guard-plugin` 只读快照 v2。`dsh-os-quota` 因实测不兼容不列入矩阵。前端同源读取 `/api/antigravity-native/quota`，未安装或 404 时静默降级；stale 缓存不参与额度提示也不抑制异常。
 - 会话预算拨款：会话预算控制现状中每个会话展开项内提供拨款表单；额度输入支持普通数字与 `1M`、`500k`、`100 CNY`、`50 USD`、`1M weightedTokens` 等带单位写法，输入中的单位优先于单位选择。拨款经兼容层检查 budget-watch 安装与兼容性后通过预算官 `/budget-officer/api/grant` 转发到 budget-watch。
-- 控制方案：内置 `soft-budget-watch`（weightedTokens，仅告警）与 `hard-os-quota`（rawTokens，仅预览），状态写入 `$DSH_HOME/budget-officer/schemes.json`；在适配器报告可运行时写入契约前只作建议性记录。
+- 控制方案：内置 `soft-budget-watch`（weightedTokens，仅告警）与 `hard-budget-guard`（CNY，会话级硬熔断预览），状态写入 `$DSH_HOME/budget-officer/schemes.json`；在适配器报告可运行时写入契约前只作建议性记录。
 - 用量与费用：读取 cost-meter 按日数据与模型交叉核验；对 antigravity 会话优先从 `session_projcache` 的 `antigravityNativeTurnUsage` 按模型聚合真实 token（无明细时回退 `antigravityNativeUsage.totals` 并按账本日权重跨日分配，缺失/损坏/空投影显式降级），同步修正 `daily.models/tokens/cost`、`topModels` 与核销事件。按日计费 DNA 柱按当日模型费用分段，同族模型共享色相与饱和度、仅按明度阶梯区分；图例按模型母体分组排列；DNA 柱段最小高度按柱高收敛以免矮柱裁切末尾模型。点击 DNA 图例中的真实模型（含“其他”“未知模型”）项可切换其显隐，按可见段重算柱高、纵轴上限与悬停摘要，切换视图/口径时保留隐藏状态（“假设自用”“已按期核销”虚拟项仅作展示）。
 - 资金核销：可选套餐卡牌编辑名称、实购价、币种、起止日期、周期天数、刷新天数、月历刷新日（`refreshAnchorDay`）、轮替时刻、共用标记、按窗口覆写占比、可选单段 `discountFactor`（`0 < f <= 1`）或分段 `segments`（`[{startAt,endAt,discountFactor,windowQuotaCny?}]`，须含 ISO8601 显式时区偏移、半开区间 `[startAt,endAt)` 且首尾相接连续，可选正数 `windowQuotaCny` 表示段完整月额度面值，与单段 `discountFactor` 互斥）、供应商/模型前缀与备注。可选 `refreshAnchorDay`（整数 `1..31`，本地月历）按每月该日 `00:00` 重置窗口、前一日结束（如 `15` 表示每月 15 日重置、14 日结束），首窗边界为 `startAt` 次月锚点日；缺省关闭并回退固定 `refreshDays`。供应商匹配支持顶层 `providerAliases` 精确映射（`Record<string,string>`，默认 `{}`，如 `{"legacy-provider":"canonical-provider"}`），禁止隐式供应商改名。命中显式折扣因子时按一步折扣公式核销（`核销额 = panelCost × discountFactor`），`usedPctSource` 为 `discount-rate`。配置 `segments[].windowQuotaCny` 时，窗口现金基数按 `A_w = Σ（份额面值 × 折扣因子）` 计算（无面值时回退原分摊公式），且单日到期尾窗不发新额度。`windowUsedPct` 对 `discount-rate` 套餐同样生效：给定显式 `p = windowUsedPct[wStart] / 100` 时，`self_w = A_w × p`（按 `rawSelf` 比例分摊）、`scheduled = A_w × (1 - p)`。套餐汇总 `cashVarianceCny` 与顶层 `totalCashVarianceCny` 披露实付 `price` 与窗口额度折算基数之差（仅作汇总披露，非错误）。核销来源优先级为：`discount-rate` > `windowUsedPct` > `quota-pricing` > `quota-calibration` > `uncalibrated`。未配置显式折扣因子时，每窗口分摊额 = priceCny × span / cycleDays；轮替时刻按本机时区解释，轮替时刻及之后的用量归入下一窗口，当日轮替后用量仍进入当前窗口并在其日历日渲染。已标定（按窗口覆写、探测写入的 quotaTotal/quotaValueCny 或挂牌定价额度比例）时按占比实时缩放命中模型费用；挂牌定价来自抓取并缓存的 models.dev 目录（失败或空表保留旧缓存并上报错误），仅当窗口内带 token 的事件全部能匹配挂牌价时启用 `quota-pricing`，否则回退到面板等效占比；窗口闭合后，剩余分摊额按 `[wStart..wEnd]` 全部自然日（含零调用日）直线均分记为已按期核销块且总额守恒（开放窗口不产生虚核销块）；每条 `scheduledBlocks` 附带窗口溯源元数据（`windowStart`、`windowEnd`、`windowSpan`、`windowScheduledCny`），`windowSpan > 1` 时在 DNA 段悬停提示中展示。该均分默认启用无额外开关，点击“隐藏核销块”会隐藏全部均分的已按期核销段与假设自用块。折扣率 = (原价 - 折后价) / 原价。尚未标定时只有当前周期窗口参与假设核销：把该周期已消耗的额度视为全由你所用，按“周期分摊额 × 已消耗比例”算出假设自用金额，并按命中模型面板费用比例分摊到当前周期各日显示为假设自用块（不计入已核销实额与折扣率）；已结束窗口只记整窗已按期核销块。隐藏核销块会同时隐藏假设自用块与已按期块，只保留真实自用。旧配置不会自动改写，新字段默认关闭/缺省，删除新字段即回退到原有行为。
-- 联动矩阵与建议安装：矩阵展示联动适配器的本地化角色、能力、安装状态（运行中 / 已安装未启用 / 未安装）与兼容徽章。建议安装按 `watchedPlugins` 过滤并保留已安装项折叠显示；默认名单为 `dsh-cost-gate`、`dsh-budget-guard` 与 `dsh-token-cost-budget-limit-tokenlid`（预发布与未验证包不列入）。
+- 联动矩阵与建议安装：矩阵展示联动适配器的本地化角色、能力、安装状态（运行中 / 已安装未启用 / 未安装）与兼容徽章。`dsh-budget-guard-plugin` 已收敛为只读兼容适配器（校验 0.5.x 版本契约、读取快照 v2 汇总 cost/shadowCost），不再作为独立建议重复出现；建议安装仍按 `watchedPlugins` 过滤，默认名单为空（已移除市场不存在的幽灵条目）。
+- 联动成熟度与来源：所有适配器描述符经共享 kit 归一化，携带 `maturity`（默认 `stable`）、`origin`（默认 `builtin`）与可选 `maturityNote`，并进入读模型与联动展示数据；前端按这些字段渲染本地化的“实验性联动”与“本地补丁”徽标，不按插件名写死。
+- 插件更新日志：随包提供 `changelog.json`（`dsh-officer-kit/changelog@1`），作为 `officer.changelog` 读模型 section 与 `GET /budget-officer/api/changelog`（返回 `{ ok: true, section }`）对外暴露，面板中以可折叠的插件更新日志卡片展示；文件缺失或非法时降级产出 `DiagnosticIssue` 并并入顶层 issues，不阻塞 overview。
+- 补丁通道：接入声明式本地补丁（`dsh-officer-kit/patch@1`），配置键 `patchesEnabled` 默认开启；补丁保存于 `$DSH_HOME/budget-officer/patches/`，默认禁用且启用需匹配 sha256；模型工具 `budget_officer_patch`、动作 `patch-enable`/`patch-disable`/`patch-rollback`、读模型 `officer.patches` 段与面板本地补丁卡片均已接入；启用补丁以 `origin:'patch'`、`maturity:'experimental'` 并入适配器列表，坏补丁隔离并产出 `DiagnosticIssue`。
 - CLI 兼容动作：从 `costMeter.getState()` 推导未安装/未配置 CLI 状态，并通过 `/budget-officer/api/action` 下发兼容层配置指令。
+- 控制器分层与重叠提示：读模型新增 `budget.controllers`（`dsh-budget-officer/budget.controllers@1`）。`dsh-budget-guard-plugin` 为会话级硬上限（hard-cap，shadowCost 保护），`@dinwlooc/dsh-budget-watch` 看门狗为告警/透传/反向联动（advisory+pass-through+reverse-link），二者同时启用时输出 `overlap=true` 与 `singleMaster` 建议但不再作为问题；`dsh-os-quota` 0.2.6 实测工具输出含 Infinity 被宿主判 not lossless JSON，已从联动矩阵与方案列表移除。
 - 异常工况：预算超额、阈值越线与套餐错误以可折叠卡片展示本地化消息。
 - 页脚：鸣谢 `dsh-context` 的侧边栏/主面板样式与布局参考。
 - 配置读写：`budget_officer_config` 支持 `list/get/set`，持久化写入 `$DSH_HOME/budget-officer/config.json`。
@@ -75,7 +80,7 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 | `conversionPolicy` | `estimate` | 换算策略（`estimate` 或 `conservative`） |
 | `weightedPriceCnyPerMillion` | `2` | 每 1M 加权 token 的人民币价格 |
 | `weightedRatios` | `{hit:0, miss:1, out:2, write:1}` | 加权 token 折算比例 |
-| `watchedPlugins` | `[dsh-cost-meter, @dinwlooc/dsh-budget-watch, dsh-os-quota, dsh-cost-gate, dsh-budget-guard, dsh-token-cost-budget-limit-tokenlid]` | 建议安装与探测观察名单 |
+| `watchedPlugins` | `[dsh-cost-meter, @dinwlooc/dsh-budget-watch]` | 建议安装与探测观察名单 |
 | `enableModelsDev` | `true` | 是否允许拉取 models.dev 定价目录 |
 | `pricingCacheTtlMs` | `86400000` | 挂牌定价缓存有效期（毫秒） |
 | `pricingFetchTimeoutMs` | `15000` | 挂牌定价拉取超时（毫秒） |
@@ -83,6 +88,7 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 | `providerAliases` | `{}` | 旧 provider 到规范 provider 的精确映射（`Record<string,string>`，如 `{"legacy-provider":"canonical-provider"}`）；禁止隐式供应商改名 |
 | `fundingPlans` | `[]` | 资金核销套餐卡牌；可选 `refreshAnchorDay`（整数 `1..31`，本地月历刷新日，默认关闭）、`discountFactor`（`0 < f <= 1`）或连续半开区间 `segments`（`[{startAt,endAt,discountFactor,windowQuotaCny?}]`，与 `discountFactor` 互斥，默认关闭） |
 | `probe` | `{ timeoutMs: 60000, refreshWaitMs: 1500, noiseFloor: 1e-9, bucketToleranceDays: 1, costConfirmRatio: 2, calibrationRatioLimit: 5, dailyLimit: 10, historyLimit: 20, maxOutputTokens: 16, minimalPrompt: "Reply with OK only. Do not use any tools.", antigravityCli: "agy", antigravityModel: "gemini-4-neon-low", qianwenCli: "qianwen" }` | 探测标定的超时、刷新等待、噪声阈值、桶容差、成本确认比例、每日上限、历史条数、最小输出、固定提示词与第三方 CLI 名称 |
+| `patchesEnabled` | `true` | 启用声明式本地补丁通道；单补丁仍需匹配 sha256 显式启用 |
 
 ### 存储与边界
 
@@ -98,9 +104,10 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 
 ```bash
 dsh plugin --profile desktop add link:<本目录绝对路径>
+dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer@0.1.0
 ```
 
 ```bash
 node dsh-budget-officer/test/run.mjs
-# RESULT budget-officer test: pass=288 fail=0
+# RESULT budget-officer test: pass=316 fail=0
 ```

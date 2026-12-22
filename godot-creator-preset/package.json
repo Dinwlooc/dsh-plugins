@@ -21,6 +21,9 @@
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "capabilities": {
+      "host": ["service:agentPresets", "logger", "effect"]
     }
   }
 }

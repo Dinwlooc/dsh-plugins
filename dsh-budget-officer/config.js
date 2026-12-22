@@ -1,7 +1,7 @@
 import { normalizeFundingPlans, hasHalfCalibration, fundingPlanScheduleError } from './funding.js';
 import { createConfigStore, resolveHomeDir, resolveProfileDir, configFileFor, readJsonFile, writeAtomicJson } from './lib/officer-kit/index.js';
 
-export const CONFIG_KEYS = ['enabled','displayCurrency','cnyPerUsd','refreshIntervalSec','conversionPolicy','weightedPriceCnyPerMillion','weightedRatios','watchedPlugins','enableModelsDev','pricingCacheTtlMs','pricingFetchTimeoutMs','crossCheckDeltaPct','providerAliases','fundingPlans','probe'];
+export const CONFIG_KEYS = ['enabled','displayCurrency','cnyPerUsd','refreshIntervalSec','conversionPolicy','weightedPriceCnyPerMillion','weightedRatios','watchedPlugins','enableModelsDev','pricingCacheTtlMs','pricingFetchTimeoutMs','crossCheckDeltaPct','providerAliases','fundingPlans','probe','patchesEnabled'];
 export const DEFAULTS = Object.freeze({
     enabled: true,
     displayCurrency: 'CNY',
@@ -15,7 +15,7 @@ export const DEFAULTS = Object.freeze({
     pricingFetchTimeoutMs: 15000,
     crossCheckDeltaPct: 50,
     providerAliases: Object.freeze({}),
-    watchedPlugins: ['dsh-cost-meter','@dinwlooc/dsh-budget-watch','dsh-os-quota','dsh-cost-gate','dsh-budget-guard','dsh-token-cost-budget-limit-tokenlid'],
+    watchedPlugins: ['dsh-cost-meter','@dinwlooc/dsh-budget-watch'],
     fundingPlans: [],
     probe: Object.freeze({
         timeoutMs: 60000,
@@ -32,6 +32,7 @@ export const DEFAULTS = Object.freeze({
         antigravityModel: 'gemini-4-neon-low',
         qianwenCli: 'qianwen',
     }),
+    patchesEnabled: true,
 });
 function cloneValue(key, value) {
     if (key === 'weightedRatios' || key === 'probe' || key === 'providerAliases') return { ...value };
@@ -51,6 +52,7 @@ function clampNumber(value, min, max) {
 export function validateField(key, value) {
     switch (key) {
         case 'enabled': return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
+        case 'patchesEnabled': return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
         case 'displayCurrency': return value === 'CNY' || value === 'USD' ? { ok: true, value } : { ok: false, error: 'expected CNY or USD' };
         case 'cnyPerUsd': { const v = clampNumber(value, 0.1, 100); return v === undefined ? { ok: false, error: 'expected number between 0.1 and 100' } : { ok: true, value: v }; }
         case 'refreshIntervalSec': { const v = clampNumber(value, 15, 3600); return v === undefined || !Number.isInteger(v) ? { ok: false, error: 'expected integer between 15 and 3600' } : { ok: true, value: v }; }
@@ -176,6 +178,7 @@ export function createConfigState(rawConfig = {}, env = process.env) {
 
 const CONFIG_META = {
     enabled: { range: 'boolean', effect: '启用或停用插件能力与入口' },
+    patchesEnabled: { range: 'boolean', effect: '启用声明式本地补丁通道；单补丁仍需匹配 sha256 显式启用' },
     displayCurrency: { range: 'CNY | USD', effect: '面板金额显示币种' },
     cnyPerUsd: { range: '0.1..100', effect: 'CNY/USD 换算汇率' },
     refreshIntervalSec: { range: '15..3600 整数秒', effect: '面板自动刷新间隔' },

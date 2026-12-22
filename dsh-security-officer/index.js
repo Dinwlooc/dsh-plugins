@@ -4,7 +4,22 @@ import { runSecurityUpdate } from './update.js';
 import { createDashboardActions, mountRoutes, OFFICER_ID, OFFICER_VERSION, OFFICER_DISPLAY_NAME, OFFICER_CAPABILITIES } from './routes.js';
 import { collectRuntimeHealth, createTransitionTracker } from './runtime.js';
 import { MESSAGES, render } from './messages.js';
-import { resolveRuntimeEnv, serviceProbeOf, registerOwnedTool, mountOfficerPanel, registerOfficerPlatform } from './lib/officer-kit/index.js';
+import {
+    resolveRuntimeEnv,
+    serviceProbeOf,
+    registerOwnedTool,
+    mountOfficerPanel,
+    registerOfficerPlatform,
+    collectOfficerPatches,
+    normalizeOfficerPatch,
+    serializeOfficerPatch,
+    hashPatchText,
+    saveOfficerPatch,
+    enableOfficerPatch,
+    disableOfficerPatch,
+    rollbackOfficerPatch,
+} from './lib/officer-kit/index.js';
+import { INTEGRATION_ADAPTERS } from './integrations.js';
 import { officerErrorIssue } from './issues.js';
 
 export const name = 'security-officer';
@@ -137,6 +152,80 @@ function createUpdateTool(ctx, state, runtimeProvider, envProvider, scanState, s
     };
 }
 
+function jsonSafe(value) {
+    try { return JSON.parse(JSON.stringify(value)); } catch { return String(value); }
+}
+
+function createPatchTool(state, envProvider, serviceProbe) {
+    const resolveEnv = () => (typeof envProvider === 'function' ? envProvider() : process.env);
+    const dirName = 'security-officer';
+    const adapters = () => Object.keys(INTEGRATION_ADAPTERS);
+    const issuesOf = (result) => (result && Array.isArray(result.issues) ? result.issues : []);
+    const failed = (action, message, code, facts) => jsonSafe({ ok: false, action, error: message, issues: [officerErrorIssue(message, { code, facts: facts || {} })] });
+    return {
+        name: MESSAGES.patchToolName,
+        description: MESSAGES.patchDescription,
+        parameters: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+                action: { type: 'string', enum: ['list', 'validate', 'save', 'enable', 'disable', 'rollback'], description: 'list collected patches; validate a patch object and return its sha256; save a declarative patch (disabled); enable/disable/rollback a saved patch.' },
+                patch: { type: 'object', additionalProperties: true, description: 'Declarative patch object for validate or save (schema dsh-officer-kit/patch@1; no executable code, routes or RPC).' },
+                id: { type: 'string', description: 'Patch id for enable, disable or rollback.' },
+                sha256: { type: 'string', description: 'sha256 returned by validate/save; required by enable and must match the current file.' },
+            },
+        },
+        output: {
+            schema: { type: 'object', additionalProperties: true },
+            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+        },
+        async execute(args = {}) {
+            const action = typeof args.action === 'string' && args.action !== '' ? args.action : 'list';
+            try {
+                if (action === 'list') {
+                    const collection = collectOfficerPatches({
+                        officerId: OFFICER_ID,
+                        dirName,
+                        env: resolveEnv(),
+                        profileDir: '',
+                        patchesEnabled: state.config.patchesEnabled === true,
+                        existingAdapters: adapters(),
+                        serviceProbe,
+                        now: new Date(),
+                    });
+                    return jsonSafe({ ok: true, action, ...collection, issues: issuesOf(collection) });
+                }
+                if (action === 'validate') {
+                    const normalized = normalizeOfficerPatch(args.patch, { officerId: OFFICER_ID, existingAdapters: adapters() });
+                    if (!normalized.ok) return jsonSafe({ ok: false, action, issues: issuesOf(normalized) });
+                    const sha256 = hashPatchText(serializeOfficerPatch(normalized.patch));
+                    return jsonSafe({ ok: true, action, id: normalized.patch.id, sha256, enabled: false, patch: normalized.patch, issues: issuesOf(normalized) });
+                }
+                if (action === 'save') {
+                    const result = saveOfficerPatch({ officerId: OFFICER_ID, dirName, env: resolveEnv(), input: args.patch, existingAdapters: adapters(), enabledBy: 'llm' });
+                    return jsonSafe({ action, ...result, issues: issuesOf(result) });
+                }
+                if (action === 'enable') {
+                    const result = enableOfficerPatch({ officerId: OFFICER_ID, existingAdapters: adapters(), dirName, env: resolveEnv(), id: args.id, sha256: args.sha256, enabledBy: 'llm', patchesEnabled: state.config.patchesEnabled === true });
+                    return jsonSafe({ action, ...result, issues: issuesOf(result) });
+                }
+                if (action === 'disable') {
+                    const result = disableOfficerPatch({ dirName, env: resolveEnv(), id: args.id, enabledBy: 'llm' });
+                    return jsonSafe({ action, ...result, issues: issuesOf(result) });
+                }
+                if (action === 'rollback') {
+                    const result = rollbackOfficerPatch({ officerId: OFFICER_ID, existingAdapters: adapters(), dirName, env: resolveEnv(), id: args.id, enabledBy: 'llm' });
+                    return jsonSafe({ action, ...result, issues: issuesOf(result) });
+                }
+                return failed(action, render(MESSAGES.patchInvalidAction, { action: String(action) }), 'E_INVALID_PATCH_ACTION', { action: String(action) });
+            } catch (error) {
+                const message = error && error.message ? error.message : String(error);
+                return failed(action, message, 'E_PATCH_TOOL_FAILED', { action: String(action) });
+            }
+        },
+    };
+}
+
 export function apply(ctx, rawConfig = {}) {
     const runtimeEnv = () => resolveRuntimeEnv(ctx, process.env);
     const state = createConfigState(rawConfig, runtimeEnv());
@@ -150,6 +239,7 @@ export function apply(ctx, rawConfig = {}) {
     registerOwnedTool(ctx, createAuditTool(state, runtimeEnv), 'dsh-security-officer: security_audit');
     registerOwnedTool(ctx, createConfigTool(state), 'dsh-security-officer: security_officer_config');
     registerOwnedTool(ctx, createUpdateTool(ctx, state, runtimeProvider, runtimeEnv, scanState, serviceProbe), 'dsh-security-officer: security_officer_update');
+    registerOwnedTool(ctx, createPatchTool(state, runtimeEnv, serviceProbe), 'dsh-security-officer: security_officer_patch');
     const getPluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined);
     const actions = createDashboardActions({ state, getPluginManager, runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe });
     if (typeof ctx.on === 'function') {

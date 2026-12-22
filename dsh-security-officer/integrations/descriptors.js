@@ -34,6 +34,11 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
         collector: 'trust',
         surface: 'service+routes',
         testedVersion: '0.9.2',
+        maturity: 'experimental',
+        maturityNote: Object.freeze({
+            zh: '信任报告的路由与持久化结构仍在演进，联动可能随上游版本调整。',
+            en: 'Trust report routes and persisted structure are still evolving; the linkage may change with upstream versions.',
+        }),
         service: Object.freeze({ name: 'pluginTrust', methods: Object.freeze(['declare', 'get', 'list', 'isReviewed']) }),
         routes: Object.freeze([
             '/plugin-trust/report.json',
@@ -41,6 +46,10 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
             '/plugin-trust/inspect',
             '/plugin-trust/audit',
             '/plugin-trust/enable',
+        ]),
+        actions: Object.freeze([
+            Object.freeze({ id: 'review', route: '/plugin-trust/review', body: Object.freeze({ reviewed: true }), primary: true }),
+            Object.freeze({ id: 'enable', route: '/plugin-trust/enable' }),
         ]),
         redirect: null,
     }),

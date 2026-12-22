@@ -6,6 +6,17 @@ export const MESSAGES = Object.freeze({
     disabled: 'budget-officer is disabled; enable it with budget_officer_config action=set key=enabled value=true.',
     unknownKey: 'Unknown configuration key: {key}.',
     invalidValue: 'Invalid value for {key}: {reason}',
+    patchToolName: 'budget_officer_patch',
+    patchInvalidAction: 'Unsupported patch action: {action}. Expected list, validate, save, enable, disable or rollback.',
+    patchDescription:
+        'Manage declarative local patches for budget-officer (Phase 1, no executable code). '
+        + 'action=list shows collected patches and their status; '
+        + 'action=validate normalizes a patch object and returns its sha256; '
+        + 'action=save writes a validated patch (forced disabled) and returns its sha256; '
+        + 'action=enable enables a saved patch only when the supplied sha256 matches and patchesEnabled is true; '
+        + 'action=disable disables an enabled patch; '
+        + 'action=rollback restores the previous saved patch snapshot (disabled). '
+        + 'Only declarative JSON sources, manual commands and https links are accepted; patches remain local-only.',
 });
 export function render(template, values) {
     return template.replace(/\{(\w+)\}/g, (match, key) => (Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : match));

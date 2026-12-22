@@ -1,0 +1,72 @@
+{
+  "schema": "dsh-officer-kit/changelog@1",
+  "plugin": "@dinwlooc/dsh-budget-officer",
+  "entries": [
+    {
+      "version": "0.1.0",
+      "date": "2026-12-23",
+      "title": {
+        "zh": "预算官集成与联动选型",
+        "en": "Budget Officer integration and linkage selections"
+      },
+      "summary": {
+        "zh": "预算官属于 Officer 集成平台，采用共享读模型、声明式本地补丁与随包更新日志；联动矩阵选定 dsh-cost-meter、budget-watch 与 dsh-budget-guard-plugin 三个只读/受控适配器，会话硬熔断由 dsh-budget-guard-plugin 承担，dsh-os-quota 不列入。",
+        "en": "Budget Officer belongs to the Officer integration platform with the shared read model, declarative local patches and packaged changelog; the linkage matrix selects dsh-cost-meter, budget-watch and dsh-budget-guard-plugin as read-only/controlled adapters, hard stops are owned by dsh-budget-guard-plugin, and dsh-os-quota is not listed."
+      },
+      "changes": [
+        {
+          "kind": "compatibility",
+          "action": "added",
+          "text": {
+            "zh": "读模型对外提供 budget.sessions/usage/pricing/funding/adapters/controllers/issues 与 officer.changelog/patches 段；budget-watch 等消费方按 schema 与新鲜度读取并在异常时回退。",
+            "en": "The read model exposes budget.sessions/usage/pricing/funding/adapters/controllers/issues plus officer.changelog/patches; consumers such as budget-watch read by schema and freshness and fall back on failure."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "added",
+          "text": {
+            "zh": "兼容层采用声明式本地补丁通道（dsh-officer-kit/patch@1）：patchesEnabled 默认开启，补丁默认禁用并以 sha256 显式启用，启用补丁以 origin:patch、maturity:experimental 并入适配器列表。",
+            "en": "The compatibility layer adopts the declarative local patch channel (dsh-officer-kit/patch@1): patchesEnabled defaults on, patches stay disabled until explicitly enabled with a matching sha256, and enabled patches join the adapter list as origin:patch and maturity:experimental."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "added",
+          "text": {
+            "zh": "联动选型：dsh-cost-meter 提供账本与额度，budget-watch 提供告警/透传/反向联动，dsh-budget-guard-plugin 提供会话级硬熔断与 shadowCost 保护；dsh-os-quota 0.2.6 实测工具输出非 lossless JSON，不进入矩阵与方案列表。",
+            "en": "Linkage selection: dsh-cost-meter provides ledger and quotas, budget-watch provides advisory/pass-through/reverse-link, and dsh-budget-guard-plugin provides session hard stops with shadowCost protection; dsh-os-quota 0.2.6 fails the field test on non-lossless tool output and is excluded from the matrix and scheme list."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "控制方案采用 soft-budget-watch 与 hard-budget-guard；控制器同时启用时输出 budget.controllers.overlap 与单一自动阻断源建议，不记为问题。",
+            "en": "Control schemes are soft-budget-watch and hard-budget-guard; when both controllers are active the budget.controllers.overlap field and single auto-blocker recommendation are emitted without raising an issue."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "面板按 Pulse+更新日志、额度与余额+CLI 登录清单、控制方案+记录、异常工况、问题与诊断、用量与费用的顺序排布；更新日志默认展开、可滚动并与脉冲卡等高，且随 overview 一并下发。",
+            "en": "The panel orders Pulse+changelog, quota/balance+CLI login checklist, scheme+records, anomalies, issues/diagnostics, and usage/cost; the changelog opens by default, scrolls, matches pulse-card height, and ships inline with overview."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "问题与诊断只列出额度计划读取失败；会话阈值/超支归入异常工况，缺失适配器与控制器重叠不作为问题。",
+            "en": "Issues/diagnostics lists only quota-plan read failures; session threshold/over-budget notices stay under anomalies, and missing adapters or controller overlap are not issues."
+          }
+        },
+        {
+          "kind": "guide",
+          "text": {
+            "zh": "面板内的会话预算拨款功能尚未验证，用户暂时不要使用；其余只读聚合、控制方案与配置功能不受影响。",
+            "en": "Session budget grants from the panel are not yet verified; users should not use this feature for now. Other read-only aggregation, control schemes and configuration features are unaffected."
+          }
+        }
+      ]
+    }
+  ]
+}

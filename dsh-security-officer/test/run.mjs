@@ -8,18 +8,20 @@ import vm from 'node:vm';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { auditPackage, collectAudit, CATEGORIES, scanPrivacy } from '../audit.js';
-import { createDashboardActions, mountRoutes } from '../routes.js';
+import { createDashboardActions, mountRoutes, OFFICER_VERSION } from '../routes.js';
 import { collectRuntimeHealth, createTransitionTracker } from '../runtime.js';
 import { scanUpdates, applyUpdates, unifiedChecks, runSecurityUpdate } from '../update.js';
 import { DEFAULTS, createConfigState, describeFields } from '../config.js';
 import { apply } from '../index.js';
 import { MESSAGES, render } from '../messages.js';
-import { integrationCliIssue } from '../issues.js';
+import { integrationCliIssue, anomalyIssue } from '../issues.js';
 import { mergeTrustAudit } from '../integrations/trust-merge.js';
+import { collectTrust, collectTrustSignals } from '../integrations/trust.js';
 const SK_SECRET = 'sk-1234567890abcdefghij'; // privacy-test
 import { computeRisk, riskLevelForCategory, validateRiskWeights, DEFAULT_RISK_WEIGHTS } from '../risk.js';
 import { buildReleaseNotes, compareVersions } from '../release-notes.js';
-import { getOfficerPlatformService, readOfficerSection, registerOfficerPlatform, createOfficerReadModel, createSection } from '../lib/officer-kit/index.js';
+import { getOfficerPlatformService, readOfficerSection, registerOfficerPlatform, createOfficerReadModel, createSection, collectOfficerPatches, normalizeOfficerPatch, serializeOfficerPatch, hashPatchText, saveOfficerPatch, enableOfficerPatch, disableOfficerPatch, rollbackOfficerPatch, createOfficerPatchesSection, readOfficerChangelogFile, normalizeAdapterDescriptor } from '../lib/officer-kit/index.js';
+import { INTEGRATION_ADAPTERS } from '../integrations/descriptors.js';
 
 const REMOTE_HOST_URL = 'https://' + 'remote-service.example';
 const HIDDEN_HOST_URL = 'https://' + 'hidden.example';
@@ -181,7 +183,7 @@ try {
             effect(fn) { fn(); },
         };
         apply(fakeCtx, {});
-        assert.deepEqual(registered.map((tool) => tool.name).sort(), ['security_audit', 'security_officer_config', 'security_officer_update']);
+        assert.deepEqual(registered.map((tool) => tool.name).sort(), ['security_audit', 'security_officer_config', 'security_officer_patch', 'security_officer_update']);
         const audit = registered.find((tool) => tool.name === 'security_audit');
         const result = await audit.execute({ paths: [good, bad] });
         assert.equal(result.ok, true);
@@ -1113,6 +1115,50 @@ try {
         assert.ok((bad.issues || []).some((issue) => issue.code === 'E_INTEGRATION_MISMATCH' && issue.user.summary.zh.includes('@toryn899/dsh-plugin-trust')));
     });
 
+    await test('trust policy overlay clears review warnings immediately without regenerating last report', async () => {
+        const overlayHome = path.join(tmp, 'trust-overlay-home');
+        write(path.join(overlayHome, 'plugin-trust', 'last-report.json'), JSON.stringify({
+            generatedAt: 1766400000000,
+            runtimeVersion: '0.3.0-rc.4',
+            summary: { total: 1, high: 1, medium: 0, undeclared: 1, declaredOnly: 0, reviewed: 0, reviewStale: 0, pendingReview: 1, contract: 0, scannedFiles: 1, shipped: 0, warnings: 0 },
+            plugins: [{ name: 'reviewed-demo', version: '1.0.0', risk: 'high', reviewed: false, reviewStale: false, contract: { ok: true, issues: [] }, findings: [], errors: [] }],
+        }));
+        const env = { DSH_HOME: overlayHome };
+        const itemOf = (data) => ({ name: '@toryn899/dsh-plugin-trust', adapter: { actions: [{ id: 'review', route: '/plugin-trust/review', body: { reviewed: true } }] }, data });
+        const inventory = [{ name: 'reviewed-demo', version: '1.0.0', installed: true, enabled: true }];
+        write(path.join(overlayHome, 'plugin-trust', 'policy.json'), JSON.stringify({ plugins: { 'reviewed-demo': { reviewed: true, at: 1, version: '1.0.0' } } }));
+        const fresh = collectTrust(env);
+        assert.equal(fresh.plugins[0].reviewed, true);
+        assert.equal(fresh.plugins[0].reviewStale, false);
+        assert.equal(fresh.summary.reviewed, 1);
+        assert.equal(fresh.summary.pendingReview, 0);
+        assert.deepEqual(collectTrustSignals(itemOf(fresh), { inventory }), { decisions: [], anomalies: [] });
+        write(path.join(overlayHome, 'plugin-trust', 'policy.json'), JSON.stringify({ plugins: { 'reviewed-demo': { reviewed: true, at: 1, version: '0.9.0' } } }));
+        const stale = collectTrust(env);
+        assert.equal(stale.plugins[0].reviewStale, true);
+        assert.equal(stale.summary.reviewStale, 1);
+        const signals = collectTrustSignals(itemOf(stale), { inventory });
+        assert.equal(signals.anomalies.length, 1);
+        assert.deepEqual(signals.anomalies[0].actions.map((action) => action.id), ['review']);
+        write(path.join(overlayHome, 'plugin-trust', 'policy.json'), '{broken');
+        const fallback = collectTrust(env);
+        assert.equal(fallback.plugins[0].reviewed, false);
+    });
+
+    await test('trust live capabilities override stale report declared flags', async () => {
+        const liveHome = path.join(tmp, 'trust-live-home');
+        const liveProfile = path.join(liveHome, 'profiles', 'livep');
+        write(path.join(liveHome, 'custom', 'live-demo', 'package.json'), JSON.stringify({ name: 'live-demo', version: '1.0.0', dsh: { capabilities: { exec: ['cli:test'] } } }));
+        write(path.join(liveHome, 'plugin-trust', 'last-report.json'), JSON.stringify({
+            generatedAt: 1,
+            summary: { total: 1, high: 1, medium: 0, undeclared: 1, declaredOnly: 0, reviewed: 1, reviewStale: 0, pendingReview: 0, contract: 0, scannedFiles: 1, shipped: 0, warnings: 0 },
+            plugins: [{ name: 'live-demo', version: '1.0.0', directory: path.join(liveHome, 'custom', 'live-demo'), risk: 'high', reviewed: true, reviewStale: false, findings: [{ id: 'exec', label: 'exec', severity: 'high', count: 1, declared: false, files: [] }], contract: { ok: true, issues: [] }, declaredOnly: [] }],
+        }));
+        const data = collectTrust({ DSH_HOME: liveHome, DSH_PROFILE: 'livep' });
+        assert.equal(data.plugins[0].findings[0].declared, true);
+        assert.equal(data.summary.undeclared, 0);
+    });
+
     await test('trust audit merge deduplicates overlapping scopes and adds trust-only findings', () => {
         const auditFindings = [{ name: 'demo-plugin', version: '1.0.0', dir: '.', categories: [
             { id: 'shell', label: 'subprocess / shell', risk: 'high', files: ['index.js'], matches: [{ file: 'index.js', line: 1, column: 1, snippet: 'child_process' }] },
@@ -1153,6 +1199,44 @@ try {
         const none = mergeTrustAudit(auditFindings, null);
         assert.equal(none.available, false);
         assert.equal(none.findings, auditFindings);
+    });
+
+    await test('trust signals only surface pending or stale review, not reviewed disabled plugins', async () => {
+        const item = {
+            name: '@toryn899/dsh-plugin-trust',
+            adapter: { actions: [
+                { id: 'review', route: '/plugin-trust/review', body: { reviewed: true }, primary: true },
+                { id: 'enable', route: '/plugin-trust/enable' },
+            ] },
+            data: { generatedAt: 1000, plugins: [
+                { name: 'pending-enabled', version: '1.0.0', risk: 'high', reviewed: false, reviewStale: false },
+                { name: 'quarantined', version: '1.0.0', risk: 'high', reviewed: false, reviewStale: false },
+                { name: 'stale-disabled', version: '2.0.0', risk: 'medium', reviewed: true, reviewStale: true },
+                { name: 'reviewed-disabled', version: '4.0.0', risk: 'low', reviewed: true, reviewStale: false },
+                { name: 'reviewed-enabled', version: '3.0.0', risk: 'low', reviewed: true, reviewStale: false },
+            ] },
+        };
+        const inventory = [
+            { name: 'pending-enabled', version: '1.0.0', installed: true, enabled: true },
+            { name: 'quarantined', version: '1.0.0', installed: true, enabled: false },
+            { name: 'stale-disabled', version: '2.0.0', installed: true, enabled: false },
+            { name: 'reviewed-disabled', version: '4.0.0', installed: true, enabled: false },
+            { name: 'reviewed-enabled', version: '3.0.0', installed: true, enabled: true },
+        ];
+        const signals = collectTrustSignals(item, { inventory });
+        assert.equal(signals.anomalies.length, 1);
+        assert.equal(signals.anomalies[0].packageName, 'pending-enabled');
+        assert.equal(signals.anomalies[0].provider, '@toryn899/dsh-plugin-trust');
+        assert.deepEqual(signals.anomalies[0].actions.map((action) => action.id), ['review']);
+        assert.deepEqual(signals.decisions.map((entry) => entry.packageName).sort(), ['quarantined', 'stale-disabled']);
+        const quarantined = signals.decisions.find((entry) => entry.packageName === 'quarantined');
+        assert.deepEqual(quarantined.actions.map((action) => action.id), ['review']);
+        const stale = signals.decisions.find((entry) => entry.packageName === 'stale-disabled');
+        assert.deepEqual(stale.actions.map((action) => action.id), ['review']);
+        assert.equal(stale.actions.some((action) => action.route === '/plugin-trust/enable'), false);
+        assert.ok(stale.summary.includes('review stale'));
+        assert.equal(signals.decisions.some((entry) => entry.packageName === 'reviewed-disabled'), false);
+        assert.equal(signals.anomalies.some((entry) => entry.packageName === 'reviewed-disabled'), false);
     });
 
     await test('release notes keep the latest entry and flag risk-related updates', async () => {
@@ -1486,6 +1570,13 @@ try {
         assert.ok(checks.privacy.signals.some((item) => item.packageName === 'sep-local-secret'));
         const codes = new Set(checks.issues.map((item) => item.code));
         assert.ok(codes.has('E_INTEGRATION_ANOMALY'));
+        const anomalyEntry = checks.issues.find((item) => item.code === 'E_INTEGRATION_ANOMALY');
+        assert.ok(anomalyEntry.developer.channels['dsh-plugin-airlock']);
+        assert.equal(Object.prototype.hasOwnProperty.call(anomalyEntry.developer.channels, 'airlock'), false);
+        const fallbackIssue = anomalyIssue({ packageName: 'no-provider', level: 'warn', reasons: [] }, '2026-01-01T00:00:00.000Z');
+        assert.ok(fallbackIssue.developer.channels.integration);
+        const trustIssue = anomalyIssue({ packageName: 'trust-pkg', level: 'warn', provider: '@toryn899/dsh-plugin-trust', reasons: [] }, '2026-01-01T00:00:00.000Z');
+        assert.ok(trustIssue.developer.channels['@toryn899/dsh-plugin-trust']);
         assert.ok(codes.has('E_PRIVACY_SECRET_FOUND'));
         assert.ok(codes.has('E_INTEGRATION_MISMATCH'));
         assert.ok(codes.has('E_HOST_BUNDLE_ERROR'));
@@ -1674,6 +1765,507 @@ try {
         assert.ok(serialized.includes('[REDACTED]'));
         assert.equal(serialized.includes(rawSecret), false);
     });
+
+    await test('client decisions keep provider-scoped state, distinct keys and guarded routes', async () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        const body = {
+            ok: true,
+            schema: 'dsh-security-officer/overview@1',
+            capturedAt: '2026-01-02T03:04:05.000Z',
+            checks: {
+                ok: true,
+                capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, findings: [] },
+                host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
+                integrations: [
+                    { name: 'provider-a', installed: true, enabled: true, version: '1.0.0', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'trust', collector: 'trust', surface: 'service+routes', rpc: [], actions: [{ id: 'review', route: 'https://evil.example/review', primary: true }] }, data: { available: true, plugins: [] } },
+                    { name: 'provider-b', installed: true, enabled: false, version: '1.0.0', compatibility: 'disabled', mode: 'matrix', adapter: { capability: 'trust', collector: 'trust', surface: 'service+routes', rpc: [], actions: [{ id: 'review', route: '//evil.example/review' }] }, data: { available: true, plugins: [] } },
+                    { name: 'provider-c', installed: true, enabled: true, version: '1.0.0', compatibility: 'mismatch', mode: 'matrix', adapter: { capability: 'airlock', collector: 'airlock', surface: 'service', rpc: [], actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }] }, data: { available: true, reports: [] } },
+                    { name: 'provider-d', installed: true, enabled: true, version: '1.0.0', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'trust', collector: 'trust', surface: 'service+routes', rpc: [], actions: [{ id: 'enable', route: '/provider-d/enable' }] }, data: { available: true, plugins: [] } },
+                ],
+                inventory: [], runtime: null, risk: null,
+                decisions: [
+                    { packageName: 'same-pkg', version: '1.0.0', provider: 'provider-a', actions: [{ id: 'review', route: 'https://evil.example/review', primary: true }] },
+                    { packageName: 'same-pkg', version: '2.0.0', provider: 'provider-b', actions: [{ id: 'review', route: '//evil.example/review' }] },
+                    { packageName: 'unknown-pkg', version: '1.0.0', provider: 'provider-z', actions: [{ id: 'review', route: '/provider-z/review' }] },
+                    { packageName: 'req-pkg', version: '1.0.0', provider: 'provider-d', actions: [{ id: 'enable', route: '/provider-d/enable' }] },
+                ],
+                anomalies: [],
+                privacy: { signals: [], testUnverifiedSignals: [], testSignals: [] },
+                issues: [],
+            },
+            actions: [], lastUpdate: null, versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(body)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        const fetches = [];
+        const sandbox = {
+            window: { __ModuleLoader__: { load(config) { sandbox.loaded = config; } } },
+            localStorage,
+            fetch: async (url, options) => {
+                fetches.push({ url, options });
+                if (url === '/provider-d/enable') return { ok: false, status: 500, json: async () => ({ error: 'denied by test' }) };
+                return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            },
+        };
+        vm.runInNewContext(code, sandbox);
+        const hookStates = [];
+        let cursor = 0;
+        const reactStub = {
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    return type(fullProps);
+                }
+                return [type, props, ...children];
+            },
+            useState: (initial) => {
+                const index = cursor++;
+                if (!(index in hookStates)) hookStates[index] = typeof initial === 'function' ? initial() : initial;
+                return [hookStates[index], (next) => { hookStates[index] = typeof next === 'function' ? next(hookStates[index]) : next; }];
+            },
+            useEffect: () => {},
+            useCallback: (fn) => fn,
+        };
+        reactStub.Component.prototype.isReactComponent = {};
+        const client = sandbox.loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const slotCalls = [];
+        client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
+        const main = slotCalls.find((call) => call.meta.name === 'main').component;
+        const t = (key) => key === 'decisions.fallback' ? 'decisions.fallback {provider} {state}' : key === 'decisions.actionFailed' ? 'decisions.actionFailed {name}: {message}' : key;
+        const render = () => { cursor = 0; return main({ t }); };
+        const walk = (node, visit) => {
+            if (!Array.isArray(node)) return;
+            visit(node);
+            for (const child of node) if (Array.isArray(child)) walk(child, visit);
+        };
+        const buttonsIn = (tree) => {
+            const out = [];
+            walk(tree, (node) => { if (node[0] === 'button' && node[1] && typeof node[1] === 'object') out.push(node); });
+            return out;
+        };
+        const elementWithKey = (tree, key) => {
+            let found = null;
+            walk(tree, (node) => { if (!found && node[1] && typeof node[1] === 'object' && node[1].key === key) found = node; });
+            return found;
+        };
+        const elementWithClass = (tree, className) => {
+            let found = null;
+            walk(tree, (node) => { if (!found && node[1] && typeof node[1] === 'object' && node[1].className === className) found = node; });
+            return found;
+        };
+        const tree = render();
+        const serialized = JSON.stringify(tree);
+        const keys = [];
+        walk(tree, (node) => { if (node[1] && typeof node[1] === 'object' && typeof node[1].key === 'string') keys.push(node[1].key); });
+        assert.ok(keys.includes('provider-a:same-pkg'));
+        assert.ok(keys.includes('provider-b:same-pkg'));
+        assert.notEqual(keys.indexOf('provider-a:same-pkg'), keys.indexOf('provider-b:same-pkg'));
+        const fallbackNode = elementWithClass(tree, 'so-fallback-list');
+        assert.ok(fallbackNode);
+        const fallbackText = JSON.stringify(fallbackNode);
+        assert.ok(fallbackText.includes('provider-b'));
+        assert.ok(fallbackText.includes('decisions.airlockState.disabled'));
+        assert.ok(fallbackText.includes('provider-c'));
+        assert.ok(fallbackText.includes('decisions.airlockState.mismatch'));
+        assert.equal(fallbackText.includes('provider-a'), false);
+        assert.equal(fallbackText.includes('provider-d'), false);
+        const buttonsByLabel = (label) => buttonsIn(tree).filter((button) => JSON.stringify(button.slice(2)).includes(label));
+        const providerAButton = buttonsByLabel('decisions.review').find((button) => button[1].disabled === false);
+        assert.ok(providerAButton);
+        const providerBButton = buttonsIn(elementWithKey(tree, 'provider-b:same-pkg')).find((button) => button[0] === 'button');
+        assert.equal(providerBButton[1].disabled, true);
+        const unknownButton = buttonsIn(elementWithKey(tree, 'provider-z:unknown-pkg')).find((button) => button[0] === 'button');
+        assert.equal(unknownButton[1].disabled, true);
+        await providerAButton[1].onClick();
+        assert.equal(fetches.length, 0);
+        const failedTree = render();
+        const failedText = JSON.stringify(failedTree);
+        assert.ok(failedText.includes('decisions.actionFailed'));
+        assert.ok(failedText.includes('Invalid action route'));
+        const enableButton = buttonsByLabel('decisions.enable').find((button) => button[1].disabled === false);
+        assert.ok(enableButton);
+        await enableButton[1].onClick();
+        assert.equal(fetches.length, 1);
+        assert.equal(fetches[0].url, '/provider-d/enable');
+        assert.equal(fetches[0].options.method, 'POST');
+        assert.equal(JSON.parse(fetches[0].options.body).name, 'req-pkg');
+        const requestFailedText = JSON.stringify(render());
+        assert.ok(requestFailedText.includes('decisions.actionFailed'));
+        assert.ok(requestFailedText.includes('denied by test'));
+    });
+
+
+    await test('plugin changelog section and route expose the package changelog separately', async () => {
+        const manager = { async listBundles() { return []; }, async listVersions() { return { status: 'refused' }; } };
+        const state = createConfigState({ profile: 'testp', watchedPlugins: [], updateCheckTtlSeconds: 0, patchesEnabled: false }, { DSH_HOME: home });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const route = registrations.find((entry) => entry.path === '/security-officer/api/changelog');
+        assert.ok(route);
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const res = makeResponse();
+        await route.handler({ method: 'GET' }, res);
+        assert.equal(res.statusCode, 200);
+        const body = JSON.parse(res.body);
+        assert.equal(body.ok, true);
+        assert.equal(body.section.schema, 'dsh-officer-kit/officer.changelog@1');
+        assert.ok(body.section.data.entries.some((entry) => entry.version === OFFICER_VERSION));
+        assert.equal(body.section.issues.some((issue) => issue.code === 'E_CHANGELOG_MISSING'), false);
+        const model = await actions.readModel();
+        assert.ok(model.sections['officer.changelog']);
+        assert.equal(model.sections['officer.changelog'].schema, 'dsh-officer-kit/officer.changelog@1');
+        assert.ok(model.sections['officer.patches']);
+        assert.equal(model.sections['officer.patches'].schema, 'dsh-officer-kit/officer.patches@1');
+        const post = makeResponse();
+        await route.handler({ method: 'POST' }, post);
+        assert.equal(post.statusCode, 405);
+        const missing = readOfficerChangelogFile(path.join(tmp, 'no-such-changelog.json'), { pluginName: 'demo', currentVersion: '1.0.0', now: new Date('2026-01-01T00:00:00.000Z') });
+        assert.equal(missing.section.status, 'unavailable');
+        assert.ok(missing.issues.some((issue) => issue.code === 'E_CHANGELOG_MISSING'));
+    });
+
+    await test('trust adapter is experimental and adapter summaries carry maturity and origin', async () => {
+        assert.equal(INTEGRATION_ADAPTERS['@toryn899/dsh-plugin-trust'].maturity, 'experimental');
+        assert.equal(INTEGRATION_ADAPTERS['dsh-score'].maturity, undefined);
+        const normalized = normalizeAdapterDescriptor({ capability: 'patch', maturity: 'experimental', origin: 'patch', display: { capabilityLabel: { zh: '能力', en: 'Capability' } } });
+        assert.equal(normalized.maturity, 'experimental');
+        assert.equal(normalized.origin, 'patch');
+        assert.equal(normalized.display.capabilityLabel.en, 'Capability');
+        const isoHome = path.join(tmp, 'maturity-home');
+        const manager = { async listBundles() { return [{ name: '@toryn899/dsh-plugin-trust', version: '0.9.2', enabled: true, installed: true, availability: 'profile', rows: [] }]; }, async listVersions() { return { status: 'refused' }; } };
+        const checks = await unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['@toryn899/dsh-plugin-trust'], patchesEnabled: false }, env: { DSH_HOME: isoHome, DSH_PROFILE: 'testp' } });
+        const item = checks.integrations.find((entry) => entry.name === '@toryn899/dsh-plugin-trust');
+        assert.ok(item && item.adapter);
+        assert.equal(item.adapter.maturity, 'experimental');
+        assert.equal(item.adapter.origin, 'builtin');
+        assert.ok(item.adapter.maturityNote);
+    });
+
+    await test('declarative patches validate, save, enable, quarantine bad files and gate actions', async () => {
+        const patchHome = path.join(tmp, 'patch-home');
+        const sourceDir = path.join(patchHome, 'security-officer-demo');
+        write(path.join(sourceDir, 'report.json'), JSON.stringify({ score: 42, healthy: false, name: 'Demo' }));
+        const patchDef = {
+            schema: 'dsh-officer-kit/patch@1',
+            id: 'demo-patch',
+            officer: 'security-officer',
+            targetPlugin: 'demo-tool',
+            version: '1.0.0',
+            display: { capabilityLabel: { zh: '演示能力', en: 'Demo capability' }, role: { zh: '演示角色', en: 'Demo role' }, linkage: { zh: '演示联动', en: 'Demo linkage' } },
+            source: { kind: 'json-file', root: 'dsh-home', relativePath: 'security-officer-demo/report.json', maxBytes: 4096 },
+            projection: { metrics: [{ label: { zh: '分数', en: 'Score' }, path: 'score', tone: 'warn' }], summaryTemplate: { zh: '分数 {score}', en: 'Score {score}' } },
+            signals: [{ whenPath: 'score', op: '<', value: 50, severity: 'warn', code: 'E_DEMO_LOW', message: { zh: '分数偏低 {value}', en: 'Low score {value}' } }],
+            actions: [
+                { id: 'open-report', transport: 'manual-command', label: { zh: '查看报告', en: 'Show report' }, command: 'cat report.json' },
+                { id: 'docs', transport: 'external-link', label: { zh: '文档', en: 'Docs' }, url: 'https://example.com/docs' },
+            ],
+        };
+        const savedHome = process.env.DSH_HOME;
+        const savedProfile = process.env.DSH_PROFILE;
+        const savedDir = process.env.DSH_PROFILE_DIR;
+        process.env.DSH_HOME = patchHome;
+        delete process.env.DSH_PROFILE;
+        delete process.env.DSH_PROFILE_DIR;
+        try {
+            assert.equal(DEFAULTS.patchesEnabled, true);
+            const defaultState = createConfigState({}, { DSH_HOME: patchHome });
+            assert.equal(defaultState.config.patchesEnabled, true);
+            assert.equal(defaultState.set('patchesEnabled', 'yes').ok, false);
+            const registered = [];
+            apply({ tools: { register(definition) { registered.push(definition); return () => {}; } }, effect(fn) { fn(); } }, {});
+            const patchTool = registered.find((tool) => tool.name === MESSAGES.patchToolName);
+            assert.ok(patchTool);
+            const validated = await patchTool.execute({ action: 'validate', patch: patchDef });
+            assert.equal(validated.ok, true);
+            assert.equal(validated.enabled, false);
+            assert.ok(Array.isArray(validated.issues));
+            assert.match(validated.sha256, /^[0-9a-f]{64}$/);
+            const escaped = await patchTool.execute({ action: 'validate', patch: { ...patchDef, id: 'escape-patch', source: { kind: 'json-file', root: 'dsh-home', relativePath: '../outside.json' } } });
+            assert.equal(escaped.ok, false);
+            assert.ok(escaped.issues.some((issue) => issue.code === 'E_PATCH_SOURCE_PATH'));
+            const overrideBuiltin = await patchTool.execute({ action: 'save', patch: { ...patchDef, id: 'override-score', targetPlugin: 'dsh-score' } });
+            assert.equal(overrideBuiltin.ok, false);
+            assert.ok(overrideBuiltin.issues.some((issue) => issue.code === 'E_PATCH_OVERRIDE_BUILTIN'));
+            const invalidAction = await patchTool.execute({ action: 'nope' });
+            assert.equal(invalidAction.ok, false);
+            assert.ok(invalidAction.issues.length > 0);
+            const saved = await patchTool.execute({ action: 'save', patch: patchDef });
+            assert.equal(saved.ok, true);
+            assert.equal(saved.enabled, false);
+            assert.equal(saved.sha256, validated.sha256);
+            const patchDef2 = { ...patchDef, version: '1.0.1' };
+            const saved2 = await patchTool.execute({ action: 'save', patch: patchDef2 });
+            assert.equal(saved2.ok, true);
+            assert.equal(saved2.enabled, false);
+            const listed = await patchTool.execute({ action: 'list' });
+            assert.equal(listed.ok, true);
+            assert.equal(listed.enabled, true);
+            const disabledRecord = listed.patches.find((entry) => entry.id === 'demo-patch');
+            assert.equal(disabledRecord.status, 'disabled');
+            assert.equal(disabledRecord.sha256, saved2.sha256);
+            write(path.join(patchHome, 'security-officer', 'patches', 'bad-patch.patch.json'), '{ not json');
+            const badList = await patchTool.execute({ action: 'list' });
+            assert.ok(badList.patches.some((entry) => entry.id === 'bad-patch' && entry.status === 'quarantined'));
+            assert.ok((badList.issues || []).some((issue) => issue.code === 'E_PATCH_FILE'));
+            const wrong = await patchTool.execute({ action: 'enable', id: 'demo-patch', sha256: '0'.repeat(64) });
+            assert.equal(wrong.ok, false);
+            assert.ok(wrong.issues.some((issue) => issue.code === 'E_PATCH_SHA_MISMATCH'));
+            const enabled = await patchTool.execute({ action: 'enable', id: 'demo-patch', sha256: saved2.sha256 });
+            assert.equal(enabled.ok, true);
+            assert.equal(enabled.enabled, true);
+            const offTools = [];
+            apply({ tools: { register(definition) { offTools.push(definition); return () => {}; } }, effect(fn) { fn(); } }, { patchesEnabled: false });
+            const offPatchTool = offTools.find((tool) => tool.name === MESSAGES.patchToolName);
+            const offEnable = await offPatchTool.execute({ action: 'enable', id: 'demo-patch', sha256: saved2.sha256 });
+            assert.equal(offEnable.ok, false);
+            assert.ok(offEnable.issues.some((issue) => issue.code === 'E_PATCH_DISABLED'));
+            const manager = { async listBundles() { return [{ name: 'demo-tool', version: '1.0.0', enabled: true, installed: true, availability: 'profile', rows: [] }]; }, async listVersions() { return { status: 'refused' }; } };
+            const stateOn = createConfigState({ profile: 'testp', watchedPlugins: [], patchesEnabled: true }, { DSH_HOME: patchHome });
+            const routeActions = createDashboardActions({ state: stateOn, getPluginManager: () => manager, env: { DSH_HOME: patchHome, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
+            const registrations = [];
+            mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, routeActions);
+            const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+            const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+            const callAction = async (payload, headers) => {
+                const request = Readable.from([Buffer.from(JSON.stringify(payload))]);
+                request.method = 'POST';
+                request.headers = headers || { origin: 'http://127.0.0.1:4321', host: '127.0.0.1:4321' };
+                const response = makeResponse();
+                await actionRoute.handler(request, response);
+                return { response, body: response.body ? JSON.parse(response.body) : null };
+            };
+            const cross = await callAction({ actionId: 'patch-disable', params: { id: 'demo-patch' } }, { origin: 'http://evil.example', host: '127.0.0.1:4321' });
+            assert.equal(cross.response.statusCode, 403);
+            const routeDisable = await callAction({ actionId: 'patch-disable', params: { id: 'demo-patch' } });
+            assert.equal(routeDisable.response.statusCode, 200);
+            assert.equal(routeDisable.body.schema, 'dsh-officer-kit/action-result@1');
+            assert.equal(routeDisable.body.ok, true);
+            assert.equal(routeDisable.body.refresh, true);
+            assert.ok(Array.isArray(routeDisable.body.issues));
+            const routeEnable = await callAction({ actionId: 'patch-enable', params: { id: 'demo-patch', sha256: saved2.sha256 } });
+            assert.equal(routeEnable.body.ok, true);
+            const stateOff = createConfigState({ profile: 'testp', watchedPlugins: [], patchesEnabled: false }, { DSH_HOME: patchHome });
+            const offActions = createDashboardActions({ state: stateOff, getPluginManager: () => manager, env: { DSH_HOME: patchHome, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
+            const offRegistrations = [];
+            mountRoutes({ register(entry) { offRegistrations.push(entry); return () => {}; } }, offActions);
+            const offRoute = offRegistrations.find((entry) => entry.path === '/security-officer/api/action');
+            const offRequest = Readable.from([Buffer.from(JSON.stringify({ actionId: 'patch-enable', params: { id: 'demo-patch', sha256: saved2.sha256 } }))]);
+            offRequest.method = 'POST';
+            offRequest.headers = { origin: 'http://127.0.0.1:4321', host: '127.0.0.1:4321' };
+            const offResponse = makeResponse();
+            await offRoute.handler(offRequest, offResponse);
+            const offBody = JSON.parse(offResponse.body);
+            assert.equal(offBody.ok, false);
+            assert.ok(offBody.issues.some((issue) => issue.code === 'E_PATCH_DISABLED'));
+            const disabled = await patchTool.execute({ action: 'disable', id: 'demo-patch' });
+            assert.equal(disabled.ok, true);
+            assert.equal(disabled.enabled, false);
+            const rolledBack = await patchTool.execute({ action: 'rollback', id: 'demo-patch' });
+            assert.equal(rolledBack.ok, true);
+            assert.equal(rolledBack.enabled, false);
+            const afterRollback = await patchTool.execute({ action: 'list' });
+            assert.equal(afterRollback.patches.find((entry) => entry.id === 'demo-patch').version, '1.0.0');
+        } finally {
+            if (savedHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = savedHome;
+            if (savedProfile === undefined) delete process.env.DSH_PROFILE; else process.env.DSH_PROFILE = savedProfile;
+            if (savedDir === undefined) delete process.env.DSH_PROFILE_DIR; else process.env.DSH_PROFILE_DIR = savedDir;
+        }
+    });
+
+    await test('enabled declarative patch collects metrics, signals and a patch integration adapter', async () => {
+        const patchHome = path.join(tmp, 'patch-home-collect');
+        const sourceDir = path.join(patchHome, 'security-officer-demo');
+        write(path.join(sourceDir, 'report.json'), JSON.stringify({ score: 42, healthy: false, name: 'Demo' }));
+        const patchDef = {
+            schema: 'dsh-officer-kit/patch@1',
+            id: 'demo-patch',
+            officer: 'security-officer',
+            targetPlugin: 'demo-tool',
+            version: '1.0.0',
+            display: { capabilityLabel: { zh: '演示能力', en: 'Demo capability' }, role: { zh: '演示角色', en: 'Demo role' }, linkage: { zh: '演示联动', en: 'Demo linkage' } },
+            source: { kind: 'json-file', root: 'dsh-home', relativePath: 'security-officer-demo/report.json', maxBytes: 4096 },
+            projection: { metrics: [{ label: { zh: '分数', en: 'Score' }, path: 'score', tone: 'warn' }], summaryTemplate: { zh: '分数 {score}', en: 'Score {score}' } },
+            signals: [{ whenPath: 'score', op: '<', value: 50, severity: 'warn', code: 'E_DEMO_LOW', message: { zh: '分数偏低 {value}', en: 'Low score {value}' } }],
+            actions: [
+                { id: 'open-report', transport: 'manual-command', label: { zh: '查看报告', en: 'Show report' }, command: 'cat report.json' },
+                { id: 'docs', transport: 'external-link', label: { zh: '文档', en: 'Docs' }, url: 'https://example.com/docs' },
+            ],
+        };
+        const env = { DSH_HOME: patchHome, DSH_PROFILE: 'testp' };
+        const saved = saveOfficerPatch({ officerId: 'security-officer', dirName: 'security-officer', env, input: patchDef, existingAdapters: Object.keys(INTEGRATION_ADAPTERS), enabledBy: 'llm' });
+        assert.equal(saved.ok, true);
+        const enabled = enableOfficerPatch({ officerId: 'security-officer', existingAdapters: Object.keys(INTEGRATION_ADAPTERS), dirName: 'security-officer', env, id: 'demo-patch', sha256: saved.sha256, enabledBy: 'llm', patchesEnabled: true });
+        assert.equal(enabled.ok, true);
+        const manager = { async listBundles() { return [{ name: 'demo-tool', version: '1.0.0', enabled: true, installed: true, availability: 'profile', rows: [] }]; }, async listVersions() { return { status: 'refused' }; } };
+        const checks = await unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'testp', watchedPlugins: [], patchesEnabled: true }, env, now: new Date('2026-01-02T03:04:05.000Z') });
+        assert.equal(checks.patches.enabled, true);
+        const record = checks.patches.patches.find((entry) => entry.id === 'demo-patch');
+        assert.ok(record);
+        assert.equal(record.status, 'enabled');
+        assert.equal(record.canRollback, false);
+        assert.ok(record.metrics.some((metric) => String(metric.value) === '42'));
+        assert.ok(JSON.stringify(record.summary).includes('42'));
+        assert.equal(record.actions.length, 2);
+        assert.ok(record.controls.some((control) => control.id === 'patch-disable'));
+        const patchItem = checks.integrations.find((entry) => entry.name === 'demo-tool');
+        assert.ok(patchItem);
+        assert.equal(patchItem.adapter.origin, 'patch');
+        assert.equal(patchItem.adapter.maturity, 'experimental');
+        assert.equal(patchItem.adapter.patchId, 'demo-patch');
+        assert.equal(patchItem.adapter.display.capabilityLabel.en, 'Demo capability');
+        assert.equal(patchItem.compatibility, 'compatible');
+        assert.equal(patchItem.data.status, 'enabled');
+        assert.equal(patchItem.data.metrics.length, 1);
+        assert.equal(patchItem.data.actions.length, 2);
+        assert.equal(patchItem.data.source.relativePath, 'security-officer-demo/report.json');
+        const signalIssue = checks.issues.find((issue) => issue.code === 'E_DEMO_LOW');
+        assert.ok(signalIssue);
+        assert.equal(signalIssue.layer, 'patch');
+        assert.equal(checks.patchSection.schema, 'dsh-officer-kit/officer.patches@1');
+        assert.equal(checks.patchSection.data.patches.find((entry) => entry.id === 'demo-patch').status, 'enabled');
+        const offChecks = await unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'testp', watchedPlugins: [], patchesEnabled: false }, env });
+        assert.equal(offChecks.patches.enabled, false);
+        assert.equal(offChecks.patches.patches.length, 0);
+        assert.equal(offChecks.integrations.some((entry) => entry.adapter && entry.adapter.origin === 'patch'), false);
+    });
+
+    await test('client renders experimental/patch badges, patch controls and the distinct plugin changelog card', async () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        assert.ok(code.includes("fetch('/security-officer/api/changelog'"));
+        assert.ok(code.includes('officerShell.ChangelogCard'));
+        assert.ok(code.includes('defaultOpen: true'));
+        assert.ok(code.includes('.so-main > .os-card.is-open{contain:size;align-self:stretch;}'));
+        assert.ok(code.includes('.so-main > .os-card.is-open .os-group-body{min-height:0;flex:1;overflow-y:auto;}'));
+        assert.ok(code.includes("t('changelog.title')"));
+        assert.ok(code.includes("safeCard('patches', t('patches.title'), patchesCard)"));
+        assert.ok(code.includes('const [patchesOpen, setPatchesOpen] = react.useState(false);'));
+        assert.ok(code.includes("className: 'so-card so-collapsible' + (patchesOpen ? ' is-open' : '')"));
+        assert.ok(code.indexOf("safeCard('patches'") > code.indexOf("safeCard('updates'"));
+        assert.ok(code.indexOf("safeCard('changelog'") > 0 && code.indexOf("safeCard('changelog'") < code.indexOf("safeCard('release'"));
+        assert.ok(code.indexOf("safeCard('changelog'") > code.indexOf("safeCard('pulse'") && code.indexOf("safeCard('changelog'") < code.indexOf("safeCard('runtime'"));
+        assert.ok(code.indexOf("safeCard('host'") > code.indexOf("safeCard('runtime'") && code.indexOf("safeCard('host'") < code.indexOf("safeCard('findings'"));
+        const body = {
+            ok: true,
+            schema: 'dsh-security-officer/overview@1',
+            capturedAt: '2026-01-02T03:04:05.000Z',
+            checks: {
+                ok: true,
+                capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, findings: [] },
+                host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
+                integrations: [
+                    { name: '@toryn899/dsh-plugin-trust', installed: true, enabled: true, version: '0.9.2', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'trust', mode: 'matrix', surface: 'service+routes', maturity: 'experimental', origin: 'builtin', maturityNote: { zh: '实验性说明', en: 'Experimental note' } }, data: { available: true, summary: { total: 0 }, audit: { enabled: false } } },
+                    { name: 'demo-tool', installed: true, enabled: true, version: '1.0.0', compatibility: 'compatible', mode: 'matrix', patchId: 'demo-patch', adapter: { capability: 'patch', mode: 'matrix', maturity: 'experimental', origin: 'patch', patchId: 'demo-patch', display: { capabilityLabel: { zh: '演示能力', en: 'Demo capability' }, role: { zh: '演示角色', en: 'Demo role' }, linkage: { zh: '演示联动', en: 'Demo linkage' } } }, data: { status: 'enabled', metrics: [{ label: { zh: '分数', en: 'Score' }, value: '42', tone: 'warn' }], summary: { zh: '摘要文本', en: 'Summary text' }, source: { root: 'dsh-home', relativePath: 'security-officer-demo/report.json' }, actions: [{ id: 'open-report', transport: 'manual-command', label: { zh: '查看报告', en: 'Show report' }, command: 'cat report.json' }, { id: 'docs', transport: 'external-link', label: { zh: '文档', en: 'Docs' }, url: 'https://example.com/docs' }] } },
+                ],
+                inventory: [], runtime: null, risk: null, decisions: [], anomalies: [],
+                privacy: { signals: [], testUnverifiedSignals: [], testSignals: [] },
+                issues: [],
+                patches: {
+                    enabled: true,
+                    patches: [
+                        { id: 'enabled-patch', status: 'enabled', enabled: true, targetPlugin: 'demo-tool', version: '1.0.0', sha256: 'a'.repeat(64), canRollback: true, origin: 'patch', maturity: 'experimental', metrics: [{ label: { zh: '分数', en: 'Score' }, value: '42' }], summary: { zh: '补丁摘要', en: 'Patch summary' }, source: { root: 'dsh-home', relativePath: 'security-officer-demo/report.json' }, actions: [{ id: 'open-report', transport: 'manual-command', label: { zh: '查看报告', en: 'Show report' }, command: 'cat report.json' }], controls: [{ id: 'patch-disable', label: { zh: '停用补丁', en: 'Disable patch' }, params: { id: 'enabled-patch' } }, { id: 'patch-rollback', label: { zh: '回滚补丁', en: 'Rollback patch' }, params: { id: 'enabled-patch' } }] },
+                        { id: 'disabled-patch', status: 'disabled', enabled: false, targetPlugin: 'other-tool', sha256: 'b'.repeat(64), canRollback: false, controls: [{ id: 'patch-enable', label: { zh: '启用补丁', en: 'Enable patch' }, params: { id: 'disabled-patch', sha256: 'b'.repeat(64) } }] },
+                        { id: 'quarantined-patch', status: 'quarantined', enabled: false, targetPlugin: null, canRollback: true, controls: [{ id: 'patch-rollback', label: { zh: '回滚补丁', en: 'Rollback patch' }, params: { id: 'quarantined-patch' } }] },
+                    ],
+                    adapters: [], issues: [], audit: [],
+                },
+            },
+            actions: [], lastUpdate: null, versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(body)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        const fetches = [];
+        let actionFails = false;
+        const sandbox = {
+            window: { __ModuleLoader__: { load(config) { sandbox.loaded = config; } } },
+            localStorage,
+            fetch: async (url, options) => {
+                fetches.push({ url, options });
+                if (url === '/security-officer/api/action') {
+                    if (actionFails) return { ok: false, status: 200, json: async () => ({ ok: false, schema: 'dsh-officer-kit/action-result@1', actionId: 'patch-enable', issues: [{ user: { summary: { zh: '失败原因', en: 'action failure reason' }, title: { zh: '失败', en: 'failed' } }, developer: {}, llm: {} }] }) };
+                    return { ok: true, status: 200, json: async () => ({ ok: true, schema: 'dsh-officer-kit/action-result@1', actionId: 'patch-disable', refresh: true, issues: [] }) };
+                }
+                if (url === '/security-officer/api/overview') return { ok: true, status: 200, json: async () => body };
+                return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            },
+        };
+        vm.runInNewContext(code, sandbox);
+        const hookStates = [];
+        let cursor = 0;
+        const reactStub = {
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    return type(fullProps);
+                }
+                return [type, props, ...children];
+            },
+            useState: (initial) => {
+                const index = cursor++;
+                if (!(index in hookStates)) hookStates[index] = typeof initial === 'function' ? initial() : initial;
+                return [hookStates[index], (next) => { hookStates[index] = typeof next === 'function' ? next(hookStates[index]) : next; }];
+            },
+            useEffect: () => {},
+            useCallback: (fn) => fn,
+        };
+        reactStub.Component.prototype.isReactComponent = {};
+        const client = sandbox.loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const slotCalls = [];
+        client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
+        const main = slotCalls.find((call) => call.meta.name === 'main').component;
+        const t = (key) => {
+            if (key === 'integrations.data.patchSummary') return 'integrations.data.patchSummary {summary}';
+            if (key === 'integrations.data.patchMetric') return 'integrations.data.patchMetric {label} {value}';
+            if (key === 'integrations.data.patchAction') return 'integrations.data.patchAction {label} {detail}';
+            if (key === 'patches.actionOk') return 'patches.actionOk {id}';
+            if (key === 'patches.actionFailed') return 'patches.actionFailed {id}: {message}';
+            return key;
+        };
+        const render = () => { cursor = 0; return main({ t }); };
+        const walk = (node, visit) => { if (!Array.isArray(node)) return; visit(node); for (const child of node) if (Array.isArray(child)) walk(child, visit); };
+        const buttonsIn = (tree) => { const out = []; walk(tree, (node) => { if (node[0] === 'button' && node[1] && typeof node[1] === 'object') out.push(node); }); return out; };
+        const tree = render();
+        const serialized = JSON.stringify(tree);
+        assert.ok(serialized.includes('integrations.maturity.experimental'));
+        assert.ok(serialized.includes('integrations.origin.patch'));
+        assert.ok(serialized.includes('Demo capability'));
+        assert.ok(serialized.includes('Demo role'));
+        assert.ok(serialized.includes('Demo linkage'));
+        assert.ok(serialized.includes('Summary text'));
+        assert.ok(serialized.includes('cat report.json'));
+        assert.ok(serialized.includes('https://example.com/docs'));
+        assert.ok(serialized.includes('integrations.data.patchLocal'));
+        assert.ok(serialized.includes('patches.title'));
+        assert.ok(serialized.includes('patches.localBadge'));
+        assert.ok(serialized.includes('Patch summary'));
+        assert.ok(serialized.includes('changelog.loading'));
+        assert.ok(serialized.includes('release.title'));
+        const buttons = buttonsIn(tree);
+        const disableButton = buttons.find((button) => JSON.stringify(button.slice(2)).includes('Disable patch'));
+        assert.ok(disableButton);
+        assert.equal(disableButton[1].disabled, false);
+        await disableButton[1].onClick();
+        const actionCall = fetches.find((entry) => entry.url === '/security-officer/api/action');
+        assert.ok(actionCall);
+        assert.equal(actionCall.options.method, 'POST');
+        assert.deepEqual(JSON.parse(actionCall.options.body), { actionId: 'patch-disable', params: { id: 'enabled-patch' } });
+        const okText = JSON.stringify(render());
+        assert.ok(okText.includes('patches.actionOk'));
+        actionFails = true;
+        const enableButton = buttonsIn(okText ? render() : tree).find((button) => JSON.stringify(button.slice(2)).includes('Enable patch'));
+        assert.ok(enableButton);
+        await enableButton[1].onClick();
+        const enableCall = fetches.filter((entry) => entry.url === '/security-officer/api/action').pop();
+        assert.deepEqual(JSON.parse(enableCall.options.body), { actionId: 'patch-enable', params: { id: 'disabled-patch', sha256: 'b'.repeat(64) } });
+        const failedText = JSON.stringify(render());
+        assert.ok(failedText.includes('patches.actionFailed'));
+        assert.ok(failedText.includes('action failure reason'));
+    });
+
 
 } finally {
     for (const [key, value] of Object.entries(savedEnv)) {

@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "Budget Officer for DeepSeek Harness: read-only aggregation of quota, cost, budget control records and funding amortization, with adapter compatibility checks, control-scheme switching and suggested installs.",
   "author": "Dinwlooc",
+  "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "dsh-budget-officer" },
+  "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/dsh-budget-officer#readme",
+  "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
@@ -35,6 +38,7 @@
     "schemes.js",
     "routes.js",
     "suggestions.js",
+    "changelog.json",
     "adapters",
     "test",
     "cordis.patch.yml",
@@ -59,6 +63,15 @@
         "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
+    },
+    "capabilities": {
+      "filesystem": ["read:plugin-sources", "read:profile-packages", "read:$DSH_HOME", "write:$DSH_HOME/budget-officer"],
+      "network": ["local:web-server-route", "https://models.dev/api.json"],
+      "session": ["read"],
+      "exec": ["cli:probe"],
+      "env": ["DSH_HOME", "DSH_PROFILE", "DSH_PROFILE_DIR", "DSH_INSTALL_DIR", "PATH", "PATHEXT"],
+      "ui": ["panel:main", "panel:conversation-view", "sidebar:panellist"],
+      "host": ["webServer.register", "profileContext", "officerPlatform", "sessions.list", "agents.list"]
     }
   }
 }

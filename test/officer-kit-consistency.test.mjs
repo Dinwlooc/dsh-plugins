@@ -22,7 +22,7 @@ const check = (name, ok, detail = '') => {
 };
 
 const canonicalFiles = fs.readdirSync(canonicalDir).filter((name) => name.endsWith('.js')).sort();
-check('canonical kit exposes the unified module set', canonicalFiles.join(',') === 'actions.js,adapters.js,config.js,diagnostics.js,host.js,http.js,index.js,platform-client.js,read-model.js', canonicalFiles.join(','));
+check('canonical kit exposes the unified module set', canonicalFiles.join(',') === 'actions.js,adapters.js,changelog.js,config.js,diagnostics.js,host.js,http.js,index.js,patches.js,platform-client.js,read-model.js', canonicalFiles.join(','));
 const canonical = new Map(canonicalFiles.map((name) => [name, read(path.join(canonicalDir, name))]));
 for (const { dir: target, pkg } of targets) {
     const rel = path.relative(root, target).split(path.sep).join('/');
