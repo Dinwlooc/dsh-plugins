@@ -112,6 +112,7 @@ export function apply(ctx, rawConfig = {}) {
         displayName: 'Budget Officer',
         capabilities: [...OFFICER_CAPABILITIES],
         getSnapshot: () => actions.getReadModel(),
+        getSection: (sectionId, options) => actions.getSection(sectionId, options),
     });
     if (typeof actions.setPublisher === 'function') actions.setPublisher((model) => registration.publish(model));
     registerOwnedTool(ctx, createStatusTool(actions, state), 'dsh-budget-officer: budget_officer_status');

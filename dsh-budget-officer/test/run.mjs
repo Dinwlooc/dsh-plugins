@@ -1252,11 +1252,19 @@ try {
 }
 check('status, convert and config model tools carry tri-party issues arrays', [statusToolOut, convertToolOut, configToolOut].every((out) => out && Array.isArray(out.issues) && out.issues.every(issueShapeOk)) && statusToolOut.issues.length > 0 && convertToolOut.issues.length > 0 && configToolOut.issues.length > 0, JSON.stringify({ status: statusToolOut && statusToolOut.issues && statusToolOut.issues.length, convert: convertToolOut && convertToolOut.issues && convertToolOut.issues.length, config: configToolOut && configToolOut.issues && configToolOut.issues.length }));
 const platformCtx = { provide() {}, effect(fn) { fn(); } };
-const platformRegistration = registerOfficerPlatform(platformCtx, { officerId: 'budget-officer', version: '0.1.0', displayName: 'Budget Officer', capabilities: ['budget.sessions'], getSnapshot: () => readActions.getReadModel() });
+let platformSnapshotCalls = 0;
+const platformRegistration = registerOfficerPlatform(platformCtx, {
+  officerId: 'budget-officer', version: '0.1.0', displayName: 'Budget Officer', capabilities: ['budget.sessions'],
+  getSnapshot: () => { platformSnapshotCalls += 1; return readActions.getReadModel(); },
+  getSection: (sectionId) => readActions.getSection(sectionId),
+});
 const platformService = getOfficerPlatformService(platformCtx);
-const platformSnapshot = await platformService.getSnapshot('budget-officer');
 const platformSection = await platformService.getSection('budget-officer', 'budget.sessions', { expectedSchema: 'dsh-budget-officer/budget.sessions@1' });
+const sectionWithoutSnapshot = platformSnapshotCalls === 0;
+const unknownSection = await readActions.getSection('budget.nope');
+const platformSnapshot = await platformService.getSnapshot('budget-officer');
 check('platform service registers budget-officer and serves read model sections on demand', Boolean(platformService) && typeof platformService.getSection === 'function' && platformSnapshot && platformSnapshot.officerId === 'budget-officer' && platformSection.ok === true && platformSection.schema === 'dsh-budget-officer/budget.sessions@1' && platformSection.data.sessions.length > 0 && platformService.describe().officers.some((item) => item.officerId === 'budget-officer') && Boolean(platformRegistration && typeof platformRegistration.publish === 'function'), JSON.stringify({ officers: platformService ? platformService.describe().officers : [] }));
+check('budget.sessions getSection is lightweight and does not trigger full getSnapshot overview', sectionWithoutSnapshot && platformSnapshotCalls === 1 && unknownSection === undefined && platformSection.data && Array.isArray(platformSection.data.sessions), JSON.stringify({ sectionWithoutSnapshot, platformSnapshotCalls }));
 const fakeWeb2 = { handlers: {}, register(def) { this.handlers[def.path] = def.handler; return () => {}; } };
 mountRoutes(fakeWeb2, readActions);
 const callReadModelRoute = async (routePath, method = 'GET') => {

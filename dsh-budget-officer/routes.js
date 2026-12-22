@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { collectAdapters } from './adapters/index.js';
+import * as budgetWatchAdapter from './adapters/budget-watch.js';
 import { listSchemes, previewScheme, applyScheme } from './schemes.js';
 import { homeDir, DEFAULTS } from './config.js';
 import { loadPriceCatalog, matchModel, estimateCostFromMatch } from './pricing.js';
@@ -214,9 +215,7 @@ function probeIssues(history = []) {
     }));
 }
 
-function buildSections({ data, issues, observedAt }) {
-    const adapters = Array.isArray(data.adapters) ? data.adapters : [];
-    const bw = data.budgetWatch && typeof data.budgetWatch === 'object' ? data.budgetWatch : {};
+function buildSessionsSection({ adapters = [], bw = {}, issues = [], observedAt } = {}) {
     const records = Array.isArray(bw.records) ? bw.records : [];
     const sessions = records.map((record) => {
         const granted = Number(record.granted) || 0;
@@ -259,6 +258,13 @@ function buildSections({ data, issues, observedAt }) {
         },
         issues: sessionsIssues,
     });
+    return sessionsSection;
+}
+
+function buildSections({ data, issues, observedAt }) {
+    const adapters = Array.isArray(data.adapters) ? data.adapters : [];
+    const bw = data.budgetWatch && typeof data.budgetWatch === 'object' ? data.budgetWatch : {};
+    const sessionsSection = buildSessionsSection({ adapters, bw, issues, observedAt });
 
     const cmAdapter = adapters.find((adapter) => adapter && adapter.id === 'dsh-cost-meter');
     const usageData = data.usage && typeof data.usage === 'object' ? data.usage : {};
@@ -434,6 +440,8 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
     const resolveEnv = () => ({ ...(typeof envProvider === 'function' ? envProvider() : process.env) });
     let lastModel = null;
     let lastModelAt = 0;
+    let lastSessionsSection = null;
+    let lastSessionsAt = 0;
     let publisher = null;
     let probing = false;
     let probeHistory = [];
@@ -665,8 +673,26 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
         await overview();
         return lastModel;
     }
+    async function getSection(sectionId) {
+        // Lightweight hook for reverse consumers: budget.sessions only reads the budget-watch
+        // ledger adapter and never triggers the full overview (price catalog, cost-meter scan).
+        if (sectionId !== 'budget.sessions') return undefined;
+        if (lastSessionsSection && Date.now() - lastSessionsAt < 1000) return lastSessionsSection;
+        const env = resolveEnv(); env._home = state.home;
+        const capturedAt = new Date().toISOString();
+        let collected;
+        try { collected = budgetWatchAdapter.collect({ env, config: state.config, serviceProbe }); }
+        catch (error) {
+            collected = { descriptor: { ...budgetWatchAdapter.descriptor, installed: false, enabled: false, error: String(error && error.message ? error.message : error) }, data: { available: false, records: [], summary: {} } };
+        }
+        const issues = adapterIssues([collected.descriptor]);
+        const section = buildSessionsSection({ adapters: [collected.descriptor], bw: collected.data || {}, issues, observedAt: capturedAt });
+        lastSessionsSection = section;
+        lastSessionsAt = Date.now();
+        return section;
+    }
     function setPublisher(fn) { publisher = typeof fn === 'function' ? fn : null; }
-    return { overview, preview, apply, configList, configSet, runAction, probe, grantBudget, issuesNow, getReadModel, setPublisher };
+    return { overview, preview, apply, configList, configSet, runAction, probe, grantBudget, issuesNow, getReadModel, getSection, setPublisher };
 }
 
 export function mountRoutes(webServer, actions) {
