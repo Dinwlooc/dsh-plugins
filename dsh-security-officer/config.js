@@ -2,6 +2,7 @@
 import { createConfigStore, resolveHomeDir, configFileFor, readJsonFile, writeAtomicJson } from './lib/officer-kit/index.js';
 import { MESSAGES } from './messages.js';
 import { DEFAULT_RISK_WEIGHTS, validateRiskWeights } from './risk.js';
+import { TEST_PATH_DEFAULTS, TEST_MARKER_DEFAULT } from './audit.js';
 
 export const CATEGORY_IDS = Object.freeze(['network', 'shell', 'fs', 'env', 'eval']);
 export const DEFAULTS = Object.freeze({
@@ -16,6 +17,8 @@ export const DEFAULTS = Object.freeze({
     includePrerelease: false,
     updateCheckTtlSeconds: 1800,
     riskWeights: DEFAULT_RISK_WEIGHTS,
+    privacyTestPaths: TEST_PATH_DEFAULTS,
+    privacyTestMarker: TEST_MARKER_DEFAULT,
     watchedPlugins: Object.freeze([
         'dsh-cert-mcp',
         'dsh-score',
@@ -37,6 +40,8 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'includePrerelease', type: 'boolean', description: 'Allow prerelease versions when choosing the latest update target.' },
     { key: 'updateCheckTtlSeconds', type: 'integer', min: 0, max: 86400, description: 'Automatic version-check switch: >0 enables event-driven checks on first read and host plugin changes; 0 disables automatic checks.' },
     { key: 'riskWeights', type: 'object', description: 'Risk score weights by capability category (fs, env, shell, eval, network purposes local/update/remote/unknown) and hostError; split into low and high risk gauges.' },
+    { key: 'privacyTestPaths', type: 'stringList', description: 'Directory names treated as test directories for the explicit // privacy-test annotation channel.' },
+    { key: 'privacyTestMarker', type: 'string', description: 'Same-line comment marker that, together with a test-directory path, classifies a confirmed test string.' },
     { key: 'watchedPlugins', type: 'stringList', description: 'Plugin package names observed by unified checks; matrix-mode adapters are linked, others are listed as suggested installs.' },
 ]);
 
@@ -117,6 +122,20 @@ export function validateField(key, value) {
         }
         case 'riskWeights':
             return validateRiskWeights(value);
+        case 'privacyTestPaths': {
+            if (!Array.isArray(value) || value.length === 0) return { ok: false, error: 'expected non-empty list of directory names' };
+            const out = [];
+            for (const item of value) {
+                if (typeof item !== 'string' || item.trim() === '' || /[\\/]/.test(item)) return { ok: false, error: 'expected non-empty list of directory names' };
+                const normalized = item.trim().toLowerCase();
+                if (!out.includes(normalized)) out.push(normalized);
+            }
+            return { ok: true, value: out };
+        }
+        case 'privacyTestMarker': {
+            if (typeof value !== 'string' || value.trim() === '') return { ok: false, error: 'expected non-empty string' };
+            return { ok: true, value: value.trim() };
+        }
         case 'watchedPlugins': {
             if (!Array.isArray(value) || value.length === 0) return { ok: false, error: 'expected non-empty list of package names' };
             const out = [];

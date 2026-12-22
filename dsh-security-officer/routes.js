@@ -68,7 +68,9 @@ function buildReadModel(current) {
     const integrationIssues = allIssues.filter((item) => item.code === 'E_INTEGRATION_MISMATCH' || item.code === 'E_INTEGRATION_ANOMALY');
     const privacyIssues = allIssues.filter((item) => item.code === 'E_PRIVACY_SECRET_FOUND');
     const privacySignals = checks.privacy && Array.isArray(checks.privacy.signals) ? checks.privacy.signals : [];
+    const privacyTestSignals = checks.privacy && Array.isArray(checks.privacy.testSignals) ? checks.privacy.testSignals : [];
     const privacyFindingCount = privacySignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
+    const privacyTestFindingCount = privacyTestSignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
     const observedAt = typeof checks.capturedAt === 'string' ? checks.capturedAt : current.capturedAt;
     const source = 'security-officer';
     const sections = {
@@ -119,7 +121,7 @@ function buildReadModel(current) {
             status: privacyFindingCount === 0 ? 'ok' : 'degraded',
             observedAt, stale: false, source,
             data: checks.privacy || { schema: 'dsh-security-officer/privacy@1', capturedAt: observedAt, signals: [] },
-            summary: { packages: privacySignals.length, findings: privacyFindingCount },
+            summary: { packages: privacySignals.length, findings: privacyFindingCount, testPackages: privacyTestSignals.length, testFindings: privacyTestFindingCount },
             issues: privacyIssues,
         }),
     };

@@ -58,14 +58,61 @@ export const PRIVACY_RULES = Object.freeze([
     { id: 'private-key', label: 'private key block', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
     { id: 'aws-key', label: 'AWS access key', pattern: /\bAKIA[0-9A-Z]{16}\b/ },
     { id: 'github-token', label: 'GitHub token', pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
-    { id: 'api-key', label: 'API secret key', pattern: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/ },
+    { id: 'api-key', label: 'API secret key', pattern: /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})\b/ },
     { id: 'bearer-token', label: 'Bearer token', pattern: /Authorization\s*[:=]\s*['"`]?Bearer\s+[A-Za-z0-9._-]{16,}/i },
     { id: 'credential-assignment', label: 'hardcoded credential', pattern: /\b(?:api[_-]?key|secret(?:[_-]?key)?|token|password|passwd|private[_-]?key|access[_-]?key|client[_-]?secret)\b\s*[:=]\s*['"`][A-Za-z0-9_\-./+]{12,}['"`]/i },
 ]);
 
+// Industry-recognised test credentials/placeholders. These are declared test strings
+// and default to the non-red test-string bucket; only the value itself is matched so a
+// variable name or a neighbouring localhost/example.com URL never exempts a real secret.
+export const KNOWN_TEST_SECRETS = Object.freeze([
+    { id: 'aws-example-access-key', pattern: /^AKIAIOSFODNN7EXAMPLE$/ },
+    { id: 'aws-example-secret-key', pattern: /^wJalrXUtnFEMI\/K7MDENG\/bPxRfiCYEXAMPLEKEY$/ },
+    { id: 'stripe-test-key', pattern: /^(?:sk|pk|rk)_test_[A-Za-z0-9]{16,}$/ },
+    { id: 'github-doc-placeholder', pattern: /^ghp_(?:0{20,}|x{20,})$/i },
+    { id: 'repeated-placeholder', pattern: /^(.)\1{11,}$/ },
+    { id: 'explicit-test-placeholder', pattern: /^(?:test|dummy|fake|example|placeholder|sample|changeme)[-_A-Za-z0-9]*$/i },
+]);
+export const TEST_PATH_DEFAULTS = Object.freeze(['test', 'tests', '__tests__', 'spec', 'specs', 'fixtures']);
+export const TEST_MARKER_DEFAULT = 'privacy-test';
+
 function snippetOf(line) {
     // Never emit raw credential text: mask known secret shapes, then truncate to 160 chars.
     return redactSecrets(line.trim(), 160);
+}
+
+function secretValueOf(rule, match) {
+    const raw = String((match && match[0]) || '');
+    if (rule.id === 'credential-assignment') {
+        const quoted = /['"`]([^'"`]*)['"`]\s*$/.exec(raw);
+        return quoted ? quoted[1] : raw;
+    }
+    if (rule.id === 'bearer-token') {
+        return raw.replace(/^Authorization\s*[:=]\s*['"`]?Bearer\s+/i, '');
+    }
+    return raw;
+}
+
+function isKnownTestSecret(rule, match) {
+    const value = secretValueOf(rule, match);
+    return KNOWN_TEST_SECRETS.some((entry) => entry.pattern.test(value));
+}
+
+function isTestPath(relativeFile, testPaths) {
+    if (!relativeFile) return false;
+    const dirs = relativeFile.split('/').slice(0, -1).map((part) => part.toLowerCase());
+    return dirs.some((part) => testPaths.has(part));
+}
+
+function hasTestMarker(line, marker) {
+    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('//\\s*' + escaped + '(?:\\s|$)').test(line);
+}
+
+function isTestStringFinding(rule, match, line, relativeFile, options) {
+    if (isKnownTestSecret(rule, match)) return true;
+    return isTestPath(relativeFile, options.testPathSet) && hasTestMarker(line, options.testMarker);
 }
 
 function homeDir(env = process.env) {
@@ -105,6 +152,15 @@ function normalizeOptions(options = {}) {
     const extensions = Array.isArray(options.scanExtensions) && options.scanExtensions.length > 0
         ? options.scanExtensions
         : [...DEFAULT_SCAN_EXTENSIONS];
+    const configuredTestPaths = Array.isArray(options.privacyTestPaths) && options.privacyTestPaths.length > 0
+        ? options.privacyTestPaths
+        : [...TEST_PATH_DEFAULTS];
+    const testPaths = configuredTestPaths
+        .filter((item) => typeof item === 'string' && item.trim() !== '')
+        .map((item) => item.trim().toLowerCase());
+    const testMarker = typeof options.privacyTestMarker === 'string' && options.privacyTestMarker.trim() !== ''
+        ? options.privacyTestMarker.trim()
+        : TEST_MARKER_DEFAULT;
     return {
         maxFiles: Number.isInteger(options.maxFiles) && options.maxFiles > 0 ? options.maxFiles : 400,
         maxFileBytes: Number.isInteger(options.maxFileBytes) && options.maxFileBytes > 0 ? options.maxFileBytes : 1024 * 1024,
@@ -112,6 +168,8 @@ function normalizeOptions(options = {}) {
         maxHitsPerCategory: Number.isInteger(options.maxHitsPerCategory) && options.maxHitsPerCategory > 0 ? options.maxHitsPerCategory : 5,
         categories: new Set(categories),
         scanExtensions: new Set(extensions),
+        testPathSet: new Set(testPaths.length > 0 ? testPaths : TEST_PATH_DEFAULTS),
+        testMarker,
     };
 }
 
@@ -178,6 +236,8 @@ export function auditPackage(dir, rawOptions = {}) {
 export function scanPrivacy(dir, rawOptions = {}) {
     const options = normalizeOptions(rawOptions);
     const findings = [];
+    const testFindings = [];
+    const limit = options.maxHitsPerCategory * 4;
     let scanned = 0;
     let truncated = false;
     for (const file of walkFiles(dir, options)) {
@@ -188,18 +248,20 @@ export function scanPrivacy(dir, rawOptions = {}) {
             if (fs.statSync(file).size > options.maxFileBytes) continue;
             text = fs.readFileSync(file, 'utf8');
         } catch { continue; }
+        const relativeFile = path.relative(dir, file).split(path.sep).join('/');
         const lines = text.split(/\r?\n/);
         for (let index = 0; index < lines.length; index += 1) {
             const line = lines[index];
             for (const rule of PRIVACY_RULES) {
                 const match = rule.pattern.exec(line);
                 if (!match) continue;
-                findings.push({ file: path.relative(dir, file).split(path.sep).join('/'), line: index + 1, column: match.index + 1, type: rule.id, label: rule.label, snippet: snippetOf(line) });
-                if (findings.length >= options.maxHitsPerCategory * 4) return { scannedFiles: scanned, truncated, findings };
+                const hit = { file: relativeFile, line: index + 1, column: match.index + 1, type: rule.id, label: rule.label, snippet: snippetOf(line) };
+                const bucket = isTestStringFinding(rule, match, line, relativeFile, options) ? testFindings : findings;
+                if (bucket.length < limit) bucket.push(hit);
             }
         }
     }
-    return { scannedFiles: scanned, truncated, findings };
+    return { scannedFiles: scanned, truncated, findings, testFindings };
 }
 
 function profileCandidate(home, profile, source) {

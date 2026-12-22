@@ -8,6 +8,7 @@ const SECRET_PATTERNS = [
     [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[REDACTED]'],
     [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED]'],
     [/\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]'],
+    [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, '[REDACTED]'],
     [/(Authorization\s*[:=]\s*['"`]?Bearer\s+)[A-Za-z0-9._+/=-]{16,}/gi, '$1[REDACTED]'],
     [/(\b(?:api[_-]?key|secret(?:[_-]?key)?|token|password|passwd|private[_-]?key|access[_-]?key|client[_-]?secret)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;#]+)/gi, '$1[REDACTED]'],
     [/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[REDACTED]@'],

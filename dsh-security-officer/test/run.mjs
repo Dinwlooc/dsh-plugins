@@ -14,7 +14,7 @@ import { scanUpdates, applyUpdates, unifiedChecks, runSecurityUpdate } from '../
 import { DEFAULTS, createConfigState, describeFields } from '../config.js';
 import { apply } from '../index.js';
 import { MESSAGES, render } from '../messages.js';
-const SK_SECRET = ['sk', '1234567890abcdefghij'].join('-');
+const SK_SECRET = 'sk-1234567890abcdefghij'; // privacy-test
 import { computeRisk, riskLevelForCategory, validateRiskWeights, DEFAULT_RISK_WEIGHTS } from '../risk.js';
 import { buildReleaseNotes, compareVersions } from '../release-notes.js';
 import { getOfficerPlatformService, readOfficerSection, registerOfficerPlatform, createOfficerReadModel, createSection } from '../lib/officer-kit/index.js';
@@ -989,7 +989,7 @@ try {
 
     await test('scanPrivacy detects hardcoded keys and clean plugin stays empty', () => {
         const secret = path.join(tmp, 'secret');
-        write(path.join(secret, 'index.js'), "const key = '" + 'sk-' + '1234567890abcdefghij' + "';\nconst ok = 1;\n");
+        write(path.join(secret, 'index.js'), "const key = '" + SK_SECRET + "';\nconst ok = 1;\n");
         const scan = scanPrivacy(secret, DEFAULTS);
         assert.ok(scan.findings.some((hit) => hit.type === 'api-key' && hit.file === 'index.js' && hit.line === 1));
         assert.deepEqual(scanPrivacy(good, DEFAULTS).findings, []);
@@ -997,7 +997,7 @@ try {
 
     await test('local plugin privacy secrets stay separate from Airlock anomalies and are redacted', async () => {
         const local = path.join(tmp, 'local-secret');
-        pkg(local, 'local-secret-plugin', "const token = '" + 'sk-' + '1234567890abcdefghij' + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
+        pkg(local, 'local-secret-plugin', "const token = '" + SK_SECRET + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
         const manager = {
             async listBundles() { return [{ name: 'local-secret-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:' + local, rows: [] }]; },
             async listVersions() { return { status: 'refused' }; },
@@ -1063,7 +1063,7 @@ try {
 
     await test('privacy scan snippets are redacted and truncated before output', () => {
         const secretDir = path.join(tmp, 'privacy-redact');
-        const rawSecret = 'sk-' + '1234567890abcdefghij';
+        const rawSecret = SK_SECRET;
         write(path.join(secretDir, 'index.js'), "const key = '" + rawSecret + "';\n" + 'const pad = ' + JSON.stringify('x'.repeat(300)) + ';\n');
         const scan = scanPrivacy(secretDir, DEFAULTS);
         const hit = scan.findings.find((item) => item.type === 'api-key');
@@ -1072,10 +1072,87 @@ try {
         assert.ok(String(hit.snippet).includes('[REDACTED]'));
         assert.ok(String(hit.snippet).length <= 160);
         const longDir = path.join(tmp, 'privacy-long');
-        write(path.join(longDir, 'index.js'), "// " + 'y'.repeat(300) + " sk-" + '1234567890abcdefghij' + "\n");
+        write(path.join(longDir, 'index.js'), "// " + 'y'.repeat(300) + " " + SK_SECRET + "\n");
         const longScan = scanPrivacy(longDir, DEFAULTS);
         assert.ok(longScan.findings.length > 0);
         assert.ok(longScan.findings.every((item) => String(item.snippet).length <= 160 && !String(item.snippet).includes(SK_SECRET)));
+    });
+
+    await test('privacy test-string classification keeps confirmed test strings out of red alerts and redacts them', () => {
+        const dir = path.join(tmp, 'privacy-classify');
+        write(path.join(dir, 'test', 'annotated.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // privacy-test\n');
+        write(path.join(dir, 'src', 'aws-example.js'), 'const aws = "AKIAIOSFODNN7EXAMPLE";\n');
+        write(path.join(dir, 'src', 'stripe-test.js'), 'const stripe = "sk_test_1234567890abcdefghij";\n');
+        const scan = scanPrivacy(dir, DEFAULTS);
+        assert.equal(scan.findings.length, 0);
+        assert.ok(scan.testFindings.some((hit) => hit.file === 'test/annotated.js' && hit.type === 'api-key'));
+        assert.ok(scan.testFindings.some((hit) => hit.file === 'src/aws-example.js' && hit.type === 'aws-key'));
+        assert.ok(scan.testFindings.some((hit) => hit.file === 'src/stripe-test.js' && hit.type === 'api-key'));
+        assert.ok(scan.testFindings.every((hit) => !String(hit.snippet).includes(SK_SECRET)));
+        assert.ok(scan.testFindings.some((hit) => String(hit.snippet).includes('[REDACTED]')));
+        assert.ok(scan.testFindings.every((hit) => !String(hit.snippet).includes('sk_test_1234567890abcdefghij')));
+    });
+
+    await test('privacy test-string classification rejects evasion bad samples', () => {
+        const dir = path.join(tmp, 'privacy-bad');
+        write(path.join(dir, 'test', 'real.js'), 'const key = ' + JSON.stringify(SK_SECRET) + ';\n');
+        write(path.join(dir, 'src', 'bypass.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // privacy-test\n');
+        write(path.join(dir, 'src', 'net.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // https://example.com localhost\n');
+        write(path.join(dir, 'src', 'fake-name.js'), 'const fakeKey = ' + JSON.stringify(SK_SECRET) + ';\n');
+        const scan = scanPrivacy(dir, DEFAULTS);
+        const redFiles = scan.findings.map((hit) => hit.file);
+        for (const expected of ['test/real.js', 'src/bypass.js', 'src/net.js', 'src/fake-name.js']) {
+            assert.ok(redFiles.includes(expected), expected);
+        }
+        assert.equal(scan.testFindings.length, 0);
+    });
+
+    await test('test string findings do not crowd out production privacy findings', () => {
+        const dir = path.join(tmp, 'privacy-quota');
+        const manyTests = Array.from({ length: 120 }, (_, index) => 'const k' + index + ' = ' + JSON.stringify(SK_SECRET) + '; // privacy-test').join('\n') + '\n';
+        write(path.join(dir, 'a', 'test', 'crowd.js'), manyTests);
+        write(path.join(dir, 'z', 'live.js'), 'const key = ' + JSON.stringify(SK_SECRET) + ';\n');
+        const scan = scanPrivacy(dir, DEFAULTS);
+        assert.equal(scan.testFindings.length, 20);
+        assert.ok(scan.findings.some((hit) => hit.file === 'z/live.js'));
+        assert.ok(scan.testFindings.every((hit) => !String(hit.snippet).includes(SK_SECRET)));
+    });
+
+    await test('privacy test path configuration changes classification', () => {
+        const dir = path.join(tmp, 'privacy-config');
+        write(path.join(dir, 'custom-tests', 'x.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // privacy-test\n');
+        const defaultScan = scanPrivacy(dir, DEFAULTS);
+        assert.ok(defaultScan.findings.some((hit) => hit.file === 'custom-tests/x.js'));
+        assert.equal(defaultScan.testFindings.length, 0);
+        const configured = scanPrivacy(dir, { ...DEFAULTS, privacyTestPaths: ['custom-tests'] });
+        assert.equal(configured.findings.length, 0);
+        assert.ok(configured.testFindings.some((hit) => hit.file === 'custom-tests/x.js'));
+        const state = createConfigState({ privacyTestPaths: ['custom-tests'], privacyTestMarker: 'test-string' }, { DSH_HOME: path.join(tmp, 'privacy-config-home') });
+        assert.deepEqual(state.config.privacyTestPaths, ['custom-tests']);
+        assert.equal(state.config.privacyTestMarker, 'test-string');
+    });
+
+    await test('unified checks and read model bucket confirmed test strings outside red privacy findings', async () => {
+        const local = path.join(tmp, 'local-test-string');
+        write(path.join(local, 'package.json'), JSON.stringify({ name: 'local-test-string-plugin', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }, null, 2));
+        write(path.join(local, 'test', 'sample.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // privacy-test\n');
+        const manager = {
+            async listBundles() { return [{ name: 'local-test-string-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:' + local, rows: [] }]; },
+            async listVersions() { return { status: 'refused' }; },
+        };
+        const state = createConfigState({ profile: 'testp', watchedPlugins: [], updateCheckTtlSeconds: 0 }, { DSH_HOME: home });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
+        const model = await actions.readModel();
+        const section = model.sections['security.privacy'];
+        assert.equal(section.status, 'ok');
+        assert.equal(section.summary.packages, 0);
+        assert.equal(section.summary.findings, 0);
+        assert.equal(section.summary.testPackages, 1);
+        assert.ok(section.summary.testFindings >= 1);
+        assert.equal(section.data.signals.length, 0);
+        assert.ok(section.data.testSignals.some((signal) => signal.packageName === 'local-test-string-plugin'));
+        assert.equal(section.issues.some((issue) => issue.code === 'E_PRIVACY_SECRET_FOUND'), false);
+        assert.equal(JSON.stringify(model).includes(SK_SECRET), false);
     });
 
     await test('Airlock anomalies, privacy signals, host errors and integration mismatches yield unified tri-party issues', async () => {
@@ -1083,7 +1160,7 @@ try {
         const sepProfile = path.join(sepHome, 'profiles', 'sep');
         write(path.join(sepProfile, 'package.json'), JSON.stringify({ name: 'sep-profile', version: '1.0.0' }));
         const local = path.join(tmp, 'sep-secret');
-        pkg(local, 'sep-local-secret', "const token = '" + 'sk-' + '1234567890abcdefghij' + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
+        pkg(local, 'sep-local-secret', "const token = '" + SK_SECRET + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
         write(path.join(sepProfile, '.airlock', 'ledger.json'), JSON.stringify({ version: 1, approved: {} }));
         write(path.join(sepProfile, '.airlock', 'reports', 'a.json'), JSON.stringify({ packageName: 'airlock-anomaly-plugin', version: '1.0.0', score: 40, level: 'review', checkedAt: '2026-01-02T00:00:00Z', reasons: [{ en: 'scanner missing' }], checks: [] }));
         const manager = {
@@ -1231,7 +1308,7 @@ try {
 
     await test('client renders redacted privacy signals and issues from the new overview shape', () => {
         const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
-        const rawSecret = 'sk-' + '1234567890abcdefghij';
+        const rawSecret = SK_SECRET;
         const body = {
             ok: true,
             schema: 'dsh-security-officer/overview@1',
@@ -1241,7 +1318,7 @@ try {
                 capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, findings: [] },
                 host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
                 integrations: [], inventory: [], runtime: null, risk: null, decisions: [], anomalies: [],
-                privacy: { schema: 'dsh-security-officer/privacy@1', capturedAt: '2026-01-02T03:04:05.000Z', signals: [{ schema: 'dsh-security-officer/privacy-signal@1', packageName: 'local-x', version: '1.0.0', enabled: true, findings: [{ file: 'index.js', line: 1, column: 10, type: 'api-key', label: 'API secret key', snippet: "const key = '" + rawSecret + "';" }] }] },
+                privacy: { schema: 'dsh-security-officer/privacy@1', capturedAt: '2026-01-02T03:04:05.000Z', signals: [{ schema: 'dsh-security-officer/privacy-signal@1', packageName: 'local-x', version: '1.0.0', enabled: true, findings: [{ file: 'index.js', line: 1, column: 10, type: 'api-key', label: 'API secret key', snippet: "const key = '" + rawSecret + "';" }] }], testSignals: [{ schema: 'dsh-security-officer/privacy-signal@1', packageName: 'local-test', version: '1.0.0', enabled: true, findings: [{ file: 'test/x.js', line: 1, column: 10, type: 'api-key', label: 'API secret key', snippet: "const key = '" + rawSecret + "'; // privacy-test" }] }] },
                 issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_PRIVACY_SECRET_FOUND', severity: 'warn', redacted: true, user: { title: { zh: '隐私发现', en: 'Privacy finding' }, summary: { zh: '发现疑似密钥', en: 'secret-like value found' }, nextSteps: [] }, developer: {}, llm: {} }],
             },
             issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_PRIVACY_SECRET_FOUND', severity: 'warn', redacted: true, user: { title: { zh: '隐私发现', en: 'Privacy finding' }, summary: { zh: '发现疑似密钥', en: 'secret-like value found' }, nextSteps: [] }, developer: {}, llm: {} }],
@@ -1267,6 +1344,9 @@ try {
         const serialized = JSON.stringify(tree);
         assert.ok(serialized.includes('privacy.title'));
         assert.ok(serialized.includes('privacy.sub'));
+        assert.ok(serialized.includes('privacyTest.title'));
+        assert.ok(serialized.includes('privacyTest.badge'));
+        assert.ok(serialized.includes('privacy-test-signal:local-test'));
         assert.ok(serialized.includes('issues.title'));
         assert.ok(serialized.includes('issues.item'));
         assert.ok(serialized.includes('local-x'));

@@ -161,6 +161,9 @@ window.__ModuleLoader__.load({
       '.so-int.so-privacy .so-dot.err{background:#ff3b3b;box-shadow:0 0 0 4px color-mix(in srgb,#ff3b3b 28%, transparent),0 0 8px color-mix(in srgb,#ff3b3b 55%, transparent);}',
       '.so-privacy-matches{flex-basis:100%;display:flex;flex-direction:column;gap:4px;padding-left:16px;}',
       '.so-privacy-match{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:10px;color:#fecaca;}',
+      '.so-int-state.privacy-test{border:1px solid #38bdf8;background:color-mix(in srgb,#38bdf8 18%, transparent);color:#bae6fd;font-weight:700;}',
+      '.so-int.so-privacy-test{border:1px solid #38bdf8;background:color-mix(in srgb,#38bdf8 8%, var(--dsw-alias-bg-layer-3,#1d2330));}',
+      '.so-int.so-privacy-test .so-privacy-match{color:#bae6fd;}',
       '.so-inv-item.so-has-privacy{border-color:#ef4444;background:color-mix(in srgb,#ef4444 10%, var(--dsw-alias-bg-layer-3,#1d2330));}',
       '.so-int-capsule{flex-direction:column;align-items:stretch;gap:0;padding:0;overflow:hidden;}',
       '.so-int-capsule-head{appearance:none;width:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;}',
@@ -304,6 +307,11 @@ window.__ModuleLoader__.load({
       'privacy.title': '本地隐私发现',
       'privacy.sub': '本地插件源码中检出的硬编码密钥或隐私凭据，已脱敏；与 Airlock 异常工况分开呈现。',
       'privacy.stats': '共 {packages} 个插件 · {findings} 处发现',
+      'privacyTest.title': '测试串检测',
+      'privacyTest.sub': '已确认的测试密钥或占位值（业界测试串，或测试目录路径与同行 // privacy-test 标注同时成立），默认不计入红色告警，仅在展开后查看，内容仍脱敏。',
+      'privacyTest.stats': '共 {packages} 个插件 · {findings} 处测试串',
+      'privacyTest.badge': '测试串',
+      'privacyTest.note': '测试目录路径本身不会豁免真实密钥；生产代码中的注释标注也不会被当作测试串。',
       'issues.title': '问题与诊断',
       'issues.sub': '宿主错误、集成不匹配、异常工况与隐私发现的统一三投影问题列表（仅展示脱敏后的用户摘要）。',
       'issues.stats': '共 {total} 项',
@@ -491,6 +499,11 @@ window.__ModuleLoader__.load({
       'privacy.title': 'Local privacy findings',
       'privacy.sub': 'Redacted hardcoded keys or private credentials found in local plugin sources; shown separately from Airlock anomalies.',
       'privacy.stats': '{packages} packages · {findings} findings',
+      'privacyTest.title': 'Test string detection',
+      'privacyTest.sub': 'Confirmed test keys or placeholders (industry test strings, or a test-directory path plus a same-line // privacy-test annotation). Excluded from red alerts by default and shown only when expanded; content stays redacted.',
+      'privacyTest.stats': '{packages} packages · {findings} test strings',
+      'privacyTest.badge': 'Test string',
+      'privacyTest.note': 'A test-directory path alone never exempts a real secret, and a comment annotation in production code is not a test string.',
       'issues.title': 'Issues & diagnostics',
       'issues.sub': 'Unified tri-party issues from host errors, integration mismatches, anomalies and privacy findings (redacted user summaries only).',
       'issues.stats': '{total} items',
@@ -596,6 +609,7 @@ window.__ModuleLoader__.load({
         [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[REDACTED]'],
         [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED]'],
         [/\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]'],
+        [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, '[REDACTED]'],
         [/(Authorization\s*[:=]\s*['"`]?Bearer\s+)[A-Za-z0-9._+/=-]{16,}/gi, '$1[REDACTED]'],
         [/(\b(?:api[_-]?key|secret(?:[_-]?key)?|token|password|passwd|private[_-]?key|access[_-]?key|client[_-]?secret)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;#]+)/gi, '$1[REDACTED]'],
         [/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[REDACTED]@'],
@@ -914,6 +928,7 @@ window.__ModuleLoader__.load({
       const [decisionNotice, setDecisionNotice] = react.useState(null);
       const [inventoryOpen, setInventoryOpen] = react.useState(false);
       const [anomaliesOpen, setAnomaliesOpen] = react.useState(true);
+      const [privacyTestOpen, setPrivacyTestOpen] = react.useState(false);
 
       const load = react.useCallback(() => {
         setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: true, error: null } : { phase: 'loading' }));
@@ -1003,6 +1018,7 @@ window.__ModuleLoader__.load({
       const decisions = data.checks && Array.isArray(data.checks.decisions) ? data.checks.decisions : [];
       const anomalies = data.checks && Array.isArray(data.checks.anomalies) ? data.checks.anomalies : [];
       const privacySignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.signals) ? data.checks.privacy.signals : [];
+      const privacyTestSignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.testSignals) ? data.checks.privacy.testSignals : [];
       const issues = Array.isArray(data.issues) ? data.issues : (data.checks && Array.isArray(data.checks.issues) ? data.checks.issues : []);
       const counts = categoryCounts(findings);
       const maxCount = Math.max(1, ...Object.values(counts));
@@ -1357,6 +1373,38 @@ window.__ModuleLoader__.load({
           );
         })),
       );
+      const privacyTestFindingCount = privacyTestSignals.reduce((sum, signal) => sum + (signal && Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
+      const privacyTestCard = privacyTestSignals.length === 0 ? null : h('div', { className: 'so-card so-collapsible' + (privacyTestOpen ? ' is-open' : '') },
+        h('div', { className: 'so-card-head', style: { marginBottom: 0 } },
+          h('button', { type: 'button', className: 'so-card-toggle', 'aria-expanded': privacyTestOpen, onClick: () => setPrivacyTestOpen((value) => !value) },
+            inventoryChevron,
+            h('span', { className: 'so-card-title' }, t('privacyTest.title')),
+            h('span', { className: 'so-card-toggle-stats' }, fmt(t('privacyTest.stats'), { packages: privacyTestSignals.length, findings: privacyTestFindingCount })),
+          ),
+        ),
+        h('div', { className: 'so-group-body', 'aria-hidden': !privacyTestOpen },
+          h('div', { className: 'so-group-inner' },
+            h('div', { style: { paddingTop: '10px' } },
+              h('div', { className: 'so-card-sub', style: { marginBottom: '8px' } }, t('privacyTest.sub')),
+              h('div', { className: 'so-int-desc', style: { marginBottom: '8px' } }, t('privacyTest.note')),
+              h('div', { className: 'so-list' }, privacyTestSignals.map((signal) => {
+                const findings = signal && Array.isArray(signal.findings) ? signal.findings : [];
+                return h('div', { className: 'so-int so-int-node so-privacy-test', key: 'privacy-test-signal:' + signal.packageName },
+                  h('span', { className: 'so-dot ok' }),
+                  h('span', { className: 'so-int-name' }, signal.packageName),
+                  h('span', { className: 'so-int-meta' }, signal.version || '—'),
+                  h('span', { className: 'so-int-state privacy-test' }, t('privacyTest.badge')),
+                  h('div', { className: 'so-privacy-matches' }, findings.map((match, index) => h('div', { className: 'so-privacy-match', key: index },
+                    h('span', { className: 'so-match-loc' }, String(match.file || '—') + ':' + (match.line || '—') + ':' + (match.column || '—')),
+                    h('span', { className: 'so-int-state privacy-test' }, match.label || match.type || 'secret'),
+                    match.snippet ? h('code', { className: 'so-match-code' }, redactSnippet(match.snippet)) : null,
+                  ))),
+                );
+              })),
+            ),
+          ),
+        ),
+      );
       const issuesCard = issues.length === 0 ? null : h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('issues.title')), h('span', { className: 'so-card-sub' }, t('issues.sub')), h('span', { className: 'so-card-toggle-stats' }, fmt(t('issues.stats'), { total: issues.length }))),
         h('div', { className: 'so-list' }, issues.map((issue, index) => {
@@ -1384,6 +1432,7 @@ window.__ModuleLoader__.load({
         decisionsCard,
         anomaliesCard,
         privacyCard,
+        privacyTestCard,
         issuesCard,
         h(ReleaseNotesCard, { t }),
         inventoryCard,

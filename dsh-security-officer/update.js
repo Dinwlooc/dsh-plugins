@@ -315,8 +315,10 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
     const decisions = signals.decisions;
     const anomalies = signals.anomalies;
     // Local privacy findings stay independent from Airlock's anomalies signal: they are
-    // normalized into their own redacted privacy signals and DiagnosticIssues.
+    // normalized into their own redacted privacy signals and DiagnosticIssues. Confirmed
+    // test strings go to a separate testSignals bucket so they never become red findings.
     const privacySignals = [];
+    const privacyTestSignals = [];
     for (const item of inventory) {
         if (item.sourceKind !== 'local' || item.installed !== true) continue;
         const bundle = bundleList.find((entry) => entry && entry.name === item.name);
@@ -324,29 +326,33 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
         if (!dir) continue;
         let scan;
         try { scan = scanPrivacy(dir, config); } catch { continue; }
-        if (!scan || !Array.isArray(scan.findings) || scan.findings.length === 0) continue;
-        const findingsSafe = scan.findings.slice(0, 24).map((hit) => ({
+        if (!scan || ((!Array.isArray(scan.findings) || scan.findings.length === 0) && (!Array.isArray(scan.testFindings) || scan.testFindings.length === 0))) continue;
+        const normalizeFinding = (hit) => ({
             file: hit.file,
             line: hit.line,
             column: hit.column,
             type: hit.type,
             label: hit.label,
             snippet: redactSecrets(hit.snippet, 160),
-        }));
-        privacySignals.push({
+        });
+        const findingsSafe = Array.isArray(scan.findings) ? scan.findings.slice(0, 24).map(normalizeFinding) : [];
+        const testFindingsSafe = Array.isArray(scan.testFindings) ? scan.testFindings.slice(0, 24).map(normalizeFinding) : [];
+        const baseSignal = {
             schema: 'dsh-security-officer/privacy-signal@1',
             packageName: item.name,
             version: item.version || null,
             enabled: item.enabled === true,
             detectedAt: capturedAt,
             truncated: scan.truncated === true,
-            findings: findingsSafe,
-        });
+        };
+        if (findingsSafe.length > 0) privacySignals.push({ ...baseSignal, findings: findingsSafe });
+        if (testFindingsSafe.length > 0) privacyTestSignals.push({ ...baseSignal, findings: testFindingsSafe });
     }
     const privacy = {
         schema: 'dsh-security-officer/privacy@1',
         capturedAt,
         signals: privacySignals,
+        testSignals: privacyTestSignals,
     };
     const ok = audit.ok === true && host.ok === true;
     const risk = computeRisk({ findings, errors: host.errors, weights: config.riskWeights });
