@@ -136,6 +136,7 @@ export function validateField(key, value) {
                 if (scheduleError) return { ok: false, error: 'funding plan invalid schedule: ' + scheduleError };
                 if (raw && typeof raw === 'object') {
                     if (raw.refreshHour !== undefined && raw.refreshHour !== null && raw.refreshHour !== '' && (!Number.isFinite(Number(raw.refreshHour)) || Number(raw.refreshHour) < 0 || Number(raw.refreshHour) >= 24)) return { ok: false, error: 'refreshHour must be a number from 0 to under 24' };
+                    if (raw.refreshAnchorDay !== undefined && raw.refreshAnchorDay !== null && raw.refreshAnchorDay !== '' && ((typeof raw.refreshAnchorDay !== 'number' && typeof raw.refreshAnchorDay !== 'string') || !Number.isFinite(Number(raw.refreshAnchorDay)) || !Number.isInteger(Number(raw.refreshAnchorDay)) || Number(raw.refreshAnchorDay) < 1 || Number(raw.refreshAnchorDay) > 31)) return { ok: false, error: 'refreshAnchorDay must be an integer from 1 to 31' };
                 }
             }
             const normalized = normalizeFundingPlans(value);
@@ -201,6 +202,6 @@ const CONFIG_META = {
     pricingFetchTimeoutMs: { range: '1000..120000 整数毫秒', effect: '挂牌定价拉取超时' },
     crossCheckDeltaPct: { range: '0.1..1000', effect: '账本与挂牌估算偏差核验阈值百分比' },
     providerAliases: { range: '字符串映射对象', effect: '供应商别名到规范名的精确映射（禁止自环与链式映射）' },
-    fundingPlans: { range: '套餐对象数组', effect: '资金核销套餐卡牌' },
+    fundingPlans: { range: '套餐对象数组（可选 refreshDays > 0 固定刷新间隔，或 refreshAnchorDay 1..31 月历刷新日；可选 refreshHour 0..23）', effect: '资金核销套餐卡牌' },
     probe: { range: '探测配置对象', effect: '手动探测标定的时限、阈值与 CLI 名称' },
 };

@@ -277,6 +277,30 @@ check('fold reports zero remaining and overage when over budget', overQuota.reco
 // Funding amortization (资金核销) unit and adapter assertions.
 import { normalizeFundingPlans, computeFundingAmortization } from '../funding.js';
 import { runProbe, parseProbeBuckets, parseProbeUsage, pickProbeBucket, resolveProbeProvider, buildWindowsCommandLine, createDefaultCommandRunner } from '../probe.js';
+const fundingSpanDays = (start, end) => Math.round((Date.parse(end + 'T00:00:00Z') - Date.parse(start + 'T00:00:00Z')) / 86400000) + 1;
+const scheduledBlockSum = (fund, planName) => Object.values(fund.days || {}).reduce((sum, bucket) => sum + (bucket.scheduledBlocks || []).filter((block) => planName === undefined || block.planName === planName).reduce((subtotal, block) => subtotal + (block.costCny || 0), 0), 0);
+const scheduledSpreadOk = (fund, planName, wStart, wEnd, windowScheduled, tolerance = 1e-9) => {
+  if (!(windowScheduled > 0)) return false;
+  const span = fundingSpanDays(wStart, wEnd);
+  if (span <= 0) return false;
+  const base = windowScheduled / span;
+  const startMs = Date.parse(wStart + 'T00:00:00Z');
+  for (let index = 0; index < span; index += 1) {
+    const day = new Date(startMs + index * 86400000).toISOString().slice(0, 10);
+    const bucket = (fund.days || {})[day];
+    if (!bucket) return false;
+    const blocks = (bucket.scheduledBlocks || []).filter((block) => block.planName === planName);
+    if (blocks.length !== 1) return false;
+    const block = blocks[0];
+    const expectedShare = index === span - 1 ? Math.max(0, windowScheduled - base * (span - 1)) : base;
+    if (Math.abs((block.costCny || 0) - expectedShare) > tolerance) return false;
+    if (block.kind !== 'scheduled' || block.windowStart !== wStart || block.windowEnd !== wEnd || block.windowSpan !== span || Math.abs((block.windowScheduledCny || 0) - windowScheduled) > tolerance) return false;
+    const dayScheduled = (bucket.scheduledBlocks || []).reduce((sum, item) => sum + (item.costCny || 0), 0);
+    if (Math.abs((bucket.amortizedScheduledCny || 0) - dayScheduled) > tolerance) return false;
+    if (Math.abs((bucket.amortizedTotalCny || 0) - ((bucket.amortizedSelfCny || 0) + (bucket.amortizedScheduledCny || 0))) > tolerance) return false;
+  }
+  return true;
+};
 check('probe windows command quoting keeps spaced prompt as one argument', buildWindowsCommandLine('qianwen', ['chat', 'create', 'Reply with OK only. Do not use any tools.', '--max-tokens', '16']) === 'qianwen chat create "Reply with OK only. Do not use any tools." --max-tokens 16');
 if (process.platform === 'win32') {
   const shim = path.join(root, 'fake-cli.cmd');
@@ -289,7 +313,7 @@ const normalizedGemini = normalizeFundingPlans(geminiPlan);
 check('funding plan normalization defaults and cycle days', normalizedGemini.length === 1 && normalizedGemini[0].cycleDays === 30 && normalizedGemini[0].endAt === '2026-12-30' && normalizedGemini[0].shared === false && !('defaultUsedPct' in normalizedGemini[0]) && normalizeFundingPlans([{ name: 'x', price: 0, startAt: '2026-12-01' }]).length === 0);
 const fundDays = [{ day: '2026-12-03', planEquivalentCny: 18, models: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 18, planEquivalentCny: 18 }, { provider: 'deepseek', model: 'deepseek-flash', costCny: 999, planEquivalentCny: 999 }] }, { day: '2026-12-04', planEquivalentCny: 999, models: [{ provider: 'deepseek', model: 'deepseek-flash', costCny: 999, planEquivalentCny: 999 }] }];
 const fundNoPct = computeFundingAmortization({ plans: geminiPlan, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-31' });
-check('uncalibrated closed windows book scheduled only without assumed self-use', fundNoPct.totalAllocationCny === 144 && fundNoPct.totalSelfAmortizedCny === 0 && Math.abs(fundNoPct.totalScheduledCny - 144) < 1e-9 && fundNoPct.totalAssumedCny === 0 && !fundNoPct.days['2026-12-03'].assumedModels.some((m) => m.model === 'gemini-2.5-pro') && fundNoPct.days['2026-12-03'].assumedSelfCny === 0 && !fundNoPct.days['2026-12-03'].amortizedModels.some((m) => m.model === 'gemini-2.5-pro') && Math.abs(fundNoPct.days['2026-12-03'].amortizedSelfCny - 999) < 1e-9 && Math.abs((fundNoPct.days['2026-12-07'].scheduledBlocks[0] || {}).costCny - 33.6) < 1e-9 && fundNoPct.plans[0].usedPctSources.includes('uncalibrated') && !fundNoPct.plans[0].usedPctSources.includes('cash-cap') && fundNoPct.plans[0].effectiveDiscount === null);
+check('uncalibrated closed windows book scheduled only without assumed self-use', fundNoPct.totalAllocationCny === 144 && fundNoPct.totalSelfAmortizedCny === 0 && Math.abs(fundNoPct.totalScheduledCny - 144) < 1e-9 && fundNoPct.totalAssumedCny === 0 && !fundNoPct.days['2026-12-03'].assumedModels.some((m) => m.model === 'gemini-2.5-pro') && fundNoPct.days['2026-12-03'].assumedSelfCny === 0 && !fundNoPct.days['2026-12-03'].amortizedModels.some((m) => m.model === 'gemini-2.5-pro') && Math.abs(fundNoPct.days['2026-12-03'].amortizedSelfCny - 999) < 1e-9 && scheduledSpreadOk(fundNoPct, 'Gemini 套餐', '2026-12-01', '2026-12-07', 33.6) && scheduledSpreadOk(fundNoPct, 'Gemini 套餐', '2026-12-08', '2026-12-14', 33.6) && scheduledSpreadOk(fundNoPct, 'Gemini 套餐', '2026-12-15', '2026-12-21', 33.6) && scheduledSpreadOk(fundNoPct, 'Gemini 套餐', '2026-12-22', '2026-12-28', 33.6) && scheduledSpreadOk(fundNoPct, 'Gemini 套餐', '2026-12-29', '2026-12-30', 9.6) && Math.abs((fundNoPct.days['2026-12-07'].scheduledBlocks[0] || {}).costCny - 33.6 / 7) < 1e-9 && fundNoPct.plans[0].usedPctSources.includes('uncalibrated') && !fundNoPct.plans[0].usedPctSources.includes('cash-cap') && fundNoPct.plans[0].effectiveDiscount === null);
 const fundCurrent = computeFundingAmortization({ plans: geminiPlan, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-03', currentUsedPctByPlan: { 'Gemini 套餐': 40 } });
 check('uncalibrated open current window assumes allocation times consumed ratio', Math.abs(fundCurrent.totalAssumedCny - 13.44) < 1e-9 && Math.abs((fundCurrent.days['2026-12-03'].assumedModels[0] || {}).costCny - 13.44) < 1e-9 && fundCurrent.totalSelfAmortizedCny === 0 && fundCurrent.totalScheduledCny === 0 && Math.abs(fundCurrent.plans[0].assumedUsedPct - 40) < 1e-9);
 const capHighDays = [{ day: '2026-12-03', models: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 100 }] }];
@@ -297,14 +321,14 @@ const capHigh = computeFundingAmortization({ plans: geminiPlan, days: capHighDay
 check('uncalibrated high-usage open window assumes window allocation only', Math.abs(capHigh.totalSelfAmortizedCny) < 1e-9 && Math.abs(capHigh.totalAssumedCny - 33.6) < 1e-9 && Math.abs((capHigh.days['2026-12-03'].assumedModels[0] || {}).costCny - 33.6) < 1e-9 && capHigh.days['2026-12-03'].amortizedModels.length === 0 && capHigh.totalScheduledCny === 0);
 const rotationHighDays = [{ day: '2026-12-21', models: [{ provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 100 }] }];
 const rotationHigh = computeFundingAmortization({ plans: geminiPlan, days: rotationHighDays, cnyPerUsd: 7.2, today: '2026-12-21' });
-check('uncalibrated rotation-day high usage still books the whole window scheduled block (12-21 regression)', rotationHigh.days['2026-12-21'] && Math.abs((rotationHigh.days['2026-12-21'].scheduledBlocks[0] || {}).costCny - 33.6) < 1e-9 && Math.abs(rotationHigh.days['2026-12-21'].amortizedScheduledCny - 33.6) < 1e-9 && rotationHigh.days['2026-12-21'].assumedSelfCny === 0 && rotationHigh.totalAssumedCny === 0 && Math.abs(rotationHigh.days['2026-12-21'].amortizedTotalCny - 33.6) < 1e-9 && rotationHigh.totalSelfAmortizedCny === 0);
+check('uncalibrated rotation-day high usage books the whole window scheduled amount spread daily (12-21 regression)', rotationHigh.days['2026-12-21'] && scheduledSpreadOk(rotationHigh, 'Gemini 套餐', '2026-12-15', '2026-12-21', 33.6) && Math.abs((rotationHigh.days['2026-12-21'].scheduledBlocks[0] || {}).costCny - 33.6 / 7) < 1e-9 && Math.abs(rotationHigh.days['2026-12-21'].amortizedScheduledCny - 33.6 / 7) < 1e-9 && rotationHigh.days['2026-12-21'].assumedSelfCny === 0 && rotationHigh.totalAssumedCny === 0 && Math.abs(rotationHigh.days['2026-12-21'].amortizedTotalCny - 33.6 / 7) < 1e-9 && rotationHigh.totalSelfAmortizedCny === 0 && Math.abs(rotationHigh.totalScheduledCny - 100.8) < 1e-9);
 const tzPlan = [{ ...geminiPlan[0], refreshHour: 21 }];
 const tzEvents = [
   { id: 'before-rotation', day: '2026-12-21', timestamp: new Date(2026, 11, 21, 14, 0).getTime(), provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 10 },
   { id: 'after-rotation', day: '2026-12-21', timestamp: new Date(2026, 11, 21, 22, 57).getTime(), provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 50 },
 ];
 const tzFund = computeFundingAmortization({ plans: tzPlan, days: [], cnyPerUsd: 7.2, today: '2026-12-22', events: tzEvents, currentUsedPctByPlan: { 'Gemini 套餐': 100 } });
-check('local rotation hour moves post-rotation usage into the new window while rendering on its calendar day', Math.abs(tzFund.days['2026-12-21'].assumedSelfCny - 33.6) < 1e-9 && Math.abs((tzFund.days['2026-12-21'].assumedModels[0] || {}).costCny - 33.6) < 1e-9 && Math.abs((tzFund.days['2026-12-21'].scheduledBlocks[0] || {}).costCny - 33.6) < 1e-9 && Math.abs((tzFund.days['2026-12-22'] || {}).assumedSelfCny || 0) < 1e-9 && tzFund.plans[0].refreshHour === 21 && !('timezoneOffsetMinutes' in tzFund.plans[0]), JSON.stringify({ d21: tzFund.days['2026-12-21'], d22: tzFund.days['2026-12-22'] }));
+check('local rotation hour moves post-rotation usage into the new window while rendering on its calendar day', Math.abs(tzFund.days['2026-12-21'].assumedSelfCny - 33.6) < 1e-9 && Math.abs((tzFund.days['2026-12-21'].assumedModels[0] || {}).costCny - 33.6) < 1e-9 && scheduledSpreadOk(tzFund, 'Gemini 套餐', '2026-12-15', '2026-12-21', 33.6) && Math.abs((tzFund.days['2026-12-21'].scheduledBlocks[0] || {}).costCny - 33.6 / 7) < 1e-9 && Math.abs(tzFund.totalScheduledCny - 100.8) < 1e-9 && Math.abs((tzFund.days['2026-12-22'] || {}).assumedSelfCny || 0) < 1e-9 && tzFund.plans[0].refreshHour === 21 && !('timezoneOffsetMinutes' in tzFund.plans[0]), JSON.stringify({ d21: tzFund.days['2026-12-21'], d22: tzFund.days['2026-12-22'] }));
 const lateTodayEvents = [{ id: 'late-today', day: '2026-12-22', timestamp: new Date(2026, 11, 22, 23, 0).getTime(), provider: 'antigravity', model: 'gemini-2.5-pro', costCny: 10 }];
 const lateTodayFund = computeFundingAmortization({ plans: [{ ...geminiPlan[0], refreshHour: 22 }], days: [], cnyPerUsd: 7.2, today: '2026-12-22', events: lateTodayEvents, currentUsedPctByPlan: { 'Gemini 套餐': 100 } });
 check('post-rotation usage on today still enters current window', Math.abs(lateTodayFund.days['2026-12-22'].assumedSelfCny - 33.6) < 1e-9 && Math.abs((lateTodayFund.days['2026-12-22'].assumedModels[0] || {}).costCny - 33.6) < 1e-9, JSON.stringify(lateTodayFund.days));
@@ -312,7 +336,7 @@ const legacyDefault = computeFundingAmortization({ plans: [{ ...geminiPlan[0], d
 check('legacy defaultUsedPct is ignored and treated as uncalibrated', legacyDefault.plans[0].usedPctSources.includes('uncalibrated') && legacyDefault.totalSelfAmortizedCny === 0 && legacyDefault.totalAssumedCny === 0 && Math.abs(legacyDefault.totalScheduledCny - 144) < 1e-9);
 const geminiPlanPct = [{ ...geminiPlan[0], shared: true, windowUsedPct: { '2026-12-01': 50 } }];
 const fundClosed = computeFundingAmortization({ plans: geminiPlanPct, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-31' });
-check('funding scales panel cost by discount, keeps pass-through models and books rotation block', Math.abs(fundClosed.totalAllocationCny - 144) < 1e-9 && Math.abs(fundClosed.totalSelfAmortizedCny - 16.8) < 1e-9 && Math.abs(fundClosed.totalScheduledCny - 127.2) < 1e-9 && Math.abs((fundClosed.days['2026-12-03'].amortizedModels.find((m) => m.model === 'gemini-2.5-pro') || {}).costCny - 16.8) < 1e-9 && Math.abs((fundClosed.days['2026-12-03'].amortizedModels.find((m) => m.model === 'deepseek-flash') || {}).costCny - 999) < 1e-9 && Math.abs((fundClosed.days['2026-12-07'].scheduledBlocks[0] || {}).costCny - 16.8) < 1e-9 && Math.abs(fundClosed.plans[0].effectiveDiscount - (18 - 16.8) / 18) < 1e-9);
+check('funding scales panel cost by discount, keeps pass-through models and books rotation block', Math.abs(fundClosed.totalAllocationCny - 144) < 1e-9 && Math.abs(fundClosed.totalSelfAmortizedCny - 16.8) < 1e-9 && Math.abs(fundClosed.totalScheduledCny - 127.2) < 1e-9 && Math.abs((fundClosed.days['2026-12-03'].amortizedModels.find((m) => m.model === 'gemini-2.5-pro') || {}).costCny - 16.8) < 1e-9 && Math.abs((fundClosed.days['2026-12-03'].amortizedModels.find((m) => m.model === 'deepseek-flash') || {}).costCny - 999) < 1e-9 && scheduledSpreadOk(fundClosed, 'Gemini 套餐', '2026-12-01', '2026-12-07', 16.8) && scheduledSpreadOk(fundClosed, 'Gemini 套餐', '2026-12-08', '2026-12-14', 33.6) && scheduledSpreadOk(fundClosed, 'Gemini 套餐', '2026-12-15', '2026-12-21', 33.6) && scheduledSpreadOk(fundClosed, 'Gemini 套餐', '2026-12-22', '2026-12-28', 33.6) && scheduledSpreadOk(fundClosed, 'Gemini 套餐', '2026-12-29', '2026-12-30', 9.6) && Math.abs((fundClosed.days['2026-12-07'].scheduledBlocks[0] || {}).costCny - 16.8 / 7) < 1e-9 && Math.abs(fundClosed.plans[0].effectiveDiscount - (18 - 16.8) / 18) < 1e-9);
 const geminiPlanWindow = [{ ...geminiPlan[0], shared: true, windowUsedPct: { '2026-12-01': 40 } }];
 const fundWindow = computeFundingAmortization({ plans: geminiPlanWindow, days: fundDays, cnyPerUsd: 7.2, today: '2026-12-31' });
 check('funding window overrides take priority over default percentage', Math.abs(fundWindow.totalSelfAmortizedCny - 13.44) < 1e-9 && Math.abs((fundWindow.days['2026-12-03'].amortizedModels.find((m) => m.model === 'gemini-2.5-pro') || {}).costCny - 13.44) < 1e-9 && fundWindow.plans[0].usedPctSources.includes('window'));
@@ -584,6 +608,140 @@ const hiddenAmortTree = internals.DailyCostChart({ daily: amortDaily, t: (key) =
 const hiddenAmortJson = JSON.stringify(hiddenAmortTree);
 check('hiding recognition blocks hides assumed and scheduled blocks but keeps real self-use', !hiddenAmortJson.includes('bo-dna-seg virtual') && !hiddenAmortJson.includes('假设自用 · gemini-2.5-pro') && hiddenAmortJson.includes('显示核销块') && hiddenAmortJson.includes('gemini-2.5-pro') && hiddenAmortJson.includes('flexGrow":"10"') && hiddenAmortJson.includes('flexGrow":"50"') && !hiddenAmortJson.includes('flexGrow":"5"') && !hiddenAmortJson.includes('flexGrow":"12"'));
 fakeReact.useState = originalUseState;
+// Synthetic DNA legend click-to-toggle fixtures (all data uses example-* names).
+const dnaCollect = (tree) => { const out = []; const walk = (node) => { if (!node || typeof node !== 'object') return; if (Array.isArray(node)) { node.forEach(walk); return; } if (node.props) out.push(node); (node.children || []).forEach(walk); }; walk(tree); return out; };
+const dnaLegendText = (item) => { const label = (item.children || []).find((child) => typeof child === 'string'); return label === undefined ? '' : label; };
+const dnaChartState = { view: 'dna', caliber: 'ledger', hidden: [] };
+const renderDnaChart = (daily) => {
+  fakeReact.useState = (initial) => {
+    if (initial === 'dna') return [dnaChartState.view, (updater) => { dnaChartState.view = typeof updater === 'function' ? updater(dnaChartState.view) : updater; }];
+    if (initial === 'ledger') return [dnaChartState.caliber, (updater) => { dnaChartState.caliber = typeof updater === 'function' ? updater(dnaChartState.caliber) : updater; }];
+    if (Array.isArray(initial)) return [dnaChartState.hidden, (updater) => { dnaChartState.hidden = typeof updater === 'function' ? updater(dnaChartState.hidden) : updater; }];
+    return [initial, () => {}];
+  };
+  return internals.DailyCostChart({ daily, t: (key) => internals.zh[key] || key });
+};
+const dnaLegendItems = (nodes) => nodes.filter((n) => String((n.props || {}).className || '').includes('bo-dna-legend-item'));
+const dnaSegNodes = (nodes) => nodes.filter((n) => String((n.props || {}).className || '').includes('bo-dna-seg'));
+const dnaCols = (nodes) => nodes.filter((n) => String((n.props || {}).className || '').includes('bo-dna-col'));
+const dnaYAxisTop = (nodes) => { const axis = nodes.find((n) => String((n.props || {}).className || '') === 'bo-cost-yaxis'); const first = axis && (axis.children || [])[0]; return first && (first.children || [])[0]; };
+const dnaFindButton = (nodes, key) => nodes.find((n) => n.type === 'button' && (n.children || []).some((child) => child === (internals.zh[key] || key)));
+const dnaClickLegend = (nodes, label) => { const item = dnaLegendItems(nodes).find((entry) => dnaLegendText(entry) === label); if (item && typeof (item.props || {}).onClick === 'function') item.props.onClick(); return item; };
+const dnaDaily = [
+  { day: '2026-12-20', cost: 30, models: [{ model: 'example-model-a', costCny: 10 }, { model: 'example-model-b', costCny: 20 }] },
+  { day: '2026-12-21', cost: 25, models: [{ model: 'example-model-a', costCny: 5 }, { model: 'example-model-c', costCny: 20 }] },
+];
+dnaChartState.view = 'dna'; dnaChartState.caliber = 'ledger'; dnaChartState.hidden = [];
+const dnaInitialNodes = dnaCollect(renderDnaChart(dnaDaily));
+const dnaInitialLegend = dnaLegendItems(dnaInitialNodes);
+const dnaInitialSegs = dnaSegNodes(dnaInitialNodes);
+const dnaInitialClickable = dnaInitialLegend.length === 3 && dnaInitialLegend.every((item) => typeof (item.props || {}).onClick === 'function' && !String((item.props || {}).className || '').includes('is-hidden'));
+check('DNA legend items are clickable and default to all models visible', dnaInitialClickable && dnaInitialLegend.every((item) => item.props['aria-pressed'] === 'true') && dnaInitialSegs.length === 4 && ['example-model-a', 'example-model-b', 'example-model-c'].every((label) => dnaInitialSegs.some((seg) => String((seg.props || {}).title || '').includes(' · ' + label + ' '))), JSON.stringify({ legend: dnaInitialLegend.map((item) => ({ text: dnaLegendText(item), props: item.props })), segs: dnaInitialSegs.map((seg) => seg.props.title) }));
+dnaClickLegend(dnaInitialNodes, 'example-model-b');
+const dnaHiddenNodes = dnaCollect(renderDnaChart(dnaDaily));
+const dnaHiddenSegs = dnaSegNodes(dnaHiddenNodes);
+const dnaHiddenTitles = dnaHiddenSegs.map((seg) => String(seg.props.title || ''));
+const dnaHiddenLegendB = dnaLegendItems(dnaHiddenNodes).find((item) => dnaLegendText(item) === 'example-model-b');
+const dnaHiddenCols = dnaCols(dnaHiddenNodes);
+const dnaHiddenCol1 = dnaHiddenCols.find((col) => String(col.props.title || '').startsWith('2026-12-20')) || { props: {} };
+const dnaHiddenCol2 = dnaHiddenCols.find((col) => String(col.props.title || '').startsWith('2026-12-21')) || { props: {} };
+check('clicking a DNA legend item hides that model segment and keeps other models', JSON.stringify(dnaChartState.hidden) === JSON.stringify(['example-model-b']) && dnaHiddenSegs.length === 3 && dnaHiddenTitles.every((title) => !title.includes(' · example-model-b ')) && dnaHiddenTitles.some((title) => title.includes(' · example-model-a ')) && dnaHiddenTitles.some((title) => title.includes(' · example-model-c ')), JSON.stringify({ hidden: dnaChartState.hidden, titles: dnaHiddenTitles }));
+check('hidden DNA legend item stays visible with is-hidden and aria-pressed=false', Boolean(dnaHiddenLegendB) && String(dnaHiddenLegendB.props.className || '').includes('is-hidden') && dnaHiddenLegendB.props['aria-pressed'] === 'false', JSON.stringify(dnaHiddenLegendB && dnaHiddenLegendB.props));
+check('hiding a DNA model recomputes day column height, tooltip amount and y-axis max', !String(dnaHiddenCol1.props.title || '').includes('example-model-b') && String(dnaHiddenCol1.props.title || '').includes('2026-12-20 · ¥10.00') && !String(dnaHiddenCol1.props.title || '').includes('¥30.00') && String(dnaHiddenCol1.props.title || '').includes('example-model-a ¥10.00') && String(dnaHiddenCol1.props.style && dnaHiddenCol1.props.style.height) === '80px' && String(dnaHiddenCol2.props.style && dnaHiddenCol2.props.style.height) === '200px' && dnaYAxisTop(dnaHiddenNodes) === '¥25.00', JSON.stringify({ col1: dnaHiddenCol1.props, col2: dnaHiddenCol2.props, yMax: dnaYAxisTop(dnaHiddenNodes) }));
+dnaClickLegend(dnaHiddenNodes, 'example-model-b');
+const dnaRestoredNodes = dnaCollect(renderDnaChart(dnaDaily));
+const dnaRestoredSegs = dnaSegNodes(dnaRestoredNodes);
+const dnaRestoredLegend = dnaLegendItems(dnaRestoredNodes);
+check('clicking a hidden DNA legend item again restores the model segment', dnaChartState.hidden.length === 0 && dnaRestoredSegs.length === 4 && dnaRestoredSegs.some((seg) => String(seg.props.title || '').includes(' · example-model-b ')) && dnaRestoredLegend.length === 3 && dnaRestoredLegend.every((item) => !String((item.props || {}).className || '').includes('is-hidden') && item.props['aria-pressed'] === 'true'), JSON.stringify({ hidden: dnaChartState.hidden, segs: dnaRestoredSegs.length }));
+// dna -> bars -> dna keeps hiddenModels state intact.
+dnaClickLegend(dnaRestoredNodes, 'example-model-b');
+const dnaBeforeBarsNodes = dnaCollect(renderDnaChart(dnaDaily));
+const dnaToBarsButton = dnaFindButton(dnaBeforeBarsNodes, 'chart.viewBars');
+if (dnaToBarsButton && typeof dnaToBarsButton.props.onClick === 'function') dnaToBarsButton.props.onClick();
+const dnaBarsNodes = dnaCollect(renderDnaChart(dnaDaily));
+const dnaBars = dnaBarsNodes.filter((n) => String((n.props || {}).className || '').includes('bo-chart-bar cost') && !String((n.props || {}).className || '').includes('bo-dna-col'));
+const dnaBarsHiddenBeforeBarClick = JSON.stringify(dnaChartState.hidden);
+if (dnaBars[0] && typeof (dnaBars[0].props || {}).onClick === 'function') dnaBars[0].props.onClick();
+const dnaToDnaButton = dnaFindButton(dnaBarsNodes, 'chart.viewDna');
+if (dnaToDnaButton && typeof dnaToDnaButton.props.onClick === 'function') dnaToDnaButton.props.onClick();
+const dnaAfterBarsNodes = dnaCollect(renderDnaChart(dnaDaily));
+const dnaAfterBarsSegs = dnaSegNodes(dnaAfterBarsNodes);
+check('dna to bars and back keeps hiddenModels without showing the hidden model', dnaBars.length === 2 && dnaChartState.view === 'dna' && JSON.stringify(dnaChartState.hidden) === JSON.stringify(['example-model-b']) && dnaBarsHiddenBeforeBarClick === JSON.stringify(['example-model-b']) && dnaAfterBarsSegs.length === 3 && dnaAfterBarsSegs.every((seg) => !String(seg.props.title || '').includes(' · example-model-b ')) && Boolean(dnaAfterBarsNodes.find((n) => String((n.props || {}).className || '').includes('bo-dna-legend-item is-hidden'))), JSON.stringify({ view: dnaChartState.view, hidden: dnaChartState.hidden, bars: dnaBars.map((bar) => bar.props.title) }));
+// ledger -> amortized keeps hiddenModels without touching state manually.
+const dnaCaliberDaily = [{ day: '2026-12-20', cost: 30, models: [{ model: 'example-model-a', costCny: 10 }, { model: 'example-model-b', costCny: 20 }], amortizedModels: [{ provider: 'example-provider', model: 'example-model-a', costCny: 10 }, { provider: 'example-provider', model: 'example-model-b', costCny: 20 }], scheduledBlocks: [{ planName: 'example-plan', costCny: 5, kind: 'scheduled' }], amortizedSelfCny: 30, amortizedScheduledCny: 5, amortizedTotalCny: 35 }];
+dnaChartState.view = 'dna'; dnaChartState.caliber = 'ledger'; dnaChartState.hidden = [];
+const dnaCaliberLedgerNodes = dnaCollect(renderDnaChart(dnaCaliberDaily));
+dnaClickLegend(dnaCaliberLedgerNodes, 'example-model-a');
+const dnaCaliberHiddenNodes = dnaCollect(renderDnaChart(dnaCaliberDaily));
+const dnaToAmortizedButton = dnaFindButton(dnaCaliberHiddenNodes, 'chart.caliberAmortized');
+if (dnaToAmortizedButton && typeof dnaToAmortizedButton.props.onClick === 'function') dnaToAmortizedButton.props.onClick();
+const dnaAmortSwitchNodes = dnaCollect(renderDnaChart(dnaCaliberDaily));
+const dnaAmortSwitchSegs = dnaSegNodes(dnaAmortSwitchNodes);
+const dnaAmortSwitchLegend = dnaLegendItems(dnaAmortSwitchNodes);
+const dnaAmortSwitchLegendA = dnaAmortSwitchLegend.find((item) => dnaLegendText(item) === 'example-model-a');
+check('ledger to amortized switch preserves hiddenModels and keeps the hidden model hidden', dnaChartState.caliber === 'amortized' && JSON.stringify(dnaChartState.hidden) === JSON.stringify(['example-model-a']) && dnaAmortSwitchSegs.length === 2 && !dnaAmortSwitchSegs.some((seg) => String(seg.props.title || '').includes(' · example-model-a ')) && dnaAmortSwitchSegs.some((seg) => String(seg.props.title || '').includes(' · example-model-b ')) && dnaAmortSwitchSegs.some((seg) => String(seg.props.className || '').includes('virtual')) && Boolean(dnaAmortSwitchLegendA) && String(dnaAmortSwitchLegendA.props.className || '').includes('is-hidden') && dnaAmortSwitchLegendA.props['aria-pressed'] === 'false', JSON.stringify({ caliber: dnaChartState.caliber, hidden: dnaChartState.hidden, segs: dnaAmortSwitchSegs.map((seg) => seg.props.title) }));
+// Hiding every model keeps the chart finite and allows restoring by clicking again.
+dnaChartState.view = 'dna'; dnaChartState.caliber = 'ledger'; dnaChartState.hidden = [];
+let dnaAllHiddenNodes = dnaCollect(renderDnaChart(dnaDaily));
+for (const label of ['example-model-a', 'example-model-b', 'example-model-c']) { dnaClickLegend(dnaAllHiddenNodes, label); dnaAllHiddenNodes = dnaCollect(renderDnaChart(dnaDaily)); }
+const dnaAllHiddenJson = JSON.stringify(dnaAllHiddenNodes.map((n) => n.props));
+const dnaAllHiddenCols = dnaCols(dnaAllHiddenNodes);
+const dnaAllHiddenLegend = dnaLegendItems(dnaAllHiddenNodes);
+check('hiding every model renders zero-height columns without NaN and keeps all legend items hidden', JSON.stringify(dnaChartState.hidden) === JSON.stringify(['example-model-a', 'example-model-b', 'example-model-c']) && dnaSegNodes(dnaAllHiddenNodes).length === 0 && dnaAllHiddenCols.length === 2 && dnaAllHiddenCols.every((col) => String(col.props.style && col.props.style.height) === '0px' && String(col.props.title || '').includes('¥0.00') && !String(col.props.title || '').includes('NaN')) && dnaAllHiddenLegend.length === 3 && dnaAllHiddenLegend.every((item) => String((item.props || {}).className || '').includes('is-hidden') && item.props['aria-pressed'] === 'false' && typeof item.props.onClick === 'function') && !dnaAllHiddenJson.includes('NaN') && !String(dnaYAxisTop(dnaAllHiddenNodes) || '').includes('NaN'), JSON.stringify({ hidden: dnaChartState.hidden, cols: dnaAllHiddenCols.map((col) => col.props), legend: dnaAllHiddenLegend.map((item) => item.props) }));
+dnaClickLegend(dnaAllHiddenNodes, 'example-model-b');
+const dnaPartialNodes = dnaCollect(renderDnaChart(dnaDaily));
+const dnaPartialSegs = dnaSegNodes(dnaPartialNodes);
+const dnaPartialLegendB = dnaLegendItems(dnaPartialNodes).find((item) => dnaLegendText(item) === 'example-model-b');
+const dnaPartialCol1 = dnaCols(dnaPartialNodes).find((col) => String(col.props.title || '').startsWith('2026-12-20')) || { props: {} };
+check('clicking one hidden model again restores only that model while others stay hidden', JSON.stringify(dnaChartState.hidden) === JSON.stringify(['example-model-a', 'example-model-c']) && dnaPartialSegs.length === 1 && String(dnaPartialSegs[0].props.title || '').includes(' · example-model-b ') && Boolean(dnaPartialLegendB) && !String(dnaPartialLegendB.props.className || '').includes('is-hidden') && dnaPartialLegendB.props['aria-pressed'] === 'true' && String(dnaPartialCol1.props.style && dnaPartialCol1.props.style.height) === '200px' && String(dnaPartialCol1.props.title || '').includes('2026-12-20 · ¥20.00'), JSON.stringify({ hidden: dnaChartState.hidden, segs: dnaPartialSegs.map((seg) => seg.props.title), col1: dnaPartialCol1.props }));
+// Virtual DNA legend items (assumed self-use / scheduled write-off) are non-interactive spans.
+const dnaAmortDaily = [{ day: '2026-12-20', amortizedModels: [{ provider: 'example-provider', model: 'example-model-a', costCny: 10 }, { provider: 'example-provider', model: 'example-model-b', costCny: 20 }], scheduledBlocks: [{ planName: 'example-plan', costCny: 5, kind: 'scheduled' }], assumedModels: [{ provider: 'example-provider', model: 'example-model-c', costCny: 4, assumed: true }], amortizedSelfCny: 30, amortizedScheduledCny: 5, assumedSelfCny: 4, amortizedTotalCny: 39 }];
+dnaChartState.view = 'dna'; dnaChartState.caliber = 'amortized'; dnaChartState.hidden = [];
+const dnaAmortNodes = dnaCollect(renderDnaChart(dnaAmortDaily));
+const dnaAmortSegs = dnaSegNodes(dnaAmortNodes);
+const dnaVirtualSegs = () => dnaAmortSegs.filter((seg) => String(seg.props.className || '').includes('virtual'));
+const dnaAmortLegend = dnaLegendItems(dnaAmortNodes);
+const dnaVirtualLegend = dnaAmortLegend.filter((item) => ['__assumed', '__scheduled'].includes((item.props || {}).key));
+check('virtual DNA legend items filter to assumed self-use and scheduled write-off', dnaVirtualLegend.length === 2 && dnaVirtualSegs().length === 2, JSON.stringify({ virtualLegend: dnaVirtualLegend.map(dnaLegendText), virtualSegs: dnaVirtualSegs().length }));
+check('virtual DNA legend items are non-interactive spans without hidden state', dnaVirtualLegend.length === 2 && dnaVirtualLegend.every((item) => item.type === 'span' && (item.props || {}).onClick === undefined && !String((item.props || {}).className || '').includes('is-hidden')), JSON.stringify(dnaVirtualLegend.map((item) => ({ type: item.type, props: item.props }))));
+const dnaAmortClickA = dnaAmortLegend.find((item) => dnaLegendText(item) === 'example-model-a');
+if (dnaAmortClickA && typeof (dnaAmortClickA.props || {}).onClick === 'function') dnaAmortClickA.props.onClick();
+const dnaAmortHiddenNodes = dnaCollect(renderDnaChart(dnaAmortDaily));
+const dnaAmortHiddenSegs = dnaSegNodes(dnaAmortHiddenNodes);
+const dnaAmortHiddenLegend = dnaLegendItems(dnaAmortHiddenNodes);
+const dnaAmortHiddenVirtualLegend = dnaAmortHiddenLegend.filter((item) => ['__assumed', '__scheduled'].includes((item.props || {}).key));
+check('hiding an amortized model leaves virtual assumed/scheduled segments and legend items untouched', JSON.stringify(dnaChartState.hidden) === JSON.stringify(['example-model-a']) && dnaAmortHiddenSegs.filter((seg) => String(seg.props.className || '').includes('virtual')).length === 2 && !dnaAmortHiddenSegs.some((seg) => String(seg.props.title || '').includes(' · example-model-a ')) && dnaAmortHiddenVirtualLegend.length === 2 && dnaAmortHiddenVirtualLegend.every((item) => item.type === 'span' && item.props.onClick === undefined && !String(item.props.className || '').includes('is-hidden')), JSON.stringify({ hidden: dnaChartState.hidden, legend: dnaAmortHiddenLegend.map(dnaLegendText) }));// DNA segment flex-grow normalization when visible segment cost total is below 1.
+const dnaSegGrow = (nodes) => dnaSegNodes(nodes).map((seg) => Number(seg.props.style && seg.props.style.flexGrow));
+const dnaSegLabels = (nodes, labels) => dnaSegNodes(nodes).map((seg) => { const title = String((seg.props || {}).title || ''); return labels.find((label) => title.includes(' · ' + label + ' ')) || ''; });
+const dnaSubUnitOneDay = [{ day: '2026-12-22', cost: 0.4, models: [{ model: 'example-model-a', costCny: 0.4 }] }];
+dnaChartState.view = 'dna'; dnaChartState.caliber = 'ledger'; dnaChartState.hidden = [];
+const dnaSubUnitOneNodes = dnaCollect(renderDnaChart(dnaSubUnitOneDay));
+const dnaSubUnitOneGrows = dnaSegGrow(dnaSubUnitOneNodes);
+check('DNA single segment with sub-1 day total normalizes flexGrow to at least 1', dnaSubUnitOneGrows.length === 1 && dnaSubUnitOneGrows.every((value) => Number.isFinite(value) && value >= 1) && dnaSubUnitOneGrows.reduce((n, value) => n + value, 0) >= 1, JSON.stringify({ grows: dnaSubUnitOneGrows, segs: dnaSegNodes(dnaSubUnitOneNodes).map((seg) => seg.props) }));
+const dnaSubUnitTwoDay = [{ day: '2026-12-22', cost: 0.5, models: [{ model: 'example-model-a', costCny: 0.2 }, { model: 'example-model-b', costCny: 0.3 }] }];
+dnaChartState.view = 'dna'; dnaChartState.caliber = 'ledger'; dnaChartState.hidden = [];
+const dnaSubUnitTwoNodes = dnaCollect(renderDnaChart(dnaSubUnitTwoDay));
+const dnaSubUnitTwoGrows = dnaSegGrow(dnaSubUnitTwoNodes);
+const dnaSubUnitTwoSum = dnaSubUnitTwoGrows.reduce((n, value) => n + value, 0);
+const dnaSubUnitTwoLegendLabels = dnaLegendItems(dnaSubUnitTwoNodes).map(dnaLegendText).filter((label) => ['example-model-a', 'example-model-b'].includes(label));
+const dnaSubUnitTwoSegLabels = dnaSegLabels(dnaSubUnitTwoNodes, ['example-model-a', 'example-model-b']);
+check('DNA two sub-1 segments normalize flexGrow sum to 1, keep 0.4/0.6 ratio and legend order', dnaSubUnitTwoGrows.length === 2 && Math.abs(dnaSubUnitTwoSum - 1) < 1e-9 && Math.abs(dnaSubUnitTwoGrows[0] / dnaSubUnitTwoGrows[1] - 0.2 / 0.3) < 1e-9 && JSON.stringify(dnaSubUnitTwoSegLabels) === JSON.stringify(dnaSubUnitTwoLegendLabels), JSON.stringify({ grows: dnaSubUnitTwoGrows, sum: dnaSubUnitTwoSum, segLabels: dnaSubUnitTwoSegLabels, legendLabels: dnaSubUnitTwoLegendLabels }));
+const dnaAtLeastOneDay = [{ day: '2026-12-22', cost: 40, models: [{ model: 'example-model-a', costCny: 10 }, { model: 'example-model-b', costCny: 30 }] }];
+dnaChartState.view = 'dna'; dnaChartState.caliber = 'ledger'; dnaChartState.hidden = [];
+const dnaAtLeastOneNodes = dnaCollect(renderDnaChart(dnaAtLeastOneDay));
+const dnaAtLeastOneSegs = dnaSegNodes(dnaAtLeastOneNodes);
+const dnaAtLeastOneByLabel = new Map(dnaAtLeastOneSegs.map((seg) => { const title = String((seg.props || {}).title || ''); const label = ['example-model-a', 'example-model-b'].find((candidate) => title.includes(' · ' + candidate + ' ')) || ''; return [label, String((seg.props || {}).style.flexGrow)]; }));
+check('DNA segments keep raw flexGrow values when visible total is at least 1', dnaAtLeastOneByLabel.get('example-model-a') === '10' && dnaAtLeastOneByLabel.get('example-model-b') === '30', JSON.stringify([...dnaAtLeastOneByLabel.entries()]));
+// Hiding a model so the remaining visible total drops below 1 still normalizes flexGrow.
+const dnaSubUnitHideDay = [{ day: '2026-12-22', cost: 1.1, models: [{ model: 'example-model-a', costCny: 0.4 }, { model: 'example-model-b', costCny: 0.7 }] }];
+dnaChartState.view = 'dna'; dnaChartState.caliber = 'ledger'; dnaChartState.hidden = [];
+const dnaSubUnitHideInitialNodes = dnaCollect(renderDnaChart(dnaSubUnitHideDay));
+dnaClickLegend(dnaSubUnitHideInitialNodes, 'example-model-b');
+const dnaSubUnitHideNodes = dnaCollect(renderDnaChart(dnaSubUnitHideDay));
+const dnaSubUnitHideGrows = dnaSegGrow(dnaSubUnitHideNodes);
+const dnaSubUnitHideLabels = dnaSegLabels(dnaSubUnitHideNodes, ['example-model-a', 'example-model-b']);
+check('DNA segments normalize flexGrow after hiding a model leaves visible total below 1', JSON.stringify(dnaChartState.hidden) === JSON.stringify(['example-model-b']) && dnaSubUnitHideGrows.length === 1 && JSON.stringify(dnaSubUnitHideLabels) === JSON.stringify(['example-model-a']) && dnaSubUnitHideGrows.every((value) => Number.isFinite(value) && value >= 1) && dnaSubUnitHideGrows.reduce((n, value) => n + value, 0) >= 1, JSON.stringify({ hidden: dnaChartState.hidden, grows: dnaSubUnitHideGrows, labels: dnaSubUnitHideLabels }));
+fakeReact.useState = originalUseState;
 check('legend groups same-family models together', legendLabels.length === 4 && familyRuns.length === new Set(legendFamilies).size && legendLabels.indexOf('deepseek-v4.1-flash-1214') >= 0 && Math.max(...['deepseek-v4.1-flash-1214', 'deepseek-flash', 'deepseek-v4-pro'].map((label) => legendLabels.indexOf(label))) - Math.min(...['deepseek-v4.1-flash-1214', 'deepseek-flash', 'deepseek-v4-pro'].map((label) => legendLabels.indexOf(label))) === 2, JSON.stringify(legendLabels));
 const fundingCards = internals.fundingPlansToCards([{ name: 'Gemini', price: 20, currency: 'USD', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 7, ratio: 1, providerPrefixes: ['antigravity'], modelPrefixes: ['gemini'] }]);
 const fundingBack = internals.fundingCardsToPlans(fundingCards);
@@ -754,7 +912,7 @@ const p3Events = [
 const p3Fund = computeFundingAmortization({ plans: p3Plan, days: [], events: p3Events, cnyPerUsd: 7.2, today: '2026-12-16' });
 const p3ExpectedSelf = 10 * demoR1 + 20 * demoR2 + 30 * demoR2;
 const p3Day = p3Fund.days['2026-12-16'] || {};
-check('segment boundary at T splits events half-open into r1 and r2 and books matching day total and scheduled block', Math.abs(p3Fund.totalAllocationCny - 100) < 1e-9 && Math.abs(p3Fund.totalSelfAmortizedCny - p3ExpectedSelf) < 1e-9 && Math.abs((p3Day.amortizedSelfCny || 0) - p3ExpectedSelf) < 1e-9 && Math.abs(((p3Day.amortizedModels || [])[0] || {}).costCny - p3ExpectedSelf) < 1e-9 && Math.abs(((p3Day.amortizedModels || [])[0] || {}).panelCostCny - 60) < 1e-9 && Math.abs((((p3Day.scheduledBlocks || [])[0] || {}).costCny || 0) - (100 - p3ExpectedSelf)) < 1e-9 && p3Fund.plans[0].usedPctSources.includes('discount-rate') && Math.abs(p3Fund.plans[0].effectiveDiscount - (60 - p3ExpectedSelf) / 60) < 1e-9, JSON.stringify({ p3Day, p3PlanSummary: p3Fund.plans[0] }));
+check('segment boundary at T splits events half-open into r1 and r2 and books matching day total and A_w-based scheduled block', Math.abs(p3Fund.totalAllocationCny - 100) < 1e-9 && Math.abs(p3Fund.totalSelfAmortizedCny - p3ExpectedSelf) < 1e-9 && Math.abs((p3Day.amortizedSelfCny || 0) - p3ExpectedSelf) < 1e-9 && Math.abs(((p3Day.amortizedModels || [])[0] || {}).costCny - p3ExpectedSelf) < 1e-9 && Math.abs(((p3Day.amortizedModels || [])[0] || {}).panelCostCny - 60) < 1e-9 && Math.abs(((((p3Day.scheduledBlocks || [])[0] || {}).costCny) || 0) - (100 - p3ExpectedSelf)) < 1e-9 && Math.abs((p3Day.amortizedScheduledCny || 0) - (100 - p3ExpectedSelf)) < 1e-9 && Math.abs(p3Fund.totalScheduledCny - (100 - p3ExpectedSelf)) < 1e-9 && Math.abs(p3Fund.plans[0].allocationCny - 100) < 1e-9 && p3Fund.plans[0].usedPctSources.includes('discount-rate') && Math.abs(p3Fund.plans[0].effectiveDiscount - (60 - p3ExpectedSelf) / 60) < 1e-9, JSON.stringify({ p3Day, p3PlanSummary: p3Fund.plans[0] }));
 const p4Plan = [{ name: 'Demo Token Plan', price: 600, currency: 'CNY', startAt: '2026-12-15', endAt: '2026-12-22', refreshDays: 30, providerPrefixes: ['example-canonical-provider'], modelPrefixes: [], segments: [{ startAt: '2026-12-15T00:00:00+08:00', endAt: p3T, discountFactor: demoR1 }, { startAt: p3T, endAt: '2026-12-23T00:00:00+08:00', discountFactor: demoR2 }] }];
 const p4Events = [
   { id: 'p4-a', day: '2026-12-15', timestamp: Date.parse('2026-12-15T18:56:06+08:00'), provider: 'example-canonical-provider', model: 'example-model-a', costCny: 1 },
@@ -781,7 +939,7 @@ check('example-model-a cross-segment write-off matches per-event and total expec
 const p6Plan = [{ name: 'Demo Token Plan', price: 200, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, providerPrefixes: ['example-canonical-provider'], modelPrefixes: [], discountFactor: 0.2 }];
 const p6Days = [{ day: '2026-12-03', models: [{ provider: 'example-canonical-provider', model: 'example-model-a', costCny: 50 }] }, { day: '2026-12-20', models: [{ provider: 'example-canonical-provider', model: 'example-model-b', costCny: 30 }] }, { day: '2026-12-30', models: [{ provider: 'example-canonical-provider', model: 'example-model-c', costCny: 20 }] }];
 const p6Fund = computeFundingAmortization({ plans: p6Plan, days: p6Days, cnyPerUsd: 7.2, today: '2026-12-31' });
-check('top-level discountFactor=0.2 writes off the whole cycle at cost x 0.2 with discount-rate source', Math.abs(p6Fund.totalSelfAmortizedCny - 20) < 1e-9 && Math.abs((((p6Fund.days['2026-12-03'] || {}).amortizedModels || [])[0] || {}).costCny - 10) < 1e-9 && Math.abs((((p6Fund.days['2026-12-20'] || {}).amortizedModels || [])[0] || {}).costCny - 6) < 1e-9 && Math.abs((((p6Fund.days['2026-12-30'] || {}).amortizedModels || [])[0] || {}).costCny - 4) < 1e-9 && Math.abs(p6Fund.totalAllocationCny - 200) < 1e-9 && Math.abs(((p6Fund.days['2026-12-30'] || {}).scheduledBlocks || []).reduce((n, b) => n + b.costCny, 0) - 180) < 1e-9 && p6Fund.plans[0].usedPctSources.includes('discount-rate') && Math.abs(p6Fund.plans[0].effectiveDiscount - 0.8) < 1e-9, JSON.stringify({ p6Fund }));
+check('top-level discountFactor=0.2 writes off the whole cycle at cost x 0.2 with A_w-based scheduled block', Math.abs(p6Fund.totalSelfAmortizedCny - 20) < 1e-9 && Math.abs((((p6Fund.days['2026-12-03'] || {}).amortizedModels || [])[0] || {}).costCny - 10) < 1e-9 && Math.abs((((p6Fund.days['2026-12-20'] || {}).amortizedModels || [])[0] || {}).costCny - 6) < 1e-9 && Math.abs((((p6Fund.days['2026-12-30'] || {}).amortizedModels || [])[0] || {}).costCny - 4) < 1e-9 && Math.abs(p6Fund.totalAllocationCny - 200) < 1e-9 && Math.abs(((((p6Fund.days['2026-12-30'] || {}).scheduledBlocks || [])[0] || {}).costCny || 0) - 6) < 1e-9 && Math.abs(((p6Fund.days['2026-12-30'] || {}).amortizedScheduledCny || 0) - 6) < 1e-9 && scheduledSpreadOk(p6Fund, 'Demo Token Plan', '2026-12-01', '2026-12-30', 180) && Math.abs(p6Fund.totalScheduledCny - 180) < 1e-9 && Math.abs(p6Fund.plans[0].cashVarianceCny) < 1e-9 && p6Fund.plans[0].usedPctSources.includes('discount-rate') && Math.abs(p6Fund.plans[0].effectiveDiscount - 0.8) < 1e-9, JSON.stringify({ p6Fund }));
 const p5Day = today;
 const p5NextDay = shiftDay(1);
 const p5Boundary = p5Day + 'T12:00:00+08:00';
@@ -874,6 +1032,148 @@ const isoDeleteAlias = cfgIso.set('providerAliases', {});
 const isoDeleteSegments = cfgIso.set('fundingPlans', [baseGoodPlan]);
 const isoReloadAfter = createConfigState({}, isoEnv);
 check('deleting providerAliases and segments persists fallback values to disk and reload', isoDeleteAlias.ok === true && isoDeleteSegments.ok === true && Object.keys(isoReloadAfter.config.providerAliases).length === 0 && isoReloadAfter.config.fundingPlans.length === 1 && !('segments' in isoReloadAfter.config.fundingPlans[0]) && !('discountFactor' in isoReloadAfter.config.fundingPlans[0]) && JSON.parse(fs.readFileSync(isoDiskFile, 'utf8')).providerAliases && Object.keys(JSON.parse(fs.readFileSync(isoDiskFile, 'utf8')).providerAliases).length === 0);
+// refreshAnchorDay monthly-calendar window fixtures (synthetic example-* data only).
+const anchorPlanBase = { name: 'Example Anchored', price: 100, currency: 'CNY', startAt: '2026-01-10', endAt: '2026-03-31', refreshDays: 30, refreshAnchorDay: 19, providerPrefixes: ['example-anchored-provider'], modelPrefixes: ['example-anchored-model'] };
+const anchorNoEvents = computeFundingAmortization({ plans: [anchorPlanBase], days: [], cnyPerUsd: 7.2, today: '2026-04-01' });
+const anchorExpectedDays = ['2026-02-18', '2026-03-18', '2026-03-31'];
+const anchorExpectedAlloc = [100 * 40 / 81, 100 * 28 / 81, 100 * 13 / 81];
+const anchorScheduledSum = scheduledBlockSum(anchorNoEvents, 'Example Anchored');
+const anchorSpreadOk = scheduledSpreadOk(anchorNoEvents, 'Example Anchored', '2026-01-10', '2026-02-18', anchorExpectedAlloc[0]) && scheduledSpreadOk(anchorNoEvents, 'Example Anchored', '2026-02-19', '2026-03-18', anchorExpectedAlloc[1]) && scheduledSpreadOk(anchorNoEvents, 'Example Anchored', '2026-03-19', '2026-03-31', anchorExpectedAlloc[2]);
+check('refreshAnchorDay splits windows at anchor day 19 and spreads scheduled blocks across window days', anchorNoEvents.plans[0].windows === 3 && anchorNoEvents.plans[0].refreshAnchorDay === 19 && anchorSpreadOk && anchorNoEvents.days['2026-02-17'].scheduledBlocks.length === 1 && anchorNoEvents.days['2026-02-17'].scheduledBlocks[0].windowEnd === '2026-02-18' && Math.abs(anchorNoEvents.days['2026-02-18'].scheduledBlocks[0].costCny - anchorExpectedAlloc[0] / 40) < 1e-9 && anchorNoEvents.days['2026-02-19'].scheduledBlocks[0].windowStart === '2026-02-19' && Math.abs(anchorNoEvents.days['2026-03-18'].scheduledBlocks[0].costCny - anchorExpectedAlloc[1] / 28) < 1e-9 && Math.abs(anchorNoEvents.days['2026-03-31'].scheduledBlocks[0].costCny - anchorExpectedAlloc[2] / 13) < 1e-9 && Math.abs(anchorNoEvents.totalAllocationCny - 100) < 1e-9 && Math.abs(anchorScheduledSum - 100) < 1e-9, JSON.stringify({ windows: anchorNoEvents.plans[0].windows, ends: anchorExpectedDays, sum: anchorScheduledSum }));
+const anchorEvents = [
+  { id: 'example-anchor-ev1', day: '2026-01-15', timestamp: new Date('2026-01-15T12:00:00+08:00').getTime(), provider: 'example-anchored-provider', model: 'example-anchored-model', costCny: 10 },
+  { id: 'example-anchor-ev2', day: '2026-02-25', timestamp: new Date('2026-02-25T12:00:00+08:00').getTime(), provider: 'example-anchored-provider', model: 'example-anchored-model', costCny: 20 },
+  { id: 'example-anchor-ev3', day: '2026-03-20', timestamp: new Date('2026-03-20T12:00:00+08:00').getTime(), provider: 'example-anchored-provider', model: 'example-anchored-model', costCny: 30 },
+];
+const anchorDiscount = computeFundingAmortization({ plans: [{ ...anchorPlanBase, discountFactor: 0.5 }], days: [], cnyPerUsd: 7.2, today: '2026-04-01', events: anchorEvents });
+const anchorDiscountWindowScheduled = [100 * 40 / 81 - 5, 100 * 28 / 81 - 10, 100 * 13 / 81 - 15];
+const anchorDiscountSpreadOk = scheduledSpreadOk(anchorDiscount, 'Example Anchored', '2026-01-10', '2026-02-18', anchorDiscountWindowScheduled[0]) && scheduledSpreadOk(anchorDiscount, 'Example Anchored', '2026-02-19', '2026-03-18', anchorDiscountWindowScheduled[1]) && scheduledSpreadOk(anchorDiscount, 'Example Anchored', '2026-03-19', '2026-03-31', anchorDiscountWindowScheduled[2]);
+check('refreshAnchorDay keeps event discount-rate recognition and spreads A_w-based scheduled blocks per anchored window', anchorDiscount.plans[0].usedPctSources.includes('discount-rate') && anchorDiscount.plans[0].windows === 3 && Math.abs(anchorDiscount.totalSelfAmortizedCny - 30) < 1e-9 && Math.abs(anchorDiscount.totalScheduledCny - 70) < 1e-9 && Math.abs(anchorDiscount.totalAllocationCny - 100) < 1e-9 && anchorDiscountSpreadOk && Math.abs(scheduledBlockSum(anchorDiscount, 'Example Anchored') - 70) < 1e-9 && Math.abs((anchorDiscount.days['2026-01-15'].amortizedModels[0] || {}).costCny - 5) < 1e-9 && Math.abs((anchorDiscount.days['2026-02-25'].amortizedModels[0] || {}).costCny - 10) < 1e-9 && Math.abs((anchorDiscount.days['2026-03-20'].amortizedModels[0] || {}).costCny - 15) < 1e-9, JSON.stringify({ summary: anchorDiscount.plans[0], days: anchorDiscount.days }));
+const anchorSegments = [
+  { startAt: '2026-01-01T00:00:00+08:00', endAt: '2026-03-01T00:00:00+08:00', discountFactor: 0.5 },
+  { startAt: '2026-03-01T00:00:00+08:00', endAt: '2026-04-01T00:00:00+08:00', discountFactor: 0.25 },
+];
+const anchorSegmentFund = computeFundingAmortization({ plans: [{ ...anchorPlanBase, segments: anchorSegments }], days: [], cnyPerUsd: 7.2, today: '2026-04-01', events: anchorEvents });
+const anchorSegmentWindowScheduled = [100 * 40 / 81 - 5, 100 * 28 / 81 - 10, 100 * 13 / 81 - 7.5];
+const anchorSegmentSpreadOk = scheduledSpreadOk(anchorSegmentFund, 'Example Anchored', '2026-01-10', '2026-02-18', anchorSegmentWindowScheduled[0]) && scheduledSpreadOk(anchorSegmentFund, 'Example Anchored', '2026-02-19', '2026-03-18', anchorSegmentWindowScheduled[1]) && scheduledSpreadOk(anchorSegmentFund, 'Example Anchored', '2026-03-19', '2026-03-31', anchorSegmentWindowScheduled[2]);
+check('refreshAnchorDay keeps event segment recognition and spreads A_w-based scheduled blocks per anchored window', anchorSegmentFund.plans[0].usedPctSources.includes('discount-rate') && Array.isArray(anchorSegmentFund.plans[0].segments) && anchorSegmentFund.plans[0].segments.length === 2 && anchorSegmentFund.plans[0].windows === 3 && Math.abs(anchorSegmentFund.totalSelfAmortizedCny - 22.5) < 1e-9 && Math.abs(anchorSegmentFund.totalScheduledCny - 77.5) < 1e-9 && Math.abs(anchorSegmentFund.totalAllocationCny - 100) < 1e-9 && anchorSegmentSpreadOk && Math.abs(scheduledBlockSum(anchorSegmentFund, 'Example Anchored') - 77.5) < 1e-9 && Math.abs((anchorSegmentFund.days['2026-01-15'].amortizedModels[0] || {}).costCny - 5) < 1e-9 && Math.abs((anchorSegmentFund.days['2026-02-25'].amortizedModels[0] || {}).costCny - 10) < 1e-9 && Math.abs((anchorSegmentFund.days['2026-03-20'].amortizedModels[0] || {}).costCny - 7.5) < 1e-9, JSON.stringify({ summary: anchorSegmentFund.plans[0], days: anchorSegmentFund.days }));
+const tokenPlanSegments = [
+  { startAt: '2026-11-18T00:00:00+08:00', endAt: '2026-12-19T00:00:00+08:00', discountFactor: 0.2 },
+  { startAt: '2026-12-19T00:00:00+08:00', endAt: '2027-02-20T00:00:00+08:00', discountFactor: 0.35 },
+];
+const tokenPlanShape = { name: 'Example Token Plan', price: 194.54, currency: 'CNY', startAt: '2026-11-18', endAt: '2027-02-19', refreshDays: 30, refreshAnchorDay: 19, providerPrefixes: ['example-token-provider'], modelPrefixes: ['example-token-model'], segments: tokenPlanSegments };
+const tokenPlanEvents = [
+  { id: 'example-token-ev1', day: '2026-12-10', timestamp: Date.parse('2026-12-10T12:00:00+08:00'), provider: 'example-token-provider', model: 'example-token-model', costCny: 40 },
+  { id: 'example-token-ev2', day: '2026-12-19', timestamp: Date.parse('2026-12-19T12:00:00+08:00'), provider: 'example-token-provider', model: 'example-token-model', costCny: 20 },
+];
+const tokenPlanFund = computeFundingAmortization({ plans: [tokenPlanShape], days: [], cnyPerUsd: 7.2, today: '2026-12-22', events: tokenPlanEvents });
+const tokenPlanA1 = 194.54 * 31 / 94;
+const tokenPlanWindowScheduled = tokenPlanA1 - 8;
+const tokenPlanDec18Blocks = ((tokenPlanFund.days['2026-12-18'] || {}).scheduledBlocks || []).filter((block) => block.planName === 'Example Token Plan');
+const tokenPlanDec18Cost = tokenPlanDec18Blocks.reduce((sum, block) => sum + (block.costCny || 0), 0);
+const tokenPlanSpreadOk = scheduledSpreadOk(tokenPlanFund, 'Example Token Plan', '2026-11-18', '2026-12-18', tokenPlanWindowScheduled);
+check('anchored token plan with segments spreads A_w-based scheduled amount across 11-18..12-18 and keeps real amortization', tokenPlanFund.plans[0].refreshAnchorDay === 19 && tokenPlanFund.plans[0].windows === 4 && Array.isArray(tokenPlanFund.plans[0].segments) && tokenPlanFund.plans[0].segments.length === 2 && tokenPlanFund.plans[0].usedPctSources.includes('discount-rate') && tokenPlanSpreadOk && tokenPlanDec18Blocks.length === 1 && Math.abs(tokenPlanDec18Cost - (tokenPlanWindowScheduled - (tokenPlanWindowScheduled / 31) * 30)) < 1e-9 && Math.abs(tokenPlanFund.totalScheduledCny - tokenPlanWindowScheduled) < 1e-9 && Math.abs(scheduledBlockSum(tokenPlanFund, 'Example Token Plan') - tokenPlanWindowScheduled) < 1e-9 && Math.abs(tokenPlanFund.totalSelfAmortizedCny - 15) < 1e-9 && Math.abs((tokenPlanFund.days['2026-12-10'].amortizedSelfCny || 0) - 8) < 1e-9 && Math.abs((tokenPlanFund.days['2026-12-19'].amortizedSelfCny || 0) - 7) < 1e-9, JSON.stringify({ summary: tokenPlanFund.plans[0], dec18: tokenPlanFund.days['2026-12-18'] || null, days: tokenPlanFund.days }));
+const ownerShapePlan = { name: 'Example Owner Shape', price: 100, currency: 'CNY', startAt: '2026-11-18', endAt: '2027-02-19', refreshDays: 30, refreshAnchorDay: 19, providerPrefixes: ['example-owner-provider'], modelPrefixes: ['example-owner-model'] };
+const ownerAnchored = computeFundingAmortization({ plans: [ownerShapePlan], days: [], cnyPerUsd: 7.2, today: '2027-02-20' });
+const ownerAnchorWindows = [['2026-11-18', '2026-12-18', 100 * 31 / 94], ['2026-12-19', '2027-01-18', 100 * 31 / 94], ['2027-01-19', '2027-02-18', 100 * 31 / 94], ['2027-02-19', '2027-02-19', 100 * 1 / 94]];
+const ownerAnchorSpreadOk = ownerAnchorWindows.every(([start, end, amount]) => scheduledSpreadOk(ownerAnchored, 'Example Owner Shape', start, end, amount));
+const ownerAnchorSum = scheduledBlockSum(ownerAnchored, 'Example Owner Shape');
+const ownerAnchorDec17 = ownerAnchored.days['2026-12-17'].scheduledBlocks[0] || {};
+check('refreshAnchorDay Owner-shape 94-day plan splits at 19th and spreads scheduled blocks across every window day', ownerAnchored.plans[0].cycleDays === 94 && ownerAnchored.plans[0].refreshAnchorDay === 19 && ownerAnchored.plans[0].windows === 4 && ownerAnchorSpreadOk && ownerAnchorDec17.windowStart === '2026-11-18' && ownerAnchorDec17.windowEnd === '2026-12-18' && ownerAnchorDec17.windowSpan === 31 && Math.abs((ownerAnchorDec17.costCny || 0) - (100 * 31 / 94) / 31) < 1e-9 && Math.abs((ownerAnchored.days['2026-11-18'].scheduledBlocks[0] || {}).costCny - (100 * 31 / 94) / 31) < 1e-9 && Math.abs((ownerAnchored.days['2027-02-19'].scheduledBlocks[0] || {}).costCny - 100 / 94) < 1e-9 && (ownerAnchored.days['2027-02-19'].scheduledBlocks[0] || {}).windowSpan === 1 && Math.abs(ownerAnchored.totalAllocationCny - 100) < 1e-9 && Math.abs(ownerAnchorSum - 100) < 1e-9, JSON.stringify({ windows: ownerAnchored.plans[0].windows, sum: ownerAnchorSum, dec17: ownerAnchorDec17 }));
+const ownerFixedPlan = { ...ownerShapePlan }; delete ownerFixedPlan.refreshAnchorDay;
+const ownerFixed = computeFundingAmortization({ plans: [ownerFixedPlan], days: [], cnyPerUsd: 7.2, today: '2027-02-20' });
+const ownerFixedWindows = [['2026-11-18', '2026-12-17', 100 * 30 / 94], ['2026-12-18', '2027-01-16', 100 * 30 / 94], ['2027-01-17', '2027-02-15', 100 * 30 / 94], ['2027-02-16', '2027-02-19', 100 * 4 / 94]];
+const ownerFixedSpreadOk = ownerFixedWindows.every(([start, end, amount]) => scheduledSpreadOk(ownerFixed, 'Example Owner Shape', start, end, amount));
+const ownerFixedSum = scheduledBlockSum(ownerFixed, 'Example Owner Shape');
+const ownerFixedDec17 = ownerFixed.days['2026-12-17'].scheduledBlocks[0] || {};
+check('fixed refreshDays windows unchanged when refreshAnchorDay is omitted', ownerFixed.plans[0].windows === 4 && !('refreshAnchorDay' in ownerFixed.plans[0]) && !('refreshAnchorDay' in normalizeFundingPlans([ownerFixedPlan])[0]) && ownerFixedSpreadOk && ownerFixedDec17.windowStart === '2026-11-18' && ownerFixedDec17.windowEnd === '2026-12-17' && ownerFixedDec17.windowSpan === 30 && Math.abs((ownerFixedDec17.costCny || 0) - (100 * 30 / 94) / 30) < 1e-9 && Math.abs((ownerFixed.days['2026-11-18'].scheduledBlocks[0] || {}).costCny - (100 * 30 / 94) / 30) < 1e-9 && Math.abs((ownerFixed.days['2026-12-18'].scheduledBlocks[0] || {}).costCny - (100 * 30 / 94) / 30) < 1e-9 && Math.abs(ownerFixed.totalAllocationCny - 100) < 1e-9 && Math.abs(ownerFixedSum - 100) < 1e-9, JSON.stringify({ windows: ownerFixed.plans[0].windows, sum: ownerFixedSum, dec17: ownerFixedDec17 }));
+const cfgAnchor = createConfigState({}, path.join(root, 'home-anchor-cfg'));
+const anchorOmittedCheck = validateField('fundingPlans', [ownerFixedPlan]);
+check('fundingPlans omits refreshAnchorDay when absent', anchorOmittedCheck.ok === true && !('refreshAnchorDay' in anchorOmittedCheck.value[0]));
+const badAnchorValues = [['zero', 0], ['above 31', 32], ['negative', -1], ['fraction', 1.5], ['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY], ['string abc', 'abc'], ['boolean true', true], ['object', {}]];
+for (const [label, value] of badAnchorValues) {
+  cfgAnchor.set('fundingPlans', [anchorPlanBase]);
+  const anchorSnapshot = JSON.stringify(cfgAnchor.config.fundingPlans);
+  check('fundingPlans rejects refreshAnchorDay ' + label, validateField('fundingPlans', [{ ...anchorPlanBase, refreshAnchorDay: value }]).ok === false && cfgAnchor.set('fundingPlans', [{ ...anchorPlanBase, refreshAnchorDay: value }]).ok === false && JSON.stringify(cfgAnchor.config.fundingPlans) === anchorSnapshot);
+}
+for (const value of [1, 19, 31]) {
+  const anchorChecked = validateField('fundingPlans', [{ ...anchorPlanBase, refreshAnchorDay: value }]);
+  const anchorSet = cfgAnchor.set('fundingPlans', [{ ...anchorPlanBase, refreshAnchorDay: value }]);
+  check('fundingPlans accepts and normalizes refreshAnchorDay ' + value, anchorChecked.ok === true && anchorChecked.value[0].refreshAnchorDay === value && anchorSet.ok === true && cfgAnchor.config.fundingPlans[0].refreshAnchorDay === value);
+}
+// New accounting model fixtures: window cash base A_w, branch-A scaling, mixed segments and cash variance (synthetic example-* only).
+const blockCostOn = (fund, day) => (((fund.days || {})[day] || {}).scheduledBlocks || []).reduce((sum, block) => sum + (block.costCny || 0), 0);
+const accountingNear = (a, b, tolerance = 1e-9) => Math.abs(a - b) < tolerance;
+const singleSegmentPlan = { name: 'Example Single Segment', price: 100, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, providerPrefixes: ['example-single-provider'], modelPrefixes: ['example-single-model'], segments: [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 220 / 1350, windowQuotaCny: 450 }] };
+const singleSegmentA = 450 * 220 / 1350;
+const singleSegmentEvents = (costCny, id) => [{ id, day: '2026-12-10', timestamp: Date.parse('2026-12-10T12:00:00+08:00'), provider: 'example-single-provider', model: 'example-single-model', costCny }];
+const singleFull = computeFundingAmortization({ plans: [singleSegmentPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-31', events: singleSegmentEvents(450, 'example-single-full') });
+const singlePartial = computeFundingAmortization({ plans: [singleSegmentPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-31', events: singleSegmentEvents(180, 'example-single-partial') });
+const singleUnused = computeFundingAmortization({ plans: [singleSegmentPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-31' });
+const singleBeforeEnd = computeFundingAmortization({ plans: [singleSegmentPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-15', events: singleSegmentEvents(450, 'example-single-open') });
+check('single-segment A=Q*r is fully written off when panel usage fills the quota', accountingNear(singleFull.totalAllocationCny, singleSegmentA) && accountingNear(singleFull.plans[0].allocationCny, singleSegmentA) && accountingNear(singleFull.totalSelfAmortizedCny, singleSegmentA) && singleFull.totalScheduledCny === 0 && blockCostOn(singleFull, '2026-12-30') === 0 && accountingNear(singleFull.plans[0].cashVarianceCny, 100 - singleSegmentA), JSON.stringify({ summary: singleFull.plans[0], days: singleFull.days }));
+check('single-segment partial usage 180 scales self to 29.333333 and schedules 44', accountingNear(singlePartial.totalAllocationCny, singleSegmentA) && accountingNear(singlePartial.totalSelfAmortizedCny, 180 * 220 / 1350) && accountingNear(singlePartial.totalScheduledCny, singleSegmentA - 180 * 220 / 1350) && scheduledSpreadOk(singlePartial, 'Example Single Segment', '2026-12-01', '2026-12-30', singleSegmentA - 180 * 220 / 1350) && accountingNear(blockCostOn(singlePartial, '2026-12-30'), 44 / 30) && accountingNear(singlePartial.plans[0].cashVarianceCny, 100 - singleSegmentA), JSON.stringify({ summary: singlePartial.plans[0], days: singlePartial.days }));
+check('single-segment unused quota schedules the full A=73.333333', accountingNear(singleUnused.totalAllocationCny, singleSegmentA) && singleUnused.totalSelfAmortizedCny === 0 && accountingNear(singleUnused.totalScheduledCny, singleSegmentA) && scheduledSpreadOk(singleUnused, 'Example Single Segment', '2026-12-01', '2026-12-30', singleSegmentA) && accountingNear(blockCostOn(singleUnused, '2026-12-30'), singleSegmentA / 30), JSON.stringify({ summary: singleUnused.plans[0], days: singleUnused.days }));
+check('single-segment window before wEnd schedules nothing', accountingNear(singleBeforeEnd.totalAllocationCny, singleSegmentA) && accountingNear(singleBeforeEnd.totalSelfAmortizedCny, singleSegmentA) && singleBeforeEnd.totalScheduledCny === 0 && blockCostOn(singleBeforeEnd, '2026-12-30') === 0 && Object.values(singleBeforeEnd.days).every((day) => (day.scheduledBlocks || []).length === 0), JSON.stringify({ summary: singleBeforeEnd.plans[0], days: singleBeforeEnd.days }));
+const w1R1 = 110 / 600; const w1R2 = 220 / 1350;
+const w1Segments = [
+  { startAt: '2026-11-18T00:00:00+08:00', endAt: '2026-12-16T18:52:55+08:00', discountFactor: w1R1, windowQuotaCny: 200 },
+  { startAt: '2026-12-16T18:52:55+08:00', endAt: '2027-02-20T00:00:00+08:00', discountFactor: w1R2, windowQuotaCny: 450 },
+];
+const w1Plan = { name: 'Example W1 Token Plan', price: 194.54, currency: 'CNY', startAt: '2026-11-18', endAt: '2027-02-19', refreshDays: 30, refreshAnchorDay: 19, providerPrefixes: ['example-w1-provider'], modelPrefixes: ['example-w1-model'], segments: w1Segments };
+const w1StartMs = Date.parse('2026-11-18T00:00:00+08:00'); const w1EndExclMs = Date.parse('2026-12-19T00:00:00+08:00'); const w1BoundaryMs = Date.parse('2026-12-16T18:52:55+08:00');
+const w1A = 200 * w1R1 + Math.max(0, 450 - 200) * ((w1EndExclMs - w1BoundaryMs) / (w1EndExclMs - w1StartMs)) * w1R2;
+const w1ExpectedAllocation = w1A + 450 * w1R2 + 450 * w1R2;
+const w1Event = (id, day, costCny) => ({ id, day, timestamp: Date.parse(day + 'T12:00:00+08:00'), provider: 'example-w1-provider', model: 'example-w1-model', costCny });
+const w1NoEvents = computeFundingAmortization({ plans: [w1Plan], days: [], cnyPerUsd: 7.2, today: '2027-02-20' });
+const w1Full = computeFundingAmortization({ plans: [w1Plan], days: [], cnyPerUsd: 7.2, today: '2027-02-20', events: [w1Event('example-w1-full-a', '2026-12-01', 200), w1Event('example-w1-full-b', '2026-12-17', 450)] });
+const w1OldSegFull = computeFundingAmortization({ plans: [w1Plan], days: [], cnyPerUsd: 7.2, today: '2027-02-20', events: [w1Event('example-w1-old-full', '2026-12-01', 200)] });
+check('W1 mixed window A_w is 39.575361 and both segments unused schedules 39.575361 on 12-18', accountingNear(w1A, 39.575361, 1e-6) && accountingNear(w1NoEvents.plans[0].allocationCny, w1ExpectedAllocation) && accountingNear(w1NoEvents.totalAllocationCny, w1ExpectedAllocation) && accountingNear(w1NoEvents.plans[0].cashVarianceCny, 194.54 - w1ExpectedAllocation) && accountingNear(w1NoEvents.totalCashVarianceCny, 194.54 - w1ExpectedAllocation) && accountingNear(w1NoEvents.plans[0].cashVarianceCny, 8.297972, 1e-6) && accountingNear(w1NoEvents.plans[0].allocationCny, 186.242028, 1e-6) && w1NoEvents.plans[0].windows === 4 && scheduledSpreadOk(w1NoEvents, 'Example W1 Token Plan', '2026-11-18', '2026-12-18', w1A) && scheduledSpreadOk(w1NoEvents, 'Example W1 Token Plan', '2026-12-19', '2027-01-18', 450 * w1R2) && scheduledSpreadOk(w1NoEvents, 'Example W1 Token Plan', '2027-01-19', '2027-02-18', 450 * w1R2) && accountingNear(blockCostOn(w1NoEvents, '2026-12-18'), w1A / 31) && accountingNear(blockCostOn(w1NoEvents, '2026-12-19'), 450 * w1R2 / 31) && blockCostOn(w1NoEvents, '2027-02-19') === 0 && accountingNear(w1NoEvents.totalScheduledCny, w1ExpectedAllocation), JSON.stringify({ summary: w1NoEvents.plans[0], days: w1NoEvents.days }));
+check('W1 both segments fully used leaves no scheduled block', blockCostOn(w1Full, '2026-12-18') === 0 && accountingNear(w1Full.totalSelfAmortizedCny, 200 * w1R1 + 450 * w1R2) && accountingNear(w1Full.plans[0].allocationCny, w1ExpectedAllocation), JSON.stringify({ summary: w1Full.plans[0], days: w1Full.days }));
+check('W1 old segment full with unused supplemental quota schedules 2.908695 on 12-18', scheduledSpreadOk(w1OldSegFull, 'Example W1 Token Plan', '2026-11-18', '2026-12-18', w1A - 200 * w1R1) && accountingNear(blockCostOn(w1OldSegFull, '2026-12-18'), (w1A - 200 * w1R1) / 31) && accountingNear(w1A - 200 * w1R1, 2.908695, 1e-6) && accountingNear(w1OldSegFull.totalSelfAmortizedCny, 200 * w1R1) && accountingNear(w1OldSegFull.totalScheduledCny, w1ExpectedAllocation - 200 * w1R1) && blockCostOn(w1OldSegFull, '2027-02-19') === 0, JSON.stringify({ summary: w1OldSegFull.plans[0], days: w1OldSegFull.days }));
+const w1BranchEvents = [w1Event('example-w1-branch-a', '2026-12-01', 30), w1Event('example-w1-branch-b', '2026-12-17', 60)];
+const w1RawA = 30 * w1R1; const w1RawB = 60 * w1R2; const w1RawSum = w1RawA + w1RawB;
+const w1P100 = computeFundingAmortization({ plans: [{ ...w1Plan, windowUsedPct: { '2026-11-18': 100 } }], days: [], cnyPerUsd: 7.2, today: '2027-02-20', events: w1BranchEvents });
+const w1P40 = computeFundingAmortization({ plans: [{ ...w1Plan, windowUsedPct: { '2026-11-18': 40 } }], days: [], cnyPerUsd: 7.2, today: '2027-02-20', events: w1BranchEvents });
+const w1P0 = computeFundingAmortization({ plans: [{ ...w1Plan, windowUsedPct: { '2026-11-18': 0 } }], days: [], cnyPerUsd: 7.2, today: '2027-02-20', events: w1BranchEvents });
+const w1BranchCost = (fund, day) => (((fund.days[day] || {}).amortizedModels || [])[0] || {}).costCny || 0;
+check('branch A p=100 sets self=A_w, schedules zero and preserves rawSelf r1:r2 ratio', w1P100.plans[0].usedPctSources.includes('discount-rate') && w1P100.plans[0].usedPctSources.includes('window') && accountingNear(w1P100.totalSelfAmortizedCny, w1A) && blockCostOn(w1P100, '2026-12-18') === 0 && accountingNear(w1BranchCost(w1P100, '2026-12-01'), w1RawA * (w1A / w1RawSum)) && accountingNear(w1BranchCost(w1P100, '2026-12-17'), w1RawB * (w1A / w1RawSum)) && accountingNear(w1BranchCost(w1P100, '2026-12-01') / w1BranchCost(w1P100, '2026-12-17'), w1RawA / w1RawB), JSON.stringify({ summary: w1P100.plans[0], days: w1P100.days }));
+check('branch A p=40 sets self=A_w*0.4 and schedules A_w*0.6', w1P40.plans[0].usedPctSources.includes('discount-rate') && w1P40.plans[0].usedPctSources.includes('window') && accountingNear(w1P40.totalSelfAmortizedCny, w1A * 0.4) && scheduledSpreadOk(w1P40, 'Example W1 Token Plan', '2026-11-18', '2026-12-18', w1A * 0.6) && accountingNear(blockCostOn(w1P40, '2026-12-18'), w1A * 0.6 / 31) && accountingNear(w1BranchCost(w1P40, '2026-12-01'), w1RawA * (w1A * 0.4 / w1RawSum)) && accountingNear(w1BranchCost(w1P40, '2026-12-17'), w1RawB * (w1A * 0.4 / w1RawSum)), JSON.stringify({ summary: w1P40.plans[0], days: w1P40.days }));
+check('branch A p=0 sets self=0 and schedules A_w', w1P0.plans[0].usedPctSources.includes('discount-rate') && w1P0.plans[0].usedPctSources.includes('window') && w1P0.totalSelfAmortizedCny === 0 && scheduledSpreadOk(w1P0, 'Example W1 Token Plan', '2026-11-18', '2026-12-18', w1A) && scheduledSpreadOk(w1P0, 'Example W1 Token Plan', '2026-12-19', '2027-01-18', 450 * w1R2) && scheduledSpreadOk(w1P0, 'Example W1 Token Plan', '2027-01-19', '2027-02-18', 450 * w1R2) && accountingNear(blockCostOn(w1P0, '2026-12-18'), w1A / 31) && accountingNear(w1P0.totalScheduledCny, w1A + 450 * w1R2 + 450 * w1R2), JSON.stringify({ summary: w1P0.plans[0], days: w1P0.days }));
+const tailPlan = { name: 'Example Tail Plan', price: 300, currency: 'CNY', startAt: '2026-01-10', endAt: '2026-03-09', refreshDays: 30, refreshAnchorDay: 19, providerPrefixes: ['example-tail-provider'], modelPrefixes: ['example-tail-model'], segments: [{ startAt: '2026-01-10T00:00:00+08:00', endAt: '2026-03-10T00:00:00+08:00', discountFactor: 0.5, windowQuotaCny: 280 }] };
+const tailFund = computeFundingAmortization({ plans: [tailPlan], days: [], cnyPerUsd: 7.2, today: '2026-04-01' });
+check('anchored non-single-day truncated tail window prorates A by span/naturalSpan', tailFund.plans[0].windows === 2 && accountingNear(tailFund.plans[0].allocationCny, 235) && scheduledSpreadOk(tailFund, 'Example Tail Plan', '2026-01-10', '2026-02-18', 140) && scheduledSpreadOk(tailFund, 'Example Tail Plan', '2026-02-19', '2026-03-09', 95) && accountingNear(blockCostOn(tailFund, '2026-02-18'), 140 / 40) && accountingNear(blockCostOn(tailFund, '2026-03-09'), 95 / 19) && blockCostOn(tailFund, '2026-03-18') === 0 && accountingNear(tailFund.totalScheduledCny, 235) && accountingNear(tailFund.plans[0].cashVarianceCny, 65) && accountingNear(tailFund.totalCashVarianceCny, 65), JSON.stringify({ summary: tailFund.plans[0], days: tailFund.days }));
+const secondLevelPlan = { name: 'Example Second Level', price: 150, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, providerPrefixes: ['example-level-provider'], modelPrefixes: ['example-level-model'], quotaTotal: 500, quotaValueCny: 0.4, discountFactor: 0.5 };
+const secondLevelFund = computeFundingAmortization({ plans: [secondLevelPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-31' });
+check('discountFactor A falls back to quotaTotal*quotaValueCny*discountFactor before price', accountingNear(secondLevelFund.totalAllocationCny, 100) && accountingNear(secondLevelFund.plans[0].allocationCny, 100) && accountingNear(secondLevelFund.totalScheduledCny, 100) && scheduledSpreadOk(secondLevelFund, 'Example Second Level', '2026-12-01', '2026-12-30', 100) && accountingNear(blockCostOn(secondLevelFund, '2026-12-30'), 100 / 30) && accountingNear(secondLevelFund.plans[0].cashVarianceCny, 50) && accountingNear(secondLevelFund.totalCashVarianceCny, 50), JSON.stringify({ summary: secondLevelFund.plans[0], days: secondLevelFund.days }));
+const thirdLevelPlan = { name: 'Example Third Level', price: 120, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-10', refreshDays: 4, providerPrefixes: ['example-level-provider'], modelPrefixes: ['example-level-model'], discountFactor: 0.5 };
+const thirdLevelFund = computeFundingAmortization({ plans: [thirdLevelPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-31' });
+check('discountFactor A falls back to price*span/dayCount per window', accountingNear(thirdLevelFund.plans[0].allocationCny, 120) && scheduledSpreadOk(thirdLevelFund, 'Example Third Level', '2026-12-01', '2026-12-04', 48) && scheduledSpreadOk(thirdLevelFund, 'Example Third Level', '2026-12-05', '2026-12-08', 48) && scheduledSpreadOk(thirdLevelFund, 'Example Third Level', '2026-12-09', '2026-12-10', 24) && accountingNear(blockCostOn(thirdLevelFund, '2026-12-04'), 12) && accountingNear(blockCostOn(thirdLevelFund, '2026-12-08'), 12) && accountingNear(blockCostOn(thirdLevelFund, '2026-12-10'), 12) && accountingNear(thirdLevelFund.totalScheduledCny, 120) && accountingNear(thirdLevelFund.plans[0].cashVarianceCny, 0) && accountingNear(thirdLevelFund.totalCashVarianceCny, 0), JSON.stringify({ summary: thirdLevelFund.plans[0], days: thirdLevelFund.days }));
+const windowQuotaValidPlan = { name: 'Example Quota Plan', price: 100, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-30', refreshDays: 30, providerPrefixes: ['example-quota-provider'], modelPrefixes: ['example-quota-model'], segments: [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.5, windowQuotaCny: 200 }] };
+const cfgWindowQuota = createConfigState({}, path.join(root, 'home-window-quota-cfg'));
+const quotaSetValid = cfgWindowQuota.set('fundingPlans', [windowQuotaValidPlan]);
+const quotaOmittedCheck = validateField('fundingPlans', [{ ...windowQuotaValidPlan, segments: [{ startAt: '2026-12-01T00:00:00+08:00', endAt: '2026-12-31T00:00:00+08:00', discountFactor: 0.5 }] }]);
+check('fundingPlans accepts positive segment windowQuotaCny and optional omission', quotaSetValid.ok === true && cfgWindowQuota.config.fundingPlans[0].segments[0].windowQuotaCny === 200 && quotaOmittedCheck.ok === true && !('windowQuotaCny' in quotaOmittedCheck.value[0].segments[0]), JSON.stringify({ config: cfgWindowQuota.config.fundingPlans[0], omitted: quotaOmittedCheck }));
+const quotaSnapshot = JSON.stringify(cfgWindowQuota.config.fundingPlans);
+const badWindowQuotaValues = [['null', null], ['zero', 0], ['negative', -10], ['NaN', Number.NaN], ['Infinity', Number.POSITIVE_INFINITY], ['numeric string', '200'], ['boolean true', true]];
+for (const [label, value] of badWindowQuotaValues) {
+  const badQuotaPlan = { ...windowQuotaValidPlan, segments: [{ ...windowQuotaValidPlan.segments[0], windowQuotaCny: value }] };
+  check('fundingPlans rejects segment windowQuotaCny ' + label, validateField('fundingPlans', [badQuotaPlan]).ok === false && cfgWindowQuota.set('fundingPlans', [badQuotaPlan]).ok === false && JSON.stringify(cfgWindowQuota.config.fundingPlans) === quotaSnapshot);
+}
+const spreadPlan7 = { name: 'Example Spread 7d', price: 27.54, currency: 'CNY', startAt: '2026-12-01', endAt: '2026-12-07', refreshDays: 7, providerPrefixes: ['example-spread-provider'], modelPrefixes: ['example-spread-model'] };
+const spread7 = computeFundingAmortization({ plans: [spreadPlan7], days: [], cnyPerUsd: 7.2, today: '2026-12-31' });
+check('7-day window spreads scheduled across all zero-call days with remainder on window end', scheduledSpreadOk(spread7, 'Example Spread 7d', '2026-12-01', '2026-12-07', 27.54) && (spread7.days['2026-12-07'].scheduledBlocks || []).length === 1 && (spread7.days['2026-12-01'].scheduledBlocks || []).length === 1 && accountingNear(scheduledBlockSum(spread7, 'Example Spread 7d'), 27.54) && accountingNear(spread7.totalScheduledCny, 27.54), JSON.stringify({ days: spread7.days }));
+const spreadOpen = computeFundingAmortization({ plans: [spreadPlan7], days: [], cnyPerUsd: 7.2, today: '2026-12-03' });
+check('open window produces no scheduled blocks before rotation', spreadOpen.totalScheduledCny === 0 && Object.values(spreadOpen.days || {}).every((bucket) => (bucket.scheduledBlocks || []).length === 0));
+const multiPlanA = { ...spreadPlan7, name: 'Example Multi A', price: 7, endAt: '2026-12-03' };
+const multiPlanB = { ...spreadPlan7, name: 'Example Multi B', price: 14, endAt: '2026-12-03' };
+const multiSpread = computeFundingAmortization({ plans: [multiPlanA, multiPlanB], days: [], cnyPerUsd: 7.2, today: '2026-12-31' });
+const spreadMultiDay = multiSpread.days['2026-12-03'] || {};
+check('multiple closed plans on same day each add one scheduled block and sum daily recognition', (spreadMultiDay.scheduledBlocks || []).length === 2 && accountingNear(spreadMultiDay.amortizedScheduledCny, (spreadMultiDay.scheduledBlocks || []).reduce((n, b) => n + (b.costCny || 0), 0)) && accountingNear(multiSpread.totalScheduledCny, 21), JSON.stringify(spreadMultiDay));
+const singleSpanPlan = { ...spreadPlan7, name: 'Example Single Span', price: 5, endAt: '2026-12-01', refreshDays: 1 };
+const singleSpan = computeFundingAmortization({ plans: [singleSpanPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-02' });
+const singleBlock = ((singleSpan.days['2026-12-01'] || {}).scheduledBlocks || [])[0] || {};
+check('single-day window keeps full scheduled block with window metadata', accountingNear(singleBlock.costCny, 5) && singleBlock.windowStart === '2026-12-01' && singleBlock.windowEnd === '2026-12-01' && singleBlock.windowSpan === 1 && accountingNear(singleBlock.windowScheduledCny, 5) && accountingNear(singleSpan.totalScheduledCny, 5), JSON.stringify(singleBlock));
 fs.rmSync(root, { recursive: true, force: true });
 console.log('RESULT budget-officer test: pass=' + pass + ' fail=' + fail);
 if (fail > 0) process.exit(1);

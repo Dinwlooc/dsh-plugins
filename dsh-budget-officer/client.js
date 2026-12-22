@@ -272,7 +272,10 @@ window.__ModuleLoader__.load({
       '.bo-dna-seg{width:100%;min-height:0;transition:filter .15s ease;}',
       '.bo-dna-seg:hover{filter:brightness(1.25);}',
       '.bo-dna-legend{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:4px;}',
-      '.bo-dna-legend-item{display:inline-flex;align-items:center;gap:4px;font-size:9px;color:var(--dsw-alias-label-secondary);}',
+      '.bo-dna-legend-item{appearance:none;display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;padding:0;font:inherit;font-size:9px;color:var(--dsw-alias-label-secondary);cursor:pointer;}',
+      'span.bo-dna-legend-item{cursor:default;}',
+      '.bo-dna-legend-item:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f7cff);outline-offset:2px;border-radius:3px;}',
+      '.bo-dna-legend-item.is-hidden{opacity:.42;text-decoration:line-through;}',
       '.bo-dna-band{min-width:3px;height:100%;cursor:default;transition:filter .15s ease;}',
       '.bo-dna-band:hover{filter:brightness(1.2);}',
       '.bo-dna-row{display:flex;align-items:center;gap:7px;font-size:11px;padding:4px 6px;border-radius:8px;}',
@@ -363,14 +366,16 @@ window.__ModuleLoader__.load({
       'chart.caliberAmortized': '核销口径',
       'chart.hideScheduled': '隐藏核销块',
       'chart.showScheduled': '显示核销块',
-      'chart.amortizedHint': '核销口径：命中套餐的模型费用按折扣率实时缩放；斜纹块是轮替日补记的已按期核销（含他人使用与未用完额度），以及还没标定时当前周期按“周期内已消耗的额度都算你的”算出的假设自用金额；隐藏后只保留真实自用部分。',
+      'chart.amortizedHint': '核销口径：命中套餐的模型费用按折扣率实时缩放；斜纹块是窗口结束后按窗口各日（含零调用日）均分的已按期核销（含他人使用与未用完额度），以及还没标定时当前周期按“周期内已消耗的额度都算你的”算出的假设自用金额；隐藏后只保留真实自用部分。',
       'chart.scheduledLabel': '已按期核销 · {plan}',
+      'chart.scheduledWindow': ' · 窗口 {start}..{end} 均分（整窗 {total} / {span}天）',
       'chart.scheduledLegend': '已按期核销（含他人使用与未用完额度）',
       'chart.assumedLabel': '假设自用 · {model}',
       'chart.assumedLegend': '假设自用（未标定）',
       'funding.title': '资金核销口径',
       'funding.cardShared': '共用套餐',
       'funding.refreshHour': '轮替时刻（本地小时，0-23）',
+      'funding.refreshAnchorDay': '月历刷新日（每月第几天重置，1-31，可留空）',
       'funding.calibrated': '额度标定',
       'funding.quotaTotal': '额度总量',
       'funding.quotaValueCny': '每额度计费值(CNY)',
@@ -389,13 +394,13 @@ window.__ModuleLoader__.load({
       'funding.discountRate': '折扣率核销',
       'funding.discountFactor': '单段折扣因子（0-1）',
       'funding.segments': '分段折扣 JSON',
-      'funding.segmentsHint': '数组 [{startAt,endAt,discountFactor}]，ISO8601 显式时区，半开区间 [startAt,endAt)，与单段折扣因子互斥。',
+      'funding.segmentsHint': '数组 [{startAt,endAt,discountFactor,windowQuotaCny?}]，ISO8601 显式时区，半开区间 [startAt,endAt)，windowQuotaCny 为可选正数（段完整月额度面值），与单段折扣因子互斥。',
       'funding.invalidSegments': '分段折扣必须是合法的 JSON 数组。',
       'funding.invalidDiscountFactor': '折扣因子必须是大于 0 且不超过 1 的数字。',
       'funding.windowPct': '按窗口',
       'funding.configured': '已配置 {n} 个套餐',
       'funding.unconfigured': '未配置（可选口径，不作为权威参考）',
-      'funding.guide': '资金核销按套餐实购价、起止日期与刷新周期分摊到每个窗口；轮替当天把整窗分摊额（含他人使用与未用完额度）记为“已按期核销”块。自用占比可由按窗口覆写或“探测标定”测得；还没标定时，只有当前周期参与假设核销：把该周期已消耗的额度都视为你所用，以“周期分摊额 × 已消耗比例”得到假设自用金额，只作展示，不编造真实占比，也不计入已核销实额。',
+      'funding.guide': '资金核销按套餐实购价、起止日期与刷新周期分摊到每个窗口；窗口结束后把剩余分摊额（含他人使用与未用完额度）均分到窗口各自然日（含零调用日）记为“已按期核销”块，总额守恒。自用占比可由按窗口覆写或“探测标定”测得；还没标定时，只有当前周期参与假设核销：把该周期已消耗的额度都视为你所用，以“周期分摊额 × 已消耗比例”得到假设自用金额，只作展示，不编造真实占比，也不计入已核销实额。',
       'funding.edit': '编辑配置',
       'funding.close': '收起配置',
       'funding.save': '保存并重新计算',
@@ -404,6 +409,7 @@ window.__ModuleLoader__.load({
       'funding.totalAllocation': '套餐分摊总额',
       'funding.used': '自用核销',
       'funding.scheduled': '已按期核销',
+      'funding.cashVariance': '实付与窗口折算差',
       'funding.planBrief': '{price} {currency} · 每 {refresh} 天刷新{shared}',
       'funding.sharedSuffix': ' · 共用',
       'funding.planPercent': '自用 {used} / 折扣率 {discount}',
@@ -614,14 +620,16 @@ window.__ModuleLoader__.load({
       'chart.caliberAmortized': 'Amortization caliber',
       'chart.hideScheduled': 'Hide scheduled blocks',
       'chart.showScheduled': 'Show scheduled blocks',
-      'chart.amortizedHint': 'Amortization caliber: matched model costs scale in real time by plan discount; striped blocks are rotation-day scheduled recognition (others\' usage and unused quota) plus, before calibration, the current-window assumed self-use amount under “everything consumed this window is yours”; hide them to keep real self-use only.',
+      'chart.amortizedHint': 'Amortization caliber: matched model costs scale in real time by plan discount; striped blocks are scheduled recognition (others\' usage and unused quota) spread evenly across all calendar days of each closed window (including zero-call days), plus, before calibration, the current-window assumed self-use amount under “everything consumed this window is yours”; hide them to keep real self-use only.',
       'chart.scheduledLabel': 'Scheduled recognition · {plan}',
+      'chart.scheduledWindow': ' · spread over {start}..{end} (window total {total} / {span} days)',
       'chart.scheduledLegend': 'Scheduled recognition (others\' usage and unused quota)',
       'chart.assumedLabel': 'Assumed self-use · {model}',
       'chart.assumedLegend': 'Assumed self-use (not calibrated)',
       'funding.title': 'Funding amortization',
       'funding.cardShared': 'Shared plan',
       'funding.refreshHour': 'Rotation hour (local 0-23)',
+      'funding.refreshAnchorDay': 'Monthly refresh day (day of month 1-31, optional)',
       'funding.calibrated': 'Quota calibrated',
       'funding.quotaTotal': 'Quota total',
       'funding.quotaValueCny': 'Value per quota (CNY)',
@@ -640,13 +648,13 @@ window.__ModuleLoader__.load({
       'funding.discountRate': 'Discount rate',
       'funding.discountFactor': 'Discount factor (0-1)',
       'funding.segments': 'Discount segments JSON',
-      'funding.segmentsHint': 'Array [{startAt,endAt,discountFactor}] with explicit ISO8601 timezone offsets and half-open [startAt,endAt) intervals; mutually exclusive with discountFactor.',
+      'funding.segmentsHint': 'Array [{startAt,endAt,discountFactor,windowQuotaCny?}] with explicit ISO8601 timezone offsets and half-open [startAt,endAt) intervals; windowQuotaCny is an optional positive full-month quota face value; mutually exclusive with discountFactor.',
       'funding.invalidSegments': 'Discount segments must be a valid JSON array.',
       'funding.invalidDiscountFactor': 'Discount factor must be a number greater than 0 and at most 1.',
       'funding.windowPct': 'per-window',
       'funding.configured': '{n} plan(s) configured',
       'funding.unconfigured': 'not configured (optional caliber, not authoritative)',
-      'funding.guide': 'Funding amortization spreads each plan price across refresh windows; on the rotation day the whole window allocation is booked as a scheduled recognition block (covering others\' usage and unused quota). Self-use percentage comes from per-window overrides or a calibration probe; before calibration only the current window participates in assumed amortization: treating consumed quota as all yours, the window allocation × consumed ratio is shown as an assumed self-use amount, without fabricating a real percentage or booking it as real self-use.',
+      'funding.guide': 'Funding amortization spreads each plan price across refresh windows; after a window closes, the remaining allocation (covering others\' usage and unused quota) is spread evenly across all calendar days of the window (including zero-call days) as scheduled recognition blocks, conserving the window total. Self-use percentage comes from per-window overrides or a calibration probe; before calibration only the current window participates in assumed amortization: treating consumed quota as all yours, the window allocation × consumed ratio is shown as an assumed self-use amount, without fabricating a real percentage or booking it as real self-use.',
       'funding.edit': 'Edit config',
       'funding.close': 'Close config',
       'funding.save': 'Save and recompute',
@@ -655,6 +663,7 @@ window.__ModuleLoader__.load({
       'funding.totalAllocation': 'Total plan allocation',
       'funding.used': 'Self amortized',
       'funding.scheduled': 'Scheduled recognized',
+      'funding.cashVariance': 'Paid vs window-basis difference',
       'funding.planBrief': '{price} {currency} · refresh every {refresh}d{shared}',
       'funding.sharedSuffix': ' · shared',
       'funding.planPercent': 'self-use {used} / discount {discount}',
@@ -1223,7 +1232,7 @@ window.__ModuleLoader__.load({
       return Number(value) || 0;
     }
     function emptyFundingCard() {
-      return { name: '', price: '', currency: 'CNY', startAt: '', endAt: '', cycleDays: '30', refreshDays: '7', refreshHour: '', shared: false, windowUsedPct: '', quotaTotal: '', quotaValueCny: '', discountFactor: '', segments: '', providerPrefixes: '', modelPrefixes: '', note: '' };
+      return { name: '', price: '', currency: 'CNY', startAt: '', endAt: '', cycleDays: '30', refreshDays: '7', refreshHour: '', refreshAnchorDay: '', shared: false, windowUsedPct: '', quotaTotal: '', quotaValueCny: '', discountFactor: '', segments: '', providerPrefixes: '', modelPrefixes: '', note: '' };
     }
     function fundingPlansToCards(plans) {
       const list = Array.isArray(plans) ? plans : [];
@@ -1236,6 +1245,7 @@ window.__ModuleLoader__.load({
         cycleDays: plan.cycleDays !== undefined && plan.cycleDays !== null ? String(plan.cycleDays) : '',
         refreshDays: plan.refreshDays !== undefined && plan.refreshDays !== null ? String(plan.refreshDays) : '',
         refreshHour: plan.refreshHour !== undefined && plan.refreshHour !== null ? String(plan.refreshHour) : '',
+        refreshAnchorDay: plan.refreshAnchorDay !== undefined && plan.refreshAnchorDay !== null ? String(plan.refreshAnchorDay) : '',
         shared: plan.shared === true,
         windowUsedPct: plan.windowUsedPct && typeof plan.windowUsedPct === 'object' && Object.keys(plan.windowUsedPct).length ? JSON.stringify(plan.windowUsedPct) : '',
         quotaTotal: plan.quotaTotal !== undefined && plan.quotaTotal !== null ? String(plan.quotaTotal) : '',
@@ -1273,6 +1283,8 @@ window.__ModuleLoader__.load({
           providerPrefixes: splitFundingList(card.providerPrefixes),
           modelPrefixes: splitFundingList(card.modelPrefixes)
         };
+        const rawRefreshAnchorDay = card.refreshAnchorDay === null || card.refreshAnchorDay === undefined ? '' : String(card.refreshAnchorDay).trim();
+        if (rawRefreshAnchorDay !== '') plan.refreshAnchorDay = Number(rawRefreshAnchorDay);
         const rawDiscountFactor = card.discountFactor === null || card.discountFactor === undefined ? '' : String(card.discountFactor).trim();
         if (rawDiscountFactor !== '') {
           const discountFactor = Number(rawDiscountFactor);
@@ -1378,8 +1390,16 @@ window.__ModuleLoader__.load({
       const [view, setView] = react.useState('dna');
       const [caliber, setCaliber] = react.useState('ledger');
       const [showScheduled, setShowScheduled] = react.useState(true);
+      const [hiddenModels, setHiddenModels] = react.useState([]);
       const list = Array.isArray(daily) ? daily : [];
       if (list.length === 0) return null;
+      const hiddenSet = new Set(Array.isArray(hiddenModels) ? hiddenModels : []);
+      const toggleModel = (label) => {
+        setHiddenModels((previous) => {
+          const prevList = Array.isArray(previous) ? previous : [];
+          return prevList.includes(label) ? prevList.filter((item) => item !== label) : [...prevList, label];
+        });
+      };
       const hasAmortized = list.some((d) => d.amortizedTotalCny !== undefined || (Array.isArray(d.amortizedModels) && d.amortizedModels.length > 0) || (Array.isArray(d.scheduledBlocks) && d.scheduledBlocks.length > 0) || (Array.isArray(d.assumedModels) && d.assumedModels.length > 0) || (Number(d.assumedSelfCny) || 0) > 0);
       const amortized = hasAmortized && caliber === 'amortized';
       const modelLabels = [];
@@ -1419,18 +1439,31 @@ window.__ModuleLoader__.load({
           for (const m of assumedRows) segs.push({ label: fmt(t('chart.assumedLabel'), { model: m.label }), cost: m.cost, color: MODEL_FALLBACK_COLOR, virtual: true, assumed: true });
           for (const block of (Array.isArray(d.scheduledBlocks) ? d.scheduledBlocks : [])) {
             const cost = Number(block && block.costCny) || 0;
-            if (cost > 0) segs.push({ label: fmt(t('chart.scheduledLabel'), { plan: (block && block.planName) || '' }), cost, color: MODEL_FALLBACK_COLOR, virtual: true });
+            if (cost > 0) {
+              segs.push({
+                label: fmt(t('chart.scheduledLabel'), { plan: (block && block.planName) || '' }),
+                cost,
+                color: MODEL_FALLBACK_COLOR,
+                virtual: true,
+                windowStart: block && block.windowStart,
+                windowEnd: block && block.windowEnd,
+                windowSpan: block && block.windowSpan,
+                windowScheduledCny: block && block.windowScheduledCny,
+              });
+            }
           }
         }
         return segs;
       };
       const segmentsOf = (d) => (amortized ? segmentsOfAmortized(d) : segmentsOfLedger(d));
+      const dna = view === 'dna';
+      const visibleSegmentsOf = (d) => (hiddenSet.size > 0 ? segmentsOf(d).filter((seg) => seg.virtual || !hiddenSet.has(seg.label)) : segmentsOf(d));
       const effectiveTotal = (d) => {
+        if (dna && hiddenSet.size > 0) return visibleSegmentsOf(d).reduce((n, seg) => n + (Number(seg.cost) || 0), 0);
         if (!amortized) return Number(d.cost) || 0;
         return (Number(d.amortizedSelfCny) || 0) + (showScheduled ? ((Number(d.amortizedScheduledCny) || 0) + (Number(d.assumedSelfCny) || 0)) : 0);
       };
       const maxDaily = list.reduce((n, d) => Math.max(n, effectiveTotal(d)), 0) || 1;
-      const dna = view === 'dna';
       const legendMap = new Map();
       if (dna) {
         for (const day of list) for (const seg of segmentsOf(day)) if (!seg.virtual && !legendMap.has(seg.label)) legendMap.set(seg.label, seg.color);
@@ -1461,19 +1494,36 @@ window.__ModuleLoader__.load({
         if (!dna) {
           return h('div', { key: i, className: 'bo-chart-bar cost', title: d.day + ' · ' + money(total, 'CNY') + (amortized ? '' : ((d.apiCostCny || 0) > 0 ? ' · API ' + money(d.apiCostCny, 'CNY') : '')) + fundingText, style: { height: height + 'px' } });
         }
-        const segs = segmentsOf(d);
+        const segs = visibleSegmentsOf(d);
         const minSegHeight = segs.length > 0 ? Math.max(1, Math.min(4, Math.floor(height / segs.length))) : 0;
+        const growTotal = segs.reduce((n, s) => n + Math.max(0.01, Number(s.cost) || 0), 0);
+        const growScale = growTotal > 0 && growTotal < 1 ? growTotal : 1;
         const summary = segs.map((s) => s.label + ' ' + money(s.cost, 'CNY')).join(' · ');
         const title = d.day + ' · ' + money(total, 'CNY') + (summary ? ' · ' + summary : '') + fundingText;
         return h('div', { key: i, className: 'bo-chart-bar cost bo-dna-col', title, style: { height: height + 'px' } },
-          segs.map((seg, si) => h('div', { key: si, className: 'bo-dna-seg' + (seg.virtual ? ' virtual' : ''), title: d.day + ' · ' + seg.label + ' ' + money(seg.cost, 'CNY') + (seg.assumed ? ' · ' + t('funding.assumedTag') : ''), style: seg.virtual ? { background: 'repeating-linear-gradient(45deg, rgba(100,116,139,0.9) 0 4px, rgba(148,163,184,0.35) 4px 8px)', flexGrow: String(Math.max(0.01, seg.cost)), minHeight: minSegHeight + 'px' } : { background: seg.color, flexGrow: String(Math.max(0.01, seg.cost)), minHeight: minSegHeight + 'px' } }))
+          segs.map((seg, si) => {
+            const flexGrow = String(Math.max(0.01, Number(seg.cost) || 0) / growScale);
+            const windowHint = seg.virtual && !seg.assumed && Number(seg.windowSpan) > 1 && seg.windowStart && seg.windowEnd
+              ? fmt(t('chart.scheduledWindow'), {
+                  start: seg.windowStart,
+                  end: seg.windowEnd,
+                  total: money(seg.windowScheduledCny !== undefined && seg.windowScheduledCny !== null ? seg.windowScheduledCny : seg.cost * Number(seg.windowSpan), 'CNY'),
+                  span: Number(seg.windowSpan),
+                })
+              : '';
+            return h('div', { key: si, className: 'bo-dna-seg' + (seg.virtual ? ' virtual' : ''), title: d.day + ' · ' + seg.label + ' ' + money(seg.cost, 'CNY') + (seg.assumed ? ' · ' + t('funding.assumedTag') : '') + windowHint, style: seg.virtual ? { background: 'repeating-linear-gradient(45deg, rgba(100,116,139,0.9) 0 4px, rgba(148,163,184,0.35) 4px 8px)', flexGrow, minHeight: minSegHeight + 'px' } : { background: seg.color, flexGrow, minHeight: minSegHeight + 'px' } });
+          })
         );
       }));
       const hasAssumedBlock = amortized && showScheduled && list.some((d) => (Number(d.assumedSelfCny) || 0) > 0);
       const hasScheduledBlock = amortized && showScheduled && list.some((d) => (Array.isArray(d.scheduledBlocks) ? d.scheduledBlocks : []).some((block) => (Number(block && block.costCny) || 0) > 0));
       const assumedSwatch = { background: 'repeating-linear-gradient(45deg, rgba(100,116,139,0.9) 0 4px, rgba(148,163,184,0.35) 4px 8px)' };
       const legend = dna && (legendMap.size > 0 || hasAssumedBlock || hasScheduledBlock) ? h('div', { className: 'bo-dna-legend' },
-        orderLegendLabels([...legendMap.keys()], t).map((label) => { const color = legendMap.get(label); return h('span', { key: label, className: 'bo-dna-legend-item' }, h('span', { className: 'bo-dna-swatch', style: { background: color } }), label); }),
+        orderLegendLabels([...legendMap.keys()], t).map((label) => {
+          const color = legendMap.get(label);
+          const hidden = hiddenSet.has(label);
+          return h('button', { type: 'button', key: label, className: 'bo-dna-legend-item' + (hidden ? ' is-hidden' : ''), 'aria-pressed': hidden ? 'false' : 'true', onClick: () => toggleModel(label) }, h('span', { className: 'bo-dna-swatch', style: { background: color } }), label);
+        }),
         hasAssumedBlock ? h('span', { key: '__assumed', className: 'bo-dna-legend-item' }, h('span', { className: 'bo-dna-swatch', style: assumedSwatch }), t('chart.assumedLegend')) : null,
         hasScheduledBlock ? h('span', { key: '__scheduled', className: 'bo-dna-legend-item' }, h('span', { className: 'bo-dna-swatch', style: assumedSwatch }), t('chart.scheduledLegend')) : null
       ) : null;
@@ -1797,6 +1847,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'bo-int' }, h('span', { className: 'bo-int-name' }, t('funding.used')), h('span', { className: 'bo-int-state on' }, money(funding.totalSelfAmortizedCny || 0, 'CNY'))),
           h('div', { className: 'bo-int' }, h('span', { className: 'bo-int-name' }, t('funding.scheduled')), h('span', { className: 'bo-int-state find' }, money(funding.totalScheduledCny || 0, 'CNY'))),
           (Number(funding.totalAssumedCny) || 0) > 0 ? h('div', { className: 'bo-int' }, h('span', { className: 'bo-int-name' }, t('funding.assumedTotal')), h('span', { className: 'bo-int-state' }, money(funding.totalAssumedCny || 0, 'CNY'))) : null,
+          Math.abs(Number(funding.totalCashVarianceCny) || 0) > 1e-9 ? h('div', { className: 'bo-int' }, h('span', { className: 'bo-int-name' }, t('funding.cashVariance')), h('span', { className: 'bo-int-state' }, money(funding.totalCashVarianceCny, 'CNY'))) : null,
           (funding.plans || []).map((plan, index) => h('div', { className: 'bo-int', key: index },
             h('span', { className: 'bo-int-name' }, plan.name + ' · ' + plan.startAt + ' → ' + plan.endAt),
             h('span', { className: 'bo-int-state' }, fmt(t('funding.planBrief'), { price: plan.price, currency: plan.currency, refresh: plan.refreshDays, shared: plan.shared ? t('funding.sharedSuffix') : '' })),
@@ -1826,6 +1877,7 @@ window.__ModuleLoader__.load({
                 field('funding.endAt', { field: 'endAt', type: 'date' }),
                 field('funding.cycleDays', { field: 'cycleDays', type: 'number', min: '1', step: '1' }),
                 field('funding.refreshDays', { field: 'refreshDays', type: 'number', min: '1', step: '1' }),
+                field('funding.refreshAnchorDay', { field: 'refreshAnchorDay', type: 'number', min: '1', max: '31', step: '1' }),
                 field('funding.refreshHour', { field: 'refreshHour', type: 'number', min: '0', max: '23.99', step: '0.5' }),
                 h('label', { className: 'bo-field' }, h('span', null, t('funding.cardShared')), h('input', { type: 'checkbox', checked: plan.shared === true, onChange: (e) => updateFundingCard(index, 'shared', e.target.checked) })),
                 field('funding.quotaTotal', { field: 'quotaTotal', type: 'number', min: '0', step: '1' }),

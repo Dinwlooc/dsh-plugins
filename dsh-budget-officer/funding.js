@@ -18,6 +18,54 @@ function validDate(value) {
 function dayMs(date) { return Date.parse(date + 'T00:00:00Z'); }
 function addDays(date, n) { return new Date(dayMs(date) + n * 86400000).toISOString().slice(0, 10); }
 function diffDays(a, b) { return Math.round((dayMs(b) - dayMs(a)) / 86400000); }
+function daysInMonth(year, month) { return new Date(Date.UTC(year, month, 0)).getUTCDate(); }
+function anchorDateOf(year, month, anchorDay) {
+    const day = Math.min(anchorDay, daysInMonth(year, month));
+    return year + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+}
+function nextMonthOf(year, month) { return month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 }; }
+function fixedFundingWindows(startAt, dayCount, refreshDays) {
+    const windows = [];
+    for (let offset = 0; offset < dayCount; offset += refreshDays) {
+        const wStart = addDays(startAt, offset);
+        const span = Math.min(refreshDays, dayCount - offset);
+        const wEnd = addDays(wStart, span - 1);
+        windows.push({ wStart, wEnd, span, naturalEnd: wEnd, naturalSpan: span });
+    }
+    return windows;
+}
+function anchoredFundingWindows(startAt, limitEnd, anchorDay) {
+    const windows = [];
+    const parts = startAt.split('-').map(Number);
+    let cursor = startAt;
+    let boundaryMonth = nextMonthOf(parts[0], parts[1]);
+    let boundary = anchorDateOf(boundaryMonth.year, boundaryMonth.month, anchorDay);
+    while (cursor <= limitEnd) {
+        const naturalEnd = addDays(boundary, -1);
+        const wEnd = naturalEnd < limitEnd ? naturalEnd : limitEnd;
+        const span = diffDays(cursor, wEnd) + 1;
+        const naturalSpan = diffDays(cursor, naturalEnd) + 1;
+        if (span > 0) windows.push({ wStart: cursor, wEnd, span, naturalEnd, naturalSpan });
+        if (wEnd >= limitEnd) break;
+        cursor = boundary;
+        boundaryMonth = nextMonthOf(boundaryMonth.year, boundaryMonth.month);
+        boundary = anchorDateOf(boundaryMonth.year, boundaryMonth.month, anchorDay);
+    }
+    return windows;
+}
+function offsetMinutesFromIso(iso) {
+    const match = /(Z|[+-]\d{2}:\d{2})$/.exec(String(iso || ''));
+    if (!match) return 480;
+    if (match[1] === 'Z') return 0;
+    const sign = match[1][0] === '-' ? -1 : 1;
+    return sign * (Number(match[1].slice(1, 3)) * 60 + Number(match[1].slice(4, 6)));
+}
+function offsetSuffix(minutes) {
+    const sign = minutes < 0 ? '-' : '+';
+    const abs = Math.abs(minutes);
+    return sign + String(Math.floor(abs / 60)).padStart(2, '0') + ':' + String(abs % 60).padStart(2, '0');
+}
+function dateStartMs(date, offsetMinutes) { return Date.parse(date + 'T00:00:00' + offsetSuffix(offsetMinutes)); }
 function calendarDate(timestampMs, fallbackDay, defaultOffsetMinutes) {
     if (!Number.isFinite(timestampMs) || timestampMs <= 0) return fallbackDay;
     const local = new Date(timestampMs + defaultOffsetMinutes * 60000);
@@ -85,6 +133,7 @@ export function fundingPlanScheduleError(raw) {
             if (endMs === null) return 'segments[' + index + '].endAt must be an ISO timestamp with explicit timezone';
             if (!(startMs < endMs)) return 'segments[' + index + '] must have startAt earlier than endAt';
             if (discountFactorValue(segment.discountFactor) === null) return 'segments[' + index + '].discountFactor must be a finite number greater than 0 and at most 1';
+            if (segment.windowQuotaCny !== undefined && (typeof segment.windowQuotaCny !== 'number' || !Number.isFinite(segment.windowQuotaCny) || segment.windowQuotaCny <= 0)) return 'segments[' + index + '].windowQuotaCny must be a finite number greater than 0';
             if (prevEndMs !== null && startMs !== prevEndMs) return 'segments must be strictly ordered and contiguous without overlap or gaps';
             prevEndMs = endMs;
         }
@@ -96,11 +145,15 @@ function parsePlanDiscount(raw) {
     if (fundingPlanScheduleError(raw)) return { error: true, discountFactor: null, segments: [] };
     const hasDiscount = raw.discountFactor !== undefined && raw.discountFactor !== null && raw.discountFactor !== '';
     const discountFactor = hasDiscount ? discountFactorValue(raw.discountFactor) : null;
-    const segments = Array.isArray(raw.segments) ? raw.segments.map((segment) => ({
-        startAt: segment.startAt, endAt: segment.endAt,
-        discountFactor: discountFactorValue(segment.discountFactor),
-        startMs: parseIsoTimestampMs(segment.startAt), endMs: parseIsoTimestampMs(segment.endAt),
-    })) : [];
+    const segments = Array.isArray(raw.segments) ? raw.segments.map((segment) => {
+        const parsed = {
+            startAt: segment.startAt, endAt: segment.endAt,
+            discountFactor: discountFactorValue(segment.discountFactor),
+            startMs: parseIsoTimestampMs(segment.startAt), endMs: parseIsoTimestampMs(segment.endAt),
+        };
+        if (segment.windowQuotaCny !== undefined) parsed.windowQuotaCny = segment.windowQuotaCny;
+        return parsed;
+    }) : [];
     return { error: false, discountFactor, segments };
 }
 function modelMatches(plan, model, providerAliases = {}) {
@@ -151,6 +204,9 @@ export function normalizeFundingPlans(plans) {
         const calibratedValue = hasHalfCalibration(raw) ? null : quotaValueCny;
         const rawHour = Number(raw.refreshHour);
         const refreshHour = raw.refreshHour !== undefined && raw.refreshHour !== null && raw.refreshHour !== '' && Number.isFinite(rawHour) && rawHour >= 0 && rawHour < 24 ? rawHour : 0;
+        const hasRefreshAnchor = raw.refreshAnchorDay !== undefined && raw.refreshAnchorDay !== null && raw.refreshAnchorDay !== '';
+        const refreshAnchorNumber = hasRefreshAnchor ? Number(raw.refreshAnchorDay) : null;
+        if (hasRefreshAnchor && ((typeof raw.refreshAnchorDay !== 'number' && typeof raw.refreshAnchorDay !== 'string') || !Number.isFinite(refreshAnchorNumber) || !Number.isInteger(refreshAnchorNumber) || refreshAnchorNumber < 1 || refreshAnchorNumber > 31)) continue;
         const discount = parsePlanDiscount(raw);
         if (discount.error) continue;
         const plan = {
@@ -160,6 +216,7 @@ export function normalizeFundingPlans(plans) {
             providerPrefixes: strings(raw.providerPrefixes), modelPrefixes: strings(raw.modelPrefixes),
             note: typeof raw.note === 'string' ? raw.note : '',
         };
+        if (hasRefreshAnchor) plan.refreshAnchorDay = refreshAnchorNumber;
         if (discount.discountFactor !== null) plan.discountFactor = discount.discountFactor;
         if (discount.segments.length > 0) plan.segments = discount.segments;
         out.push(plan);
@@ -213,11 +270,50 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
                 eventsByDate.get(date).push({ ...ev, displayDate });
             }
         }
-        for (let offset = 0; offset < dayCount; offset += plan.refreshDays) {
-            const wStart = addDays(plan.startAt, offset);
-            const span = Math.min(plan.refreshDays, dayCount - offset);
-            const wEnd = addDays(wStart, span - 1);
-            const allocation = dailyRate * span;
+        const windowList = plan.refreshAnchorDay !== undefined
+            ? anchoredFundingWindows(plan.startAt, addDays(plan.startAt, dayCount - 1), plan.refreshAnchorDay)
+            : fixedFundingWindows(plan.startAt, dayCount, plan.refreshDays);
+        const planHasDiscountRate = plan.discountFactor !== undefined || (Array.isArray(plan.segments) && plan.segments.length > 0);
+        let cashBaseTotal = 0;
+        for (const { wStart, wEnd, span, naturalEnd, naturalSpan } of windowList) {
+            const quotaWindowCny = plan.quotaTotal !== null && plan.quotaValueCny !== null ? plan.quotaTotal * plan.quotaValueCny : null;
+            const discountSegments = Array.isArray(plan.segments) && plan.segments.length > 0 ? plan.segments : null;
+            const hasDiscountRate = plan.discountFactor !== undefined || discountSegments !== null;
+            let allocation = dailyRate * span;
+            if (hasDiscountRate) {
+                let resolved = null;
+                if (discountSegments) {
+                    const anchorOffset = offsetMinutesFromIso(discountSegments[0].startAt);
+                    const wStartMs = dateStartMs(wStart, anchorOffset);
+                    const wEndExclMs = dateStartMs(addDays(wEnd, 1), anchorOffset);
+                    const segmentHits = discountSegments.filter((segment) => segment.startMs < wEndExclMs && segment.endMs > wStartMs).sort((a, b) => a.startMs - b.startMs);
+                    if (segmentHits.length > 0 && segmentHits.every((segment) => segment.windowQuotaCny !== undefined)) {
+                        const truncated = wEnd < naturalEnd;
+                        if (truncated && span === 1) {
+                            resolved = 0;
+                        } else if (segmentHits.length === 1) {
+                            const segment = segmentHits[0];
+                            resolved = segment.windowQuotaCny * segment.discountFactor;
+                            if (truncated && naturalSpan > 0) resolved = resolved * (span / naturalSpan);
+                        } else {
+                            let mixed = segmentHits[0].windowQuotaCny * segmentHits[0].discountFactor;
+                            const windowMs = wEndExclMs - wStartMs;
+                            for (let index = 1; index < segmentHits.length; index += 1) {
+                                const previous = segmentHits[index - 1];
+                                const current = segmentHits[index];
+                                const fraction = windowMs > 0 ? Math.min(1, Math.max(0, (wEndExclMs - current.startMs) / windowMs)) : 0;
+                                mixed += Math.max(0, current.windowQuotaCny - previous.windowQuotaCny) * fraction * current.discountFactor;
+                            }
+                            resolved = mixed;
+                            if (truncated && naturalSpan > 0) resolved = resolved * (span / naturalSpan);
+                        }
+                    }
+                } else if (plan.discountFactor !== undefined && quotaWindowCny !== null && quotaWindowCny > 0) {
+                    resolved = plan.refreshAnchorDay !== undefined && span === 1 && wEnd < naturalEnd ? 0 : quotaWindowCny * plan.discountFactor;
+                }
+                if (resolved !== null) allocation = resolved;
+                cashBaseTotal += allocation;
+            }
             windows += 1;
             const entries = [];
             let panelCost = 0;
@@ -252,7 +348,6 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
             }
             let usedPct = null;
             let usedPctSource = 'unknown';
-            const quotaWindowCny = plan.quotaTotal !== null && plan.quotaValueCny !== null ? plan.quotaTotal * plan.quotaValueCny : null;
             let quotaTokenFraction = null;
             const listedWindowUsd = quotaWindowCny !== null && quotaWindowCny >= allocation ? quotaWindowCny / cnyPerUsd : null;
             if (priceCatalog && listedWindowUsd !== null && listedWindowUsd > 0 && entries.length > 0) {
@@ -272,10 +367,10 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
                 }
                 if (entries.length > 0 && withTokens === entries.length && priced === entries.length) quotaTokenFraction = sumUsd / listedWindowUsd;
             }
-            const discountSegments = Array.isArray(plan.segments) && plan.segments.length > 0 ? plan.segments : null;
-            const hasDiscountRate = plan.discountFactor !== undefined || discountSegments !== null;
-            if (hasDiscountRate) usedPctSource = 'discount-rate';
-            else if (Object.prototype.hasOwnProperty.call(plan.windowUsedPct, wStart)) { usedPct = plan.windowUsedPct[wStart]; usedPctSource = 'window'; }
+            if (hasDiscountRate) {
+                usedPctSource = 'discount-rate';
+                if (Object.prototype.hasOwnProperty.call(plan.windowUsedPct, wStart)) sources.add('window');
+            } else if (Object.prototype.hasOwnProperty.call(plan.windowUsedPct, wStart)) { usedPct = plan.windowUsedPct[wStart]; usedPctSource = 'window'; }
             else if (quotaTokenFraction !== null) { usedPct = Math.min(100, quotaTokenFraction * 100); usedPctSource = 'quota-pricing'; }
             else if (quotaWindowCny !== null && quotaWindowCny >= allocation) { usedPct = Math.min(100, (panelCost / quotaWindowCny) * 100); usedPctSource = 'quota-calibration'; }
             else usedPctSource = 'uncalibrated';
@@ -301,15 +396,22 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
                     } else {
                         factor = plan.discountFactor;
                     }
-                    hits.push({ entry, factor });
+                    hits.push({ entry, factor, rawSelf: entry.cost * factor });
                 }
                 let hitPanelCost = 0;
+                let rawSelfW = 0;
+                for (const hit of hits) {
+                    hitPanelCost += hit.entry.cost;
+                    rawSelfW += hit.rawSelf;
+                }
+                const hasWindowPct = Object.prototype.hasOwnProperty.call(plan.windowUsedPct, wStart);
+                let selfW = rawSelfW;
+                if (hasWindowPct) selfW = rawSelfW > 0 ? allocation * (plan.windowUsedPct[wStart] / 100) : 0;
+                const scale = hasWindowPct && rawSelfW > 0 ? (allocation * (plan.windowUsedPct[wStart] / 100)) / rawSelfW : 1;
                 for (const hit of hits) {
                     const entry = hit.entry;
                     claimed.add(entry.claimKey);
-                    const amortized = entry.cost * hit.factor;
-                    selfUsed += amortized;
-                    hitPanelCost += entry.cost;
+                    const amortized = hasWindowPct ? (rawSelfW > 0 ? hit.rawSelf * scale : 0) : hit.rawSelf;
                     const bucket = getDay(entry.displayDate || entry.date);
                     const key = entry.provider + '|' + entry.model;
                     const prev = bucket.modelsMap.get(key) || { provider: entry.provider, model: entry.model, costCny: 0, panelCostCny: 0 };
@@ -320,7 +422,8 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
                     bucket.amortizedTotalCny += amortized;
                 }
                 if (hitPanelCost > 0) attributedPanel += hitPanelCost;
-                totalSelf += selfUsed;
+                selfUsed = selfW;
+                totalSelf += selfW;
             } else if (uncalibrated) {
                 for (const entry of entries) claimed.add(entry.claimKey);
                 if (openCurrentWindow && currentUsedPct !== null && panelCost > 0) {
@@ -360,13 +463,21 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
                 }
             }
             if (wEnd <= today) {
-                const selfForBlock = hasDiscountRate ? selfUsed : (!uncalibrated && panelCost > 0 ? selfUsed : 0);
-                scheduled = Math.max(0, allocation - selfForBlock);
+                if (hasDiscountRate) scheduled = Math.max(0, allocation - selfUsed);
+                else {
+                    const selfForBlock = !uncalibrated && panelCost > 0 ? selfUsed : 0;
+                    scheduled = Math.max(0, allocation - selfForBlock);
+                }
                 if (scheduled > 0) {
-                    const bucket = getDay(wEnd);
-                    bucket.scheduledBlocks.push({ planName: plan.name, costCny: scheduled, kind: 'scheduled' });
-                    bucket.amortizedScheduledCny += scheduled;
-                    bucket.amortizedTotalCny += scheduled;
+                    const base = scheduled / span;
+                    for (let d = 0; d < span; d += 1) {
+                        const date = addDays(wStart, d);
+                        const share = d === span - 1 ? Math.max(0, scheduled - base * (span - 1)) : base;
+                        const bucket = getDay(date);
+                        bucket.scheduledBlocks.push({ planName: plan.name, costCny: share, kind: 'scheduled', windowStart: wStart, windowEnd: wEnd, windowSpan: span, windowScheduledCny: scheduled });
+                        bucket.amortizedScheduledCny += share;
+                        bucket.amortizedTotalCny += share;
+                    }
                     totalScheduled += scheduled;
                 }
             }
@@ -378,10 +489,11 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
             startAt: plan.startAt, endAt: plan.endAt, cycleDays: plan.cycleDays, refreshDays: plan.refreshDays,
             refreshHour: plan.refreshHour,
             providerPrefixes: plan.providerPrefixes, modelPrefixes: plan.modelPrefixes, note: plan.note,
-            allocationCny: dailyRate * dayCount, selfAmortizedCny: totalSelf, scheduledCny: totalScheduled, assumedSelfCny: totalAssumed,
+            allocationCny: planHasDiscountRate ? cashBaseTotal : dailyRate * dayCount, cashVarianceCny: planHasDiscountRate ? priceCny - cashBaseTotal : 0, selfAmortizedCny: totalSelf, scheduledCny: totalScheduled, assumedSelfCny: totalAssumed,
             assumedUsedPct: currentUsedPct,
             windows, usedPctSources: [...sources], effectiveDiscount: attributedPanel > 0 ? (attributedPanel - totalSelf) / attributedPanel : null,
         };
+        if (plan.refreshAnchorDay !== undefined) summary.refreshAnchorDay = plan.refreshAnchorDay;
         if (plan.discountFactor !== undefined) summary.discountFactor = plan.discountFactor;
         if (Array.isArray(plan.segments) && plan.segments.length > 0) summary.segments = plan.segments.map((segment) => ({ ...segment }));
         summaries.push(summary);
@@ -438,6 +550,7 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
         totalSelfAmortizedCny: summaries.reduce((n, p) => n + p.selfAmortizedCny, 0),
         totalScheduledCny: summaries.reduce((n, p) => n + p.scheduledCny, 0),
         totalAssumedCny: summaries.reduce((n, p) => n + p.assumedSelfCny, 0),
+        totalCashVarianceCny: summaries.reduce((n, p) => n + p.cashVarianceCny, 0),
         days: Object.fromEntries(dayEntries.map((entry) => [entry.day, entry])),
     };
 }

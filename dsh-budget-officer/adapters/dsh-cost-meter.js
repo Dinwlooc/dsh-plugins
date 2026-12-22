@@ -558,7 +558,7 @@ export async function collect({ env = process.env, config = {}, priceCatalog = n
                 last7: { cost: last7.reduce((n, d) => n + d.cost, 0), tokens: last7.reduce((n, d) => n + d.tokens, 0), calls: last7.reduce((n, d) => n + d.calls, 0) },
                 daily: daily.slice(-30), topModels, crossCheck: checked.summary,
                 pricingCaliber: { source: 'dsh-cost-meter ledger cost (tier at call time)', peakEnabled, peakWindows: Array.isArray(ledgerConfig.peakWindows) ? ledgerConfig.peakWindows : [], peakHolidays: Array.isArray(ledgerConfig.peakHolidays) ? ledgerConfig.peakHolidays : [], peakEffectiveAt: typeof ledgerConfig.peakEffectiveAt === 'string' ? ledgerConfig.peakEffectiveAt : '', peakTimeZone: typeof ledgerConfig.peakTimeZone === 'string' ? ledgerConfig.peakTimeZone : '', blended: true },
-                funding: { configured: funding.configured, totalAllocationCny: funding.totalAllocationCny, totalSelfAmortizedCny: funding.totalSelfAmortizedCny, totalScheduledCny: funding.totalScheduledCny, totalAssumedCny: funding.totalAssumedCny, quotaUsedPctByPlan, plans: funding.plans },
+                funding: { configured: funding.configured, totalAllocationCny: funding.totalAllocationCny, totalCashVarianceCny: funding.totalCashVarianceCny, totalSelfAmortizedCny: funding.totalSelfAmortizedCny, totalScheduledCny: funding.totalScheduledCny, totalAssumedCny: funding.totalAssumedCny, quotaUsedPctByPlan, plans: funding.plans },
                 antigravityProjection,
                 costNote: 'ledger costs are stored in USD and displayed in CNY via configured fx; Plan equivalents remain separate in cost-meter',
             },
