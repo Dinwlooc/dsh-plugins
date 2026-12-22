@@ -1,61 +1,148 @@
-// Web routes for the Security Officer conversation-view panel.
+// Web routes for the Security Officer conversation-view panel and the open read-only data channel.
 import { unifiedChecks, runSecurityUpdate, scanUpdates } from './update.js';
 import { buildReleaseNotes } from './release-notes.js';
+import {
+    sendJson,
+    sendJsonError,
+    rejectCrossOrigin,
+    readJsonBody,
+    createSseHub,
+    registerExactRoute,
+    createActionDescriptor,
+    createOfficerReadModel,
+    createSection,
+    issueFromError,
+} from './lib/officer-kit/index.js';
+import { hostUnavailableIssue, officerErrorIssue, mergeIssues } from './issues.js';
+import { MESSAGES } from './messages.js';
 
-function sendJson(response, status, value) {
-    const body = JSON.stringify(value);
-    response.writeHead(status, {
-        'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store',
-        'content-length': Buffer.byteLength(body),
-    });
-    response.end(body);
+export const OFFICER_ID = 'security-officer';
+export const OFFICER_VERSION = '0.2.1';
+export const OFFICER_DISPLAY_NAME = 'Security Officer';
+export const OFFICER_CAPABILITIES = Object.freeze([
+    'security.checks',
+    'security.host',
+    'security.integrations',
+    'security.inventory',
+    'security.risks',
+    'security.privacy',
+]);
+
+function buildDashboardActions({ manager, capturedAt }) {
+    const managerReady = Boolean(manager && typeof manager.listBundles === 'function');
+    const disabledIssue = managerReady ? undefined : hostUnavailableIssue(MESSAGES.pluginManagerUnavailable, capturedAt);
+    return [
+        createActionDescriptor({
+            id: 'refresh', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default', availability: 'ready',
+            label: { zh: '刷新', en: 'Refresh' },
+            description: { zh: '重新读取本地安全检查结果', en: 'Reload the local security check results' },
+        }),
+        createActionDescriptor({
+            id: 'scan', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default',
+            availability: managerReady ? 'ready' : 'disabled', disabledIssue,
+            label: { zh: '扫描更新', en: 'Scan updates' },
+            description: { zh: '经宿主插件管理器列出可更新的兼容版本', en: 'List newer compatible versions through the host plugin manager' },
+        }),
+        createActionDescriptor({
+            id: 'check', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default', availability: 'ready',
+            label: { zh: '本地检查', en: 'Run checks' },
+            description: { zh: '运行统一本地检查，不访问网络', en: 'Run unified local checks without network access' },
+        }),
+        createActionDescriptor({
+            id: 'full', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'primary',
+            availability: managerReady ? 'ready' : 'disabled', disabledIssue,
+            label: { zh: '全面检查', en: 'Full check' },
+            description: { zh: '扫描、更新并运行统一检查', en: 'Scan, update and run unified checks' },
+        }),
+    ];
 }
 
-function readJsonBody(request, limit = 64 * 1024) {
-    return new Promise((resolve, reject) => {
-        const chunks = [];
-        let size = 0;
-        request.on('data', (chunk) => {
-            size += chunk.length;
-            if (size > limit) { reject(new Error('body too large')); request.destroy(); return; }
-            chunks.push(chunk);
-        });
-        request.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8').trim();
-            if (text === '') return resolve({});
-            try { resolve(JSON.parse(text)); } catch { reject(new Error('invalid JSON body')); }
-        });
-        request.on('error', reject);
+function summaryOfIssues(issues) {
+    return { total: issues.length, critical: issues.filter((item) => item.severity === 'critical').length, error: issues.filter((item) => item.severity === 'error').length, warn: issues.filter((item) => item.severity === 'warn').length, info: issues.filter((item) => item.severity === 'info').length };
+}
+
+function buildReadModel(current) {
+    const checks = current.checks || {};
+    const allIssues = Array.isArray(current.issues) ? current.issues : [];
+    const hostIssues = allIssues.filter((item) => item.layer === 'host');
+    const integrationIssues = allIssues.filter((item) => item.code === 'E_INTEGRATION_MISMATCH' || item.code === 'E_INTEGRATION_ANOMALY');
+    const privacyIssues = allIssues.filter((item) => item.code === 'E_PRIVACY_SECRET_FOUND');
+    const privacySignals = checks.privacy && Array.isArray(checks.privacy.signals) ? checks.privacy.signals : [];
+    const privacyFindingCount = privacySignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
+    const observedAt = typeof checks.capturedAt === 'string' ? checks.capturedAt : current.capturedAt;
+    const source = 'security-officer';
+    const sections = {
+        'security.checks': createSection({
+            schema: 'dsh-security-officer/security.checks@1',
+            status: checks.ok === true ? 'ok' : 'degraded',
+            observedAt,
+            stale: false,
+            source,
+            data: checks,
+            summary: { ok: checks.ok === true, issues: allIssues.length, plugins: checks.capabilities && checks.capabilities.summary ? checks.capabilities.summary.plugins || 0 : 0 },
+            issues: allIssues,
+        }),
+        'security.host': createSection({
+            schema: 'dsh-security-officer/security.host@1',
+            status: checks.host && checks.host.ok === true ? 'ok' : 'degraded',
+            observedAt, stale: false, source,
+            data: checks.host || null,
+            summary: checks.host && checks.host.summary ? { ...checks.host.summary } : null,
+            issues: hostIssues,
+        }),
+        'security.integrations': createSection({
+            schema: 'dsh-security-officer/security.integrations@1',
+            status: integrationIssues.length === 0 ? 'ok' : 'degraded',
+            observedAt, stale: false, source,
+            data: Array.isArray(checks.integrations) ? checks.integrations : [],
+            summary: { watched: Array.isArray(checks.integrations) ? checks.integrations.length : 0, issues: integrationIssues.length },
+            issues: integrationIssues,
+        }),
+        'security.inventory': createSection({
+            schema: 'dsh-security-officer/security.inventory@1',
+            status: 'ok',
+            observedAt, stale: false, source,
+            data: Array.isArray(checks.inventory) ? checks.inventory : [],
+            summary: { bundles: Array.isArray(checks.inventory) ? checks.inventory.length : 0 },
+            issues: [],
+        }),
+        'security.risks': createSection({
+            schema: 'dsh-security-officer/security.risks@1',
+            status: 'ok',
+            observedAt, stale: false, source,
+            data: checks.risk || null,
+            summary: checks.risk ? { total: checks.risk.total, low: checks.risk.low ? checks.risk.low.score : 0, high: checks.risk.high ? checks.risk.high.score : 0 } : null,
+            issues: [],
+        }),
+        'security.privacy': createSection({
+            schema: 'dsh-security-officer/security.privacy@1',
+            status: privacyFindingCount === 0 ? 'ok' : 'degraded',
+            observedAt, stale: false, source,
+            data: checks.privacy || { schema: 'dsh-security-officer/privacy@1', capturedAt: observedAt, signals: [] },
+            summary: { packages: privacySignals.length, findings: privacyFindingCount },
+            issues: privacyIssues,
+        }),
+    };
+    return createOfficerReadModel({
+        officerId: OFFICER_ID,
+        displayName: OFFICER_DISPLAY_NAME,
+        version: OFFICER_VERSION,
+        status: checks.ok === true ? 'ok' : 'degraded',
+        capturedAt: current.capturedAt,
+        capabilities: [...OFFICER_CAPABILITIES],
+        sections,
+        actions: Array.isArray(current.actions) ? current.actions : [],
+        issues: allIssues,
     });
 }
 
 export function createDashboardActions({ state, getPluginManager, runtimeProvider, env = process.env, envProvider, scanState, serviceProbe }) {
     const resolveEnv = () => (typeof envProvider === 'function' ? envProvider() : env);
     let lastUpdate = null;
-    const eventClients = new Set();
-    function broadcast() {
-        const payload = 'event: overview\ndata: ' + JSON.stringify({ at: Date.now() }) + '\n\n';
-        for (const response of [...eventClients]) {
-            try { response.write(payload); }
-            catch { eventClients.delete(response); }
-        }
-    }
-    function attachEventClient(response) {
-        eventClients.add(response);
-        const cleanup = () => { eventClients.delete(response); };
-        if (typeof response.on === 'function') {
-            response.on('close', cleanup);
-            response.on('error', cleanup);
-        }
-        try { response.write(': connected\n\n'); } catch { cleanup(); }
-    }
-    function closeEventClients() {
-        for (const response of [...eventClients]) {
-            try { if (typeof response.end === 'function') response.end(); } catch { /* best effort */ }
-            eventClients.delete(response);
-        }
-    }
+    const hub = createSseHub({ eventName: 'overview' });
+    function broadcast() { hub.broadcast({ at: Date.now() }); }
+    function attachEventClient(response) { hub.attach(response); }
+    function closeEventClients() { hub.close(); }
     function invalidate() {
         if (scanState) scanState.checkedAt = 0;
         broadcast();
@@ -85,11 +172,17 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
         // Version lookup is remote and slow; never block the cached/local overview on it.
         kickVersionScan(manager);
         const checks = await unifiedChecks({ pluginManager: manager, config: state.config, env: resolveEnv(), runtimeProvider, updateScan: scanState ? scanState.scan : undefined, serviceProbe });
+        const capturedAt = new Date().toISOString();
+        const actions = buildDashboardActions({ manager, capturedAt });
+        const issues = mergeIssues(checks.issues);
         return {
             ok: checks.ok,
             schema: 'dsh-security-officer/overview@1',
-            capturedAt: new Date().toISOString(),
+            capturedAt,
             checks,
+            issues,
+            issueSummary: summaryOfIssues(issues),
+            actions,
             lastUpdate,
             versionScan: {
                 pending: Boolean(scanState && scanState.pending),
@@ -98,6 +191,9 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
                 hasScan: Boolean(scanState && scanState.scan),
             },
         };
+    }
+    async function readModel() {
+        return buildReadModel(await overview());
     }
     async function perform(action) {
         if (scanState && scanState.pending) {
@@ -123,81 +219,92 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
             env: resolveEnv(),
         });
     }
-    return { overview, perform, releaseNotes, attachEventClient, closeEventClients, invalidate, broadcast };
+    return { overview, readModel, perform, releaseNotes, attachEventClient, closeEventClients, invalidate, broadcast };
 }
 
 export function mountRoutes(webServer, actions) {
     const disposers = [];
-    disposers.push(webServer.register({
-        kind: 'exact',
-        path: '/security-officer/api/overview',
-        handler: async (request, response) => {
-            if (request.method !== 'GET') {
-                response.writeHead(405, { allow: 'GET' });
-                response.end();
-                return;
-            }
-            try { sendJson(response, 200, await actions.overview()); }
-            catch (error) { sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) }); }
-        },
-    }));
-    disposers.push(webServer.register({
-        kind: 'exact',
-        path: '/security-officer/api/update',
-        handler: async (request, response) => {
-            if (request.method !== 'POST') {
-                response.writeHead(405, { allow: 'POST' });
-                response.end();
-                return;
-            }
-            let body;
-            try { body = await readJsonBody(request); }
-            catch (error) { sendJson(response, 400, { ok: false, error: String(error && error.message ? error.message : error) }); return; }
-            const action = typeof body.action === 'string' ? body.action : 'scan';
-            if (!['scan', 'update', 'check', 'full'].includes(action)) {
-                sendJson(response, 400, { ok: false, error: 'unsupported update action: ' + action });
-                return;
-            }
-            try { sendJson(response, 200, await actions.perform(action)); }
-            catch (error) { sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) }); }
-        },
-    }));
-    disposers.push(webServer.register({
-        kind: 'exact',
-        path: '/security-officer/api/release-notes',
-        handler: async (request, response) => {
-            if (request.method !== 'GET') {
-                response.writeHead(405, { allow: 'GET' });
-                response.end();
-                return;
-            }
-            try {
-                const url = new URL(request.url || '/', 'http://localhost');
-                const report = await actions.releaseNotes({ force: url.searchParams.get('force') === '1' });
-                sendJson(response, 200, report);
-            } catch (error) {
-                sendJson(response, 502, { ok: false, error: 'release notes unavailable', detail: String(error && error.message ? error.message : error) });
-            }
-        },
-    }));
-    disposers.push(webServer.register({
-        kind: 'exact',
-        path: '/security-officer/api/events',
-        handler: (request, response) => {
-            if (request.method !== 'GET') {
-                response.writeHead(405, { allow: 'GET' });
-                response.end();
-                return;
-            }
-            response.writeHead(200, {
-                'content-type': 'text/event-stream; charset=utf-8',
-                'cache-control': 'no-cache, no-transform',
-                connection: 'keep-alive',
-            });
-            if (typeof response.flushHeaders === 'function') response.flushHeaders();
-            if (actions && typeof actions.attachEventClient === 'function') actions.attachEventClient(response);
-        },
-    }));
+    registerExactRoute(webServer, disposers, '/security-officer/api/overview', async (request, response) => {
+        if (request.method !== 'GET') {
+            response.writeHead(405, { allow: 'GET' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        try { sendJson(response, 200, await actions.overview()); }
+        catch (error) {
+            sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_OVERVIEW_FAILED', source: 'security-officer' })] });
+        }
+    });
+    registerExactRoute(webServer, disposers, '/security-officer/api/read-model', async (request, response) => {
+        if (request.method !== 'GET') {
+            response.writeHead(405, { allow: 'GET' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        try { sendJson(response, 200, await actions.readModel()); }
+        catch (error) {
+            sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_READ_MODEL_FAILED', source: 'security-officer' })] });
+        }
+    });
+    registerExactRoute(webServer, disposers, '/security-officer/api/update', async (request, response) => {
+        if (request.method !== 'POST') {
+            response.writeHead(405, { allow: 'POST' });
+            response.end();
+            return;
+        }
+        // All write routes require a same-origin Origin/Host match (kit rejectCrossOrigin, 403 on cross-origin).
+        if (rejectCrossOrigin(request, response)) return;
+        let body;
+        try { body = await readJsonBody(request); }
+        catch (error) {
+            const message = String(error && error.message ? error.message : error);
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_REQUEST_BODY' })] });
+            return;
+        }
+        const action = typeof body.action === 'string' ? body.action : 'scan';
+        if (!['scan', 'update', 'check', 'full'].includes(action)) {
+            const message = 'unsupported update action: ' + action;
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_ACTION', facts: { action: String(action) } })] });
+            return;
+        }
+        try { sendJson(response, 200, await actions.perform(action)); }
+        catch (error) {
+            sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_UPDATE_FAILED', source: 'security-officer' })] });
+        }
+    });
+    registerExactRoute(webServer, disposers, '/security-officer/api/release-notes', async (request, response) => {
+        if (request.method !== 'GET') {
+            response.writeHead(405, { allow: 'GET' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        try {
+            const url = new URL(request.url || '/', 'http://localhost');
+            const report = await actions.releaseNotes({ force: url.searchParams.get('force') === '1' });
+            sendJson(response, 200, report);
+        } catch (error) {
+            const detail = String(error && error.message ? error.message : error);
+            sendJson(response, 502, { ok: false, error: 'release notes unavailable', detail, issues: [issueFromError(error, { code: 'E_RELEASE_NOTES_UNAVAILABLE', source: 'security-officer' })] });
+        }
+    });
+    registerExactRoute(webServer, disposers, '/security-officer/api/events', (request, response) => {
+        if (request.method !== 'GET') {
+            response.writeHead(405, { allow: 'GET' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        response.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache, no-transform',
+            connection: 'keep-alive',
+        });
+        if (typeof response.flushHeaders === 'function') response.flushHeaders();
+        if (actions && typeof actions.attachEventClient === 'function') actions.attachEventClient(response);
+    });
     disposers.push(() => { if (actions && typeof actions.closeEventClients === 'function') actions.closeEventClients(); });
     return disposers;
 }

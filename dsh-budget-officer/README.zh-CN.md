@@ -21,6 +21,7 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 - 异常工况：预算超额、阈值越线与套餐错误以可折叠卡片展示本地化消息。
 - 页脚：鸣谢 `dsh-context` 的侧边栏/主面板样式与布局参考。
 - 配置读写：`budget_officer_config` 支持 `list/get/set`，持久化写入 `$DSH_HOME/budget-officer/config.json`。
+- 集成平台与数据通道：基础设施内联 `shared/officer-kit`；提供 `officerPlatform` 只读服务与 `GET /budget-officer/api/read-model`，暴露 `budget.sessions/usage/pricing/funding/adapters/issues` 版本化 section；模型工具与 overview 携带 user/developer/llm 三方 `issues`；拨款优先经 `budgetWatch.grant` 服务，缺失时才回退 loopback HTTP 并报告降级。
 
 ### 接口与配置
 
@@ -82,5 +83,5 @@ dsh plugin --profile desktop add link:<本目录绝对路径>
 
 ```bash
 node dsh-budget-officer/test/run.mjs
-# RESULT budget-officer test: pass=155 fail=0
+# RESULT budget-officer test: pass=287 fail=0
 ```

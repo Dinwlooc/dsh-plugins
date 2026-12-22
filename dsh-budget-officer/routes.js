@@ -7,6 +7,11 @@ import { loadPriceCatalog, matchModel, estimateCostFromMatch } from './pricing.j
 import { runProbe } from './probe.js';
 import { resolveProviderAlias } from './funding.js';
 import { listActionsForCliItem, executeIntegrationAction, checkBudgetWatchGrantCompatibility } from './compatibility.js';
+import {
+    sendJson, sendJsonError, rejectCrossOrigin, readJsonBody, registerExactRoute,
+    createSection, createOfficerReadModel, createDiagnosticIssue, createActionDescriptor,
+} from './lib/officer-kit/index.js';
+import { ISSUE_MESSAGES } from './messages.js';
 
 function readLedgerCny(env, cnyPerUsd) {
     try {
@@ -49,33 +54,6 @@ function writeProbeHistoryFile(env, list) {
         fs.writeFileSync(temp, JSON.stringify(list), 'utf8');
         fs.renameSync(temp, file);
     } catch { /* history persistence is best effort */ }
-}
-
-function sendJson(response, status, value) {
-    const body = JSON.stringify(value);
-    response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) });
-    response.end(body);
-}
-function assertTrustedRequest(request) {
-    const origin = request && request.headers ? request.headers.origin : undefined;
-    if (origin === undefined) return;
-    if (typeof origin !== 'string' || origin === '' || origin === 'null') throw new Error('cross-origin requests are not allowed');
-    const host = request.headers.host;
-    if (typeof host !== 'string' || host === '') throw new Error('cross-origin requests are not allowed');
-    let parsed;
-    try { parsed = new URL(origin); } catch { throw new Error('cross-origin requests are not allowed'); }
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.host !== host) throw new Error('cross-origin requests are not allowed');
-}
-function rejectCrossOrigin(request, response) {
-    try { assertTrustedRequest(request); return false; } catch (error) { sendJson(response, 403, { ok: false, error: String(error && error.message ? error.message : error) }); return true; }
-}
-function readJsonBody(request, limit = 64 * 1024) {
-    return new Promise((resolve, reject) => {
-        const chunks = []; let size = 0;
-        request.on('data', (chunk) => { size += chunk.length; if (size > limit) { reject(new Error('body too large')); request.destroy(); return; } chunks.push(chunk); });
-        request.on('end', () => { const text = Buffer.concat(chunks).toString('utf8').trim(); if (text === '') return resolve({}); try { resolve(JSON.parse(text)); } catch { reject(new Error('invalid JSON body')); } });
-        request.on('error', reject);
-    });
 }
 
 function flattenBudgetRecords(list, out = []) {
@@ -127,8 +105,336 @@ async function attachSessionTitles(budgetWatch, sessionQuery) {
     return diag;
 }
 
+export const OFFICER_ID = 'budget-officer';
+export const OFFICER_VERSION = '0.1.0';
+export const READ_MODEL_SECTION_SCHEMAS = Object.freeze({
+    sessions: 'dsh-budget-officer/budget.sessions@1',
+    usage: 'dsh-budget-officer/budget.usage@1',
+    pricing: 'dsh-budget-officer/budget.pricing@1',
+    funding: 'dsh-budget-officer/budget.funding@1',
+    adapters: 'dsh-budget-officer/budget.adapters@1',
+    issues: 'dsh-budget-officer/budget.issues@1',
+});
+export const OFFICER_CAPABILITIES = Object.freeze([
+    'budget.sessions', 'budget.usage', 'budget.pricing', 'budget.funding', 'budget.adapters', 'budget.issues', 'actions', 'issues',
+]);
+
+function adapterIssues(adapters = []) {
+    const issues = [];
+    for (const adapter of Array.isArray(adapters) ? adapters : []) {
+        if (!adapter || typeof adapter !== 'object') continue;
+        const id = String(adapter.id || adapter.name || 'adapter');
+        const base = { source: id, layer: 'adapter', capturedAt: new Date().toISOString() };
+        if (adapter.installed !== true) {
+            issues.push(createDiagnosticIssue({
+                ...base, id, code: 'E_ADAPTER_UNAVAILABLE', severity: 'info',
+                user: ISSUE_MESSAGES.adapterUnavailable,
+                developer: { observed: id + ' not installed', ...(adapter.version ? { versions: { [id]: String(adapter.version) } } : {}) },
+                llm: { summary: 'adapter unavailable: ' + id, facts: { adapterId: id, installed: false, compatibility: String(adapter.compatibility || '') } },
+                ...(adapter.install ? { actions: [{ id: 'install:' + id, label: { zh: '安装 ' + adapter.install, en: 'Install ' + adapter.install }, command: 'dsh plugin install ' + adapter.install }] } : {}),
+            }));
+            continue;
+        }
+        if (adapter.enabled === false) {
+            issues.push(createDiagnosticIssue({
+                ...base, id, code: 'E_ADAPTER_DISABLED', severity: 'warn',
+                user: ISSUE_MESSAGES.adapterDisabled,
+                developer: { observed: id + ' installed but not enabled' },
+                llm: { summary: 'adapter disabled: ' + id, facts: { adapterId: id, installed: true, enabled: false } },
+            }));
+        }
+        if (adapter.compatibility && !['compatible', 'degraded'].includes(adapter.compatibility)) {
+            issues.push(createDiagnosticIssue({
+                ...base, id, code: 'E_ADAPTER_INCOMPATIBLE', severity: 'warn',
+                user: ISSUE_MESSAGES.adapterIncompatible,
+                developer: { observed: id + ' compatibility=' + String(adapter.compatibility), expectedContract: 'compatible' },
+                llm: { summary: 'adapter incompatible: ' + id + ' (' + String(adapter.compatibility) + ')', facts: { adapterId: id, compatibility: String(adapter.compatibility) } },
+            }));
+        }
+        if (adapter.error) {
+            issues.push(createDiagnosticIssue({
+                ...base, id, code: 'E_ADAPTER_ERROR', severity: 'warn',
+                user: ISSUE_MESSAGES.adapterError,
+                developer: { observed: String(adapter.error) },
+                llm: { summary: 'adapter error: ' + id + ': ' + String(adapter.error), facts: { adapterId: id } },
+            }));
+        }
+    }
+    return issues;
+}
+
+function anomalyIssues(anomalies = []) {
+    return (Array.isArray(anomalies) ? anomalies : []).map((anomaly) => {
+        if (!anomaly || typeof anomaly !== 'object') return null;
+        const idText = String(anomaly.id || 'anomaly');
+        const code = idText === 'budget-over' ? 'E_BUDGET_OVER'
+            : (idText === 'budget-threshold' ? 'E_BUDGET_THRESHOLD'
+                : (idText.startsWith('plan-error:') ? 'E_PLAN_ERROR' : 'E_BUDGET_ANOMALY'));
+        const userText = code === 'E_BUDGET_OVER' ? ISSUE_MESSAGES.anomalyBudgetOver
+            : (code === 'E_BUDGET_THRESHOLD' ? ISSUE_MESSAGES.anomalyBudgetThreshold
+                : (code === 'E_PLAN_ERROR' ? ISSUE_MESSAGES.anomalyPlanError : ISSUE_MESSAGES.anomalyGeneric));
+        const source = String(anomaly.source || OFFICER_ID);
+        const facts = { anomalyId: idText, ...(anomaly.params && typeof anomaly.params === 'object' ? anomaly.params : {}) };
+        return createDiagnosticIssue({
+            id: idText, code, severity: anomaly.level === 'warn' ? 'warn' : 'info',
+            layer: source === 'budget-officer' ? 'officer' : 'adapter', source,
+            user: userText,
+            developer: { observed: idText + (anomaly.messageKey ? ' (' + anomaly.messageKey + ')' : '') },
+            llm: { summary: 'budget anomaly: ' + idText, facts },
+            quickActionIds: code === 'E_BUDGET_OVER' || code === 'E_BUDGET_THRESHOLD' ? ['grant'] : ['probe'],
+        });
+    }).filter(Boolean);
+}
+
+function pricingIssues(priceCatalog = {}) {
+    if (!priceCatalog || !priceCatalog.error) return [];
+    return [createDiagnosticIssue({
+        code: 'E_PRICE_CATALOG', severity: 'warn', layer: 'external', source: 'models.dev',
+        user: ISSUE_MESSAGES.priceCatalog,
+        developer: { observed: String(priceCatalog.error), versions: { source: String(priceCatalog.source || '') } },
+        llm: {
+            summary: 'price catalog error: ' + String(priceCatalog.error),
+            facts: { available: Boolean(priceCatalog.available), stale: Boolean(priceCatalog.stale), source: String(priceCatalog.source || '') },
+        },
+        quickActionIds: ['config-set'],
+    })];
+}
+
+function probeIssues(history = []) {
+    return (Array.isArray(history) ? history : []).filter((item) => item && item.ok === false).map((item) => createDiagnosticIssue({
+        id: String(item.at || item.code || 'probe'),
+        code: 'E_PROBE_FAILED', severity: 'warn', layer: 'officer', source: OFFICER_ID,
+        user: ISSUE_MESSAGES.probeFailed,
+        developer: { observed: String(item.message || item.code || 'probe failed') },
+        llm: {
+            summary: 'probe failed: ' + String(item.code || 'failed'),
+            facts: { code: String(item.code || 'failed'), planName: String(item.planName || ''), at: String(item.at || '') },
+        },
+        quickActionIds: ['probe'],
+    }));
+}
+
+function buildSections({ data, issues, observedAt }) {
+    const adapters = Array.isArray(data.adapters) ? data.adapters : [];
+    const bw = data.budgetWatch && typeof data.budgetWatch === 'object' ? data.budgetWatch : {};
+    const records = Array.isArray(bw.records) ? bw.records : [];
+    const sessions = records.map((record) => {
+        const granted = Number(record.granted) || 0;
+        const usedWeighted = Number(record.usedWeighted) || 0;
+        return {
+            sessionId: String(record.sessionId || ''),
+            title: typeof record.title === 'string' ? record.title : '',
+            usedWeighted,
+            granted,
+            remaining: Math.max(0, granted - usedWeighted),
+            pct: record.pct === undefined ? null : record.pct,
+            overBudget: record.overBudget === true,
+            overThreshold: record.overThreshold === true,
+            updatedAt: record.updatedAt || null,
+            active: record.active === true,
+            unit: 'weightedTokens',
+            source: 'budget-watch',
+        };
+    });
+    const bwAdapter = adapters.find((adapter) => adapter && adapter.id === 'budget-watch');
+    const bwUsable = Boolean(bwAdapter && bwAdapter.installed === true && bw.available === true);
+    const sessionsStatus = bwUsable ? 'ok' : 'unavailable';
+    const sessionsIssues = issues.filter((issue) => {
+        if (!issue) return false;
+        const isAdapterIssue = ['E_ADAPTER_UNAVAILABLE', 'E_ADAPTER_DISABLED', 'E_ADAPTER_INCOMPATIBLE', 'E_ADAPTER_ERROR'].includes(issue.code);
+        return isAdapterIssue ? String(issue.issueId || '').includes('budget-watch') : issue.source === 'budget-watch';
+    });
+    const sessionsSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.sessions, status: sessionsStatus, observedAt, stale: !bwUsable,
+        source: 'budget-watch',
+        data: {
+            sessions,
+            summary: bw.summary && typeof bw.summary === 'object' ? bw.summary : {},
+        },
+        summary: {
+            sessions: sessions.length,
+            overBudget: sessions.filter((item) => item.overBudget).length,
+            overThreshold: sessions.filter((item) => item.overThreshold).length,
+            available: bwUsable,
+        },
+        issues: sessionsIssues,
+    });
+
+    const cmAdapter = adapters.find((adapter) => adapter && adapter.id === 'dsh-cost-meter');
+    const usageData = data.usage && typeof data.usage === 'object' ? data.usage : {};
+    const cmInstalled = Boolean(cmAdapter && cmAdapter.installed === true);
+    const cmAvailable = cmInstalled && usageData.available !== false;
+    const usageStatus = !cmInstalled ? 'unavailable' : (cmAvailable ? 'ok' : 'degraded');
+    const usageSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.usage, status: usageStatus, observedAt, stale: !cmAvailable,
+        source: 'dsh-cost-meter',
+        data: {
+            usage: usageData.usage && typeof usageData.usage === 'object' ? usageData.usage : {},
+            balances: Array.isArray(usageData.balances) ? usageData.balances : [],
+            plans: Array.isArray(usageData.plans) ? usageData.plans : [],
+        },
+        summary: { available: cmAvailable, balances: Array.isArray(usageData.balances) ? usageData.balances.length : 0, plans: Array.isArray(usageData.plans) ? usageData.plans.length : 0 },
+        issues: issues.filter((issue) => issue && issue.source === 'dsh-cost-meter'),
+    });
+
+    const priceCatalog = data.priceCatalog && typeof data.priceCatalog === 'object' ? data.priceCatalog : {};
+    const priceUnavailable = priceCatalog.available === false;
+    const priceStale = priceCatalog.stale === true || priceUnavailable;
+    const pricingStatus = priceUnavailable ? 'unavailable' : (priceStale ? 'degraded' : 'ok');
+    const pricingSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.pricing, status: pricingStatus, observedAt, stale: priceStale,
+        source: String(priceCatalog.source || 'models.dev'),
+        data: priceCatalog,
+        summary: { available: Boolean(priceCatalog.available), stale: Boolean(priceCatalog.stale), entries: Number(priceCatalog.entries) || 0, error: priceCatalog.error || null },
+        issues: issues.filter((issue) => issue && issue.code === 'E_PRICE_CATALOG'),
+    });
+
+    const fundingPlans = data.config && Array.isArray(data.config.fundingPlans) ? data.config.fundingPlans : [];
+    const fundingSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.funding, status: 'ok', observedAt, stale: false,
+        source: 'config',
+        data: {
+            schemes: data.schemes && typeof data.schemes === 'object' ? data.schemes : {},
+            fundingPlans,
+        },
+        summary: { plans: fundingPlans.length, activeSchemeId: data.schemes && data.schemes.activeSchemeId ? data.schemes.activeSchemeId : null },
+        issues: [],
+    });
+
+    const adapterDegraded = adapters.some((adapter) => adapter && (adapter.installed !== true || (adapter.compatibility && !['compatible', 'degraded'].includes(adapter.compatibility))));
+    const adaptersSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.adapters, status: adapterDegraded ? 'degraded' : 'ok', observedAt, stale: false,
+        source: 'officer',
+        data: {
+            adapters,
+            suggestions: Array.isArray(data.suggestions) ? data.suggestions : [],
+        },
+        summary: { installed: adapters.filter((adapter) => adapter && adapter.installed === true).length, total: adapters.length, suggestions: Array.isArray(data.suggestions) ? data.suggestions.length : 0 },
+        issues: issues.filter((issue) => issue && ['adapter'].includes(issue.layer) && String(issue.code || '').startsWith('E_ADAPTER_')),
+    });
+
+    const anomalies = Array.isArray(data.anomalies) ? data.anomalies : [];
+    const issuesSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.issues, status: 'ok', observedAt, stale: false,
+        source: OFFICER_ID,
+        data: { anomalies, issues },
+        summary: {
+            anomalies: anomalies.length,
+            issues: issues.length,
+            warnings: issues.filter((issue) => issue && ['warn', 'error', 'critical'].includes(issue.severity)).length,
+        },
+        issues,
+    });
+
+    return {
+        'budget.sessions': sessionsSection,
+        'budget.usage': usageSection,
+        'budget.pricing': pricingSection,
+        'budget.funding': fundingSection,
+        'budget.adapters': adaptersSection,
+        'budget.issues': issuesSection,
+    };
+}
+
+function buildReadModel(data, observedAt) {
+    const issues = Array.isArray(data.issues) ? data.issues : [];
+    const sections = buildSections({ data, issues, observedAt });
+    const degraded = issues.some((issue) => issue && ['warn', 'error', 'critical'].includes(issue.severity))
+        || Object.values(sections).some((section) => section && section.status !== 'ok');
+    return createOfficerReadModel({
+        officerId: OFFICER_ID,
+        displayName: 'Budget Officer',
+        version: OFFICER_VERSION,
+        status: degraded ? 'degraded' : 'ok',
+        capturedAt: observedAt,
+        capabilities: [...OFFICER_CAPABILITIES],
+        sections,
+        actions: Array.isArray(data.actions) ? data.actions : [],
+        issues,
+    });
+}
+
+function actionIssue(code, title, summary, observed) {
+    return createDiagnosticIssue({
+        code, severity: 'warn', layer: 'officer', source: OFFICER_ID,
+        user: { title, summary, nextSteps: [] },
+        developer: { observed },
+        llm: { summary: code + ': ' + observed, facts: { observed } },
+    });
+}
+
+function buildActions({ data, state, serviceProbe }) {
+    const adapters = Array.isArray(data.adapters) ? data.adapters : [];
+    const enabled = state.config.enabled === true;
+    const gate = checkBudgetWatchGrantCompatibility(adapters);
+    let grantService;
+    try { grantService = typeof serviceProbe === 'function' ? serviceProbe('budgetWatch') : undefined; } catch { grantService = undefined; }
+    const grantChannel = grantService && typeof grantService.grant === 'function' ? 'service' : 'http-fallback';
+    const grantReady = enabled && gate.ok;
+    const grantReason = !enabled ? 'plugin disabled' : (!gate.ok ? String(gate.error || 'budget-watch grant gate failed') : '');
+    const grantDesc = grantReady
+        ? (grantChannel === 'service'
+            ? { zh: '通过 budgetWatch service.grant 执行受控拨款。', en: 'Controlled grant via budgetWatch service.grant.' }
+            : { zh: 'budgetWatch service 不可用（缺失或无 grant 方法），降级为 loopback HTTP /api/budget-watch/grant。', en: 'budgetWatch service unavailable (missing or no grant method); falls back to loopback HTTP /api/budget-watch/grant.' })
+        : { zh: '不可用：' + grantReason, en: 'Unavailable: ' + grantReason };
+    const actions = [];
+    actions.push(createActionDescriptor({
+        id: 'grant', contributorId: OFFICER_ID,
+        label: { zh: '受控拨款', en: 'Controlled grant' },
+        description: grantDesc, tone: 'primary', transport: 'officer-http', rpc: '/budget-officer/api/grant',
+        availability: grantReady ? 'ready' : 'disabled',
+        ...(grantReady ? {} : { disabledIssue: actionIssue('E_ACTION_GRANT_UNAVAILABLE', { zh: '拨款动作不可用', en: 'Grant action unavailable' }, { zh: grantReason, en: grantReason }, grantReason) }),
+        confirm: { zh: '确认向目标会话拨款？', en: 'Grant budget to the target session?' },
+        paramsSchema: { type: 'object', properties: { sessionId: { type: 'string' }, amount: { type: 'number' }, unit: { type: 'string' } }, required: ['sessionId', 'amount'] },
+        ...(grantReady && grantChannel === 'http-fallback' ? { fallbackCommands: ['POST /api/budget-watch/grant (loopback HTTP fallback)'] } : {}),
+    }));
+    const plansCount = Array.isArray(state.config.fundingPlans) ? state.config.fundingPlans.length : 0;
+    actions.push(createActionDescriptor({
+        id: 'probe', contributorId: OFFICER_ID,
+        label: { zh: '探测标定', en: 'Probe calibration' },
+        description: {
+            zh: plansCount > 0 ? '运行一轮手动探测并回写套餐标定；需要对应 CLI 可用。' : '降级：当前没有可标定的套餐，需先添加 fundingPlans；对应 CLI 缺失时安全失败。',
+            en: plansCount > 0 ? 'Run one manual probe and persist plan calibration; requires the matching CLI.' : 'Degraded: no funding plan to calibrate; add fundingPlans first. Missing CLI fails safely.',
+        },
+        transport: 'officer-http', rpc: '/budget-officer/api/probe',
+        availability: enabled ? 'ready' : 'disabled',
+        ...(enabled ? {} : { disabledIssue: actionIssue('E_ACTION_PROBE_UNAVAILABLE', { zh: '探测动作不可用', en: 'Probe action unavailable' }, { zh: '插件已停用', en: 'Plugin disabled' }, 'plugin disabled') }),
+        paramsSchema: { type: 'object', properties: { planName: { type: 'string' }, provider: { type: 'string' } } },
+    }));
+    const schemeState = data.schemes && typeof data.schemes === 'object' ? data.schemes : {};
+    const activeScheme = Array.isArray(schemeState.schemes) ? schemeState.schemes.find((scheme) => scheme && scheme.active) : null;
+    const canApply = Boolean(activeScheme && activeScheme.installed === true && activeScheme.switchable === true);
+    actions.push(createActionDescriptor({
+        id: 'scheme-preview', contributorId: OFFICER_ID,
+        label: { zh: '方案预览', en: 'Preview scheme' },
+        description: { zh: '预览目标控制方案的换算结果与可应用性。', en: 'Preview conversion and applicability of a control scheme.' },
+        transport: 'officer-http', rpc: '/budget-officer/api/scheme/preview',
+        availability: enabled ? 'ready' : 'disabled',
+        ...(enabled ? {} : { disabledIssue: actionIssue('E_ACTION_SCHEME_PREVIEW_UNAVAILABLE', { zh: '方案预览不可用', en: 'Scheme preview unavailable' }, { zh: '插件已停用', en: 'Plugin disabled' }, 'plugin disabled') }),
+        paramsSchema: { type: 'object', properties: { schemeId: { type: 'string' }, amount: { type: 'number' }, unit: { type: 'string' } }, required: ['amount', 'unit'] },
+    }));
+    actions.push(createActionDescriptor({
+        id: 'scheme-apply', contributorId: OFFICER_ID,
+        label: { zh: '应用控制方案', en: 'Apply control scheme' },
+        description: {
+            zh: canApply ? '应用当前控制方案并通知目标控制器。' : '降级：目标控制器未启用运行时写入，仅记录为 advisory 方案。',
+            en: canApply ? 'Apply the active control scheme and notify the target controller.' : 'Degraded: target runtime write is not enabled; recorded as advisory only.',
+        },
+        tone: 'primary', transport: 'officer-http', rpc: '/budget-officer/api/scheme/apply',
+        availability: enabled ? 'ready' : 'disabled',
+        ...(enabled ? {} : { disabledIssue: actionIssue('E_ACTION_SCHEME_APPLY_UNAVAILABLE', { zh: '方案应用不可用', en: 'Scheme apply unavailable' }, { zh: '插件已停用', en: 'Plugin disabled' }, 'plugin disabled') }),
+        confirm: { zh: '确认切换控制方案？', en: 'Switch the control scheme?' },
+        paramsSchema: { type: 'object', properties: { schemeId: { type: 'string', enum: ['soft-budget-watch', 'hard-os-quota'] } }, required: ['schemeId'] },
+        ...(canApply ? {} : { fallbackCommands: ['POST /budget-officer/api/scheme/apply ' + JSON.stringify({ schemeId: 'soft-budget-watch' })] }),
+    }));
+    return actions;
+}
+
 export function createDashboardActions({ state, envProvider, serviceProbe, probeOptions } = {}) {
     const resolveEnv = () => ({ ...(typeof envProvider === 'function' ? envProvider() : process.env) });
+    let lastModel = null;
+    let lastModelAt = 0;
+    let publisher = null;
     let probing = false;
     let probeHistory = [];
     const publicProbeHistory = (env) => (env ? readProbeHistoryFile(env) : probeHistory).map((item) => ({ ...item }));
@@ -262,10 +568,11 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
         };
         const cliChecklist = (Array.isArray(collected.data['dsh-cost-meter'] && collected.data['dsh-cost-meter'].cliChecklist) ? collected.data['dsh-cost-meter'].cliChecklist : [])
             .map((item) => ({ ...item, actions: listActionsForCliItem(item, { serviceProbe }) }));
-        return {
+        const capturedAt = new Date().toISOString();
+        const base = {
             ok: true,
             schema: 'dsh-budget-officer/overview@1',
-            capturedAt: new Date().toISOString(),
+            capturedAt,
             config: { enabled: state.config.enabled, displayCurrency: state.config.displayCurrency, cnyPerUsd: state.config.cnyPerUsd, refreshIntervalSec: state.config.refreshIntervalSec, conversionPolicy: state.config.conversionPolicy, weightedPriceCnyPerMillion: state.config.weightedPriceCnyPerMillion, weightedRatios: state.config.weightedRatios, watchedPlugins: state.config.watchedPlugins, enableModelsDev: state.config.enableModelsDev, pricingCacheTtlMs: state.config.pricingCacheTtlMs, pricingFetchTimeoutMs: state.config.pricingFetchTimeoutMs, crossCheckDeltaPct: state.config.crossCheckDeltaPct, fundingPlans: Array.isArray(state.config.fundingPlans) ? state.config.fundingPlans : [], providerAliases: { ...(state.config.providerAliases || {}) } },
             summary, anomalies, adapters: collected.adapters, suggestions: collected.suggestions,
             schemes,
@@ -277,11 +584,25 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
             osQuota: collected.data['dsh-os-quota'],
             probeHistory: publicProbeHistory(env),
         };
+        const issues = [
+            ...anomalyIssues(anomalies),
+            ...adapterIssues(collected.adapters),
+            ...pricingIssues(priceCatalog),
+            ...probeIssues(base.probeHistory),
+        ];
+        const actions = buildActions({ data: base, state, serviceProbe });
+        const overviewResult = { ...base, observedAt: capturedAt, issues, actions };
+        lastModel = buildReadModel(overviewResult, capturedAt);
+        lastModelAt = Date.now();
+        if (typeof publisher === 'function') { try { publisher(lastModel); } catch { /* notification is best effort */ } }
+        return overviewResult;
     }
     async function preview(payload = {}) {
         const env = resolveEnv(); env._home = state.home;
         const collected = await collectAdapters({ env, config: state.config, serviceProbe });
-        return previewScheme({ schemeId: payload.schemeId || 'soft-budget-watch', amount: payload.amount, unit: payload.unit, env, adapters: collected.adapters, config: state.config });
+        const result = previewScheme({ schemeId: payload.schemeId || 'soft-budget-watch', amount: payload.amount, unit: payload.unit, env, adapters: collected.adapters, config: state.config });
+        if (!result || typeof result !== 'object') return result;
+        return { ...result, issues: adapterIssues(collected.adapters) };
     }
     async function apply(payload = {}) {
         const env = resolveEnv(); env._home = state.home;
@@ -298,21 +619,59 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
         const collected = await collectAdapters({ env, config: state.config, serviceProbe });
         const gate = checkBudgetWatchGrantCompatibility(collected.adapters);
         if (!gate.ok) return { ok: false, error: gate.error };
+        let service;
+        if (typeof serviceProbe === 'function') { try { service = serviceProbe('budgetWatch'); } catch { service = undefined; } }
+        const hasGrantMethod = Boolean(service && typeof service.grant === 'function');
+        if (hasGrantMethod) {
+            try {
+                const result = await service.grant(payload);
+                if (result && typeof result === 'object') return { ...result, transport: 'service' };
+                return { ok: true, result, transport: 'service' };
+            } catch (error) {
+                const message = String(error && error.message ? error.message : error);
+                return {
+                    ok: false, error: message, transport: 'service', degraded: false,
+                    issues: [actionIssue('E_GRANT_SERVICE_ERROR', ISSUE_MESSAGES.grantError.title, ISSUE_MESSAGES.grantError.summary, message)],
+                };
+            }
+        }
+        const fallbackReason = service && typeof service === 'object'
+            ? 'budgetWatch service missing grant method'
+            : 'budgetWatch service unavailable (missing service or grant method)';
+        const fallbackIssue = actionIssue('E_GRANT_HTTP_FALLBACK', ISSUE_MESSAGES.grantFallback.title, ISSUE_MESSAGES.grantFallback.summary, fallbackReason);
         const targetHost = /^127\.0\.0\.1:\d{1,5}$/.test(String(host || '')) ? String(host) : '';
-        if (!targetHost || typeof fetch !== 'function') return { ok: false, error: 'budget-watch grant route unavailable' };
+        if (!targetHost || typeof fetch !== 'function') {
+            return { ok: false, error: 'budget-watch grant route unavailable', transport: 'http-fallback', degraded: true, fallbackReason, issues: [fallbackIssue] };
+        }
         try {
             const response = await fetch('http://' + targetHost + '/api/budget-watch/grant', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(payload) });
             const body = await response.json().catch(() => null);
-            if (!response.ok || !body) return { ok: false, error: (body && body.error) || ('HTTP ' + response.status) };
-            return body;
-        } catch (error) { return { ok: false, error: String(error && error.message ? error.message : error) }; }
+            if (!response.ok || !body) {
+                return { ok: false, error: (body && body.error) || ('HTTP ' + response.status), transport: 'http-fallback', degraded: true, fallbackReason, issues: [fallbackIssue] };
+            }
+            return { ...body, transport: 'http-fallback', degraded: true, fallbackReason, issues: [...(Array.isArray(body.issues) ? body.issues : []), fallbackIssue] };
+        } catch (error) {
+            return { ok: false, error: String(error && error.message ? error.message : error), transport: 'http-fallback', degraded: true, fallbackReason, issues: [fallbackIssue] };
+        }
     }
-    return { overview, preview, apply, configList, configSet, runAction, probe, grantBudget };
+    async function issuesNow() {
+        const env = resolveEnv(); env._home = state.home;
+        const collected = await collectAdapters({ env, config: state.config, serviceProbe });
+        return adapterIssues(collected.adapters);
+    }
+    async function getReadModel() {
+        // Short cache keeps reverse consumers from triggering a full overview storm.
+        if (lastModel && Date.now() - lastModelAt < 2000) return lastModel;
+        await overview();
+        return lastModel;
+    }
+    function setPublisher(fn) { publisher = typeof fn === 'function' ? fn : null; }
+    return { overview, preview, apply, configList, configSet, runAction, probe, grantBudget, issuesNow, getReadModel, setPublisher };
 }
 
 export function mountRoutes(webServer, actions) {
     const disposers = [];
-    const register = (path, handler) => disposers.push(webServer.register({ kind: 'exact', path, handler }));
+    const register = (routePath, handler) => registerExactRoute(webServer, disposers, routePath, handler);
     register('/budget-officer/api/overview', async (request, response) => {
         if (request.method !== 'GET') { response.writeHead(405, { allow: 'GET' }); response.end(); return; }
         let quotaHint = null;
@@ -321,54 +680,59 @@ export function mountRoutes(webServer, actions) {
             const raw = url.searchParams.get('quotaHint');
             if (raw) { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) quotaHint = parsed; }
         } catch { quotaHint = null; }
-        try { sendJson(response, 200, await actions.overview({ quotaHint })); } catch (error) { sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) }); }
+        try { sendJson(response, 200, await actions.overview({ quotaHint })); } catch (error) { sendJsonError(response, 500, error); }
+    });
+    register('/budget-officer/api/read-model', async (request, response) => {
+        if (request.method !== 'GET') { response.writeHead(405, { allow: 'GET' }); response.end(); return; }
+        if (typeof actions.getReadModel !== 'function') { sendJsonError(response, 503, new Error('read model unavailable')); return; }
+        try { sendJson(response, 200, await actions.getReadModel()); } catch (error) { sendJsonError(response, 500, error); }
     });
     register('/budget-officer/api/scheme/preview', async (request, response) => {
         if (request.method !== 'POST') { response.writeHead(405, { allow: 'POST' }); response.end(); return; }
         if (rejectCrossOrigin(request, response)) return;
-        let body; try { body = await readJsonBody(request); } catch (error) { sendJson(response, 400, { ok: false, error: String(error.message || error) }); return; }
-        try { sendJson(response, 200, await actions.preview(body)); } catch (error) { sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) }); }
+        let body; try { body = await readJsonBody(request); } catch (error) { sendJsonError(response, 400, error); return; }
+        try { sendJson(response, 200, await actions.preview(body)); } catch (error) { sendJsonError(response, 500, error); }
     });
     register('/budget-officer/api/scheme/apply', async (request, response) => {
         if (request.method !== 'POST') { response.writeHead(405, { allow: 'POST' }); response.end(); return; }
         if (rejectCrossOrigin(request, response)) return;
-        let body; try { body = await readJsonBody(request); } catch (error) { sendJson(response, 400, { ok: false, error: String(error.message || error) }); return; }
-        try { sendJson(response, 200, await actions.apply(body)); } catch (error) { sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) }); }
+        let body; try { body = await readJsonBody(request); } catch (error) { sendJsonError(response, 400, error); return; }
+        try { sendJson(response, 200, await actions.apply(body)); } catch (error) { sendJsonError(response, 500, error); }
     });
     register('/budget-officer/api/action', async (request, response) => {
         if (request.method !== 'POST') { response.writeHead(405, { allow: 'POST' }); response.end(); return; }
         if (rejectCrossOrigin(request, response)) return;
-        let body; try { body = await readJsonBody(request); } catch (error) { sendJson(response, 400, { ok: false, error: String(error.message || error) }); return; }
-        try { const result = await actions.runAction(body); sendJson(response, result && result.ok ? 200 : 400, result); } catch (error) { sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) }); }
+        let body; try { body = await readJsonBody(request); } catch (error) { sendJsonError(response, 400, error); return; }
+        try { const result = await actions.runAction(body); sendJson(response, result && result.ok ? 200 : 400, result); } catch (error) { sendJsonError(response, 500, error); }
     });
     register('/budget-officer/api/probe', async (request, response) => {
         if (request.method !== 'POST') { response.writeHead(405, { allow: 'POST' }); response.end(); return; }
         if (rejectCrossOrigin(request, response)) return;
-        let body; try { body = await readJsonBody(request); } catch (error) { sendJson(response, 400, { ok: false, error: String(error.message || error) }); return; }
+        let body; try { body = await readJsonBody(request); } catch (error) { sendJsonError(response, 400, error); return; }
         try {
             const result = await actions.probe(body);
             const status = result && result.ok ? 200 : (result && result.code === 'probe-busy' ? 409 : 400);
             sendJson(response, status, result);
-        } catch (error) { sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) }); }
+        } catch (error) { sendJsonError(response, 500, error); }
     });
     register('/budget-officer/api/config', async (request, response) => {
         if (request.method === 'GET') { sendJson(response, 200, actions.configList()); return; }
         if (request.method !== 'POST') { response.writeHead(405, { allow: 'GET, POST' }); response.end(); return; }
         if (rejectCrossOrigin(request, response)) return;
-        let body; try { body = await readJsonBody(request); } catch (error) { sendJson(response, 400, { ok: false, error: String(error.message || error) }); return; }
-        if (typeof body.key !== 'string') { sendJson(response, 400, { ok: false, error: 'key is required' }); return; }
+        let body; try { body = await readJsonBody(request); } catch (error) { sendJsonError(response, 400, error); return; }
+        if (typeof body.key !== 'string') { sendJsonError(response, 400, new Error('key is required')); return; }
         sendJson(response, 200, actions.configSet(body.key, body.value));
     });
     register('/budget-officer/api/grant', async (request, response) => {
         if (request.method !== 'POST') { response.writeHead(405, { allow: 'POST' }); response.end(); return; }
         if (rejectCrossOrigin(request, response)) return;
-        let body; try { body = await readJsonBody(request); } catch (error) { sendJson(response, 400, { ok: false, error: String(error.message || error) }); return; }
+        let body; try { body = await readJsonBody(request); } catch (error) { sendJsonError(response, 400, error); return; }
         try {
             const localPort = request.socket && Number(request.socket.localPort);
             const loopback = Number.isInteger(localPort) && localPort > 0 && localPort <= 65535 ? '127.0.0.1:' + localPort : '';
             const result = await actions.grantBudget(body, loopback);
             sendJson(response, result && result.ok ? 200 : 400, result);
-        } catch (error) { sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error) }); }
+        } catch (error) { sendJsonError(response, 500, error); }
     });
     return disposers;
 }

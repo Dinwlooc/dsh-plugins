@@ -11,11 +11,13 @@ import { auditPackage, collectAudit, CATEGORIES, scanPrivacy } from '../audit.js
 import { createDashboardActions, mountRoutes } from '../routes.js';
 import { collectRuntimeHealth, createTransitionTracker } from '../runtime.js';
 import { scanUpdates, applyUpdates, unifiedChecks, runSecurityUpdate } from '../update.js';
-import { DEFAULTS, createConfigState } from '../config.js';
+import { DEFAULTS, createConfigState, describeFields } from '../config.js';
 import { apply } from '../index.js';
 import { MESSAGES, render } from '../messages.js';
+const SK_SECRET = ['sk', '1234567890abcdefghij'].join('-');
 import { computeRisk, riskLevelForCategory, validateRiskWeights, DEFAULT_RISK_WEIGHTS } from '../risk.js';
 import { buildReleaseNotes, compareVersions } from '../release-notes.js';
+import { getOfficerPlatformService, readOfficerSection, registerOfficerPlatform, createOfficerReadModel, createSection } from '../lib/officer-kit/index.js';
 
 const REMOTE_HOST_URL = 'https://' + 'remote-service.example';
 const HIDDEN_HOST_URL = 'https://' + 'hidden.example';
@@ -993,7 +995,7 @@ try {
         assert.deepEqual(scanPrivacy(good, DEFAULTS).findings, []);
     });
 
-    await test('local plugin privacy secrets become privacy anomalies', async () => {
+    await test('local plugin privacy secrets stay separate from Airlock anomalies and are redacted', async () => {
         const local = path.join(tmp, 'local-secret');
         pkg(local, 'local-secret-plugin', "const token = '" + 'sk-' + '1234567890abcdefghij' + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
         const manager = {
@@ -1001,13 +1003,277 @@ try {
             async listVersions() { return { status: 'refused' }; },
         };
         const checks = await unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'testp', watchedPlugins: [] }, env: { DSH_HOME: home, DSH_PROFILE: 'testp' } });
-        const anomaly = checks.anomalies.find((item) => item.packageName === 'local-secret-plugin');
-        assert.ok(anomaly);
-        assert.equal(anomaly.privacy, true);
-        assert.equal(anomaly.level, 'privacy');
-        assert.ok(anomaly.matches.some((hit) => hit.file === 'index.js' && hit.line === 1));
+        assert.equal(checks.anomalies.some((item) => item.packageName === 'local-secret-plugin'), false);
+        const signal = checks.privacy.signals.find((item) => item.packageName === 'local-secret-plugin');
+        assert.ok(signal);
+        assert.ok(signal.findings.some((hit) => hit.file === 'index.js' && hit.line === 1));
+        assert.ok(signal.findings.every((hit) => !String(hit.snippet).includes(SK_SECRET)));
+        const issue = checks.issues.find((item) => item.code === 'E_PRIVACY_SECRET_FOUND' && item.llm.facts.packageName === 'local-secret-plugin');
+        assert.ok(issue);
+        assert.equal(issue.redacted, true);
+        assert.equal(JSON.stringify(checks).includes(SK_SECRET), false);
         assert.equal(checks.inventory.find((item) => item.name === 'local-secret-plugin').sourceKind, 'local');
     });
+    await test('cross-origin POST to update is rejected with 403 while same-origin succeeds', async () => {
+        const manager = fakeManager();
+        const state = createConfigState({ profile: 'testp', watchedPlugins: [] }, { DSH_HOME: home });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const updateRoute = registrations.find((entry) => entry.path === '/security-officer/api/update');
+        const readModelRoute = registrations.find((entry) => entry.path === '/security-officer/api/read-model');
+        assert.ok(updateRoute && readModelRoute);
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const crossReq = Readable.from([Buffer.from(JSON.stringify({ action: 'check' }))]);
+        crossReq.method = 'POST';
+        crossReq.headers = { origin: 'http://evil.example', host: '127.0.0.1:4321' };
+        const crossRes = makeResponse();
+        await updateRoute.handler(crossReq, crossRes);
+        assert.equal(crossRes.statusCode, 403);
+        const crossBody = JSON.parse(crossRes.body);
+        assert.equal(crossBody.ok, false);
+        assert.ok(String(crossBody.error).includes('cross-origin'));
+        const sameReq = Readable.from([Buffer.from(JSON.stringify({ action: 'check' }))]);
+        sameReq.method = 'POST';
+        sameReq.headers = { origin: 'http://127.0.0.1:4321', host: '127.0.0.1:4321' };
+        const sameRes = makeResponse();
+        await updateRoute.handler(sameReq, sameRes);
+        assert.equal(sameRes.statusCode, 200);
+        assert.equal(JSON.parse(sameRes.body).ok, true);
+        assert.ok(Array.isArray(JSON.parse(sameRes.body).issues));
+        const readRes = makeResponse();
+        await readModelRoute.handler({ method: 'GET' }, readRes);
+        assert.equal(readRes.statusCode, 200);
+        const model = JSON.parse(readRes.body);
+        assert.equal(model.schema, 'dsh-officer-platform/read-model@1');
+        assert.equal(model.officerId, 'security-officer');
+        for (const sectionId of ['security.checks', 'security.host', 'security.integrations', 'security.inventory', 'security.risks', 'security.privacy']) {
+            const section = model.sections[sectionId];
+            assert.ok(section, sectionId);
+            assert.equal(section.schema, 'dsh-security-officer/' + sectionId + '@1');
+            for (const field of ['observedAt', 'stale', 'source', 'status', 'data', 'summary', 'issues']) assert.ok(Object.prototype.hasOwnProperty.call(section, field), sectionId + '.' + field);
+            assert.ok(Array.isArray(section.issues));
+        }
+        assert.ok(Array.isArray(model.actions));
+        assert.ok(model.actions.some((action) => action.id === 'scan'));
+        assert.ok(model.actions.some((action) => action.id === 'full'));
+        assert.ok(model.actions.every((action) => action.schema === 'dsh-officer-kit/action-descriptor@1'));
+        assert.ok(Array.isArray(model.issues));
+    });
+
+    await test('privacy scan snippets are redacted and truncated before output', () => {
+        const secretDir = path.join(tmp, 'privacy-redact');
+        const rawSecret = 'sk-' + '1234567890abcdefghij';
+        write(path.join(secretDir, 'index.js'), "const key = '" + rawSecret + "';\n" + 'const pad = ' + JSON.stringify('x'.repeat(300)) + ';\n');
+        const scan = scanPrivacy(secretDir, DEFAULTS);
+        const hit = scan.findings.find((item) => item.type === 'api-key');
+        assert.ok(hit);
+        assert.equal(String(hit.snippet).includes(rawSecret), false);
+        assert.ok(String(hit.snippet).includes('[REDACTED]'));
+        assert.ok(String(hit.snippet).length <= 160);
+        const longDir = path.join(tmp, 'privacy-long');
+        write(path.join(longDir, 'index.js'), "// " + 'y'.repeat(300) + " sk-" + '1234567890abcdefghij' + "\n");
+        const longScan = scanPrivacy(longDir, DEFAULTS);
+        assert.ok(longScan.findings.length > 0);
+        assert.ok(longScan.findings.every((item) => String(item.snippet).length <= 160 && !String(item.snippet).includes(SK_SECRET)));
+    });
+
+    await test('Airlock anomalies, privacy signals, host errors and integration mismatches yield unified tri-party issues', async () => {
+        const sepHome = path.join(tmp, 'sep-home');
+        const sepProfile = path.join(sepHome, 'profiles', 'sep');
+        write(path.join(sepProfile, 'package.json'), JSON.stringify({ name: 'sep-profile', version: '1.0.0' }));
+        const local = path.join(tmp, 'sep-secret');
+        pkg(local, 'sep-local-secret', "const token = '" + 'sk-' + '1234567890abcdefghij' + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
+        write(path.join(sepProfile, '.airlock', 'ledger.json'), JSON.stringify({ version: 1, approved: {} }));
+        write(path.join(sepProfile, '.airlock', 'reports', 'a.json'), JSON.stringify({ packageName: 'airlock-anomaly-plugin', version: '1.0.0', score: 40, level: 'review', checkedAt: '2026-01-02T00:00:00Z', reasons: [{ en: 'scanner missing' }], checks: [] }));
+        const manager = {
+            async listBundles() {
+                return [
+                    { name: 'sep-local-secret', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:' + local, rows: [] },
+                    { name: 'airlock-anomaly-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', rows: [] },
+                    { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile', rows: [] },
+                    { name: 'dsh-score', version: '0.2.40', enabled: true, installed: true, availability: 'profile', rows: [] },
+                    { name: 'broken-bundle', version: '0.0.1', enabled: false, installed: false, availability: 'profile', error: { code: 'failed' }, rows: [] },
+                ];
+            },
+            async listVersions() { return { status: 'refused' }; },
+        };
+        const checks = await unifiedChecks({
+            pluginManager: manager,
+            config: { ...DEFAULTS, profile: 'sep', watchedPlugins: ['dsh-plugin-airlock', 'dsh-score'] },
+            env: { DSH_HOME: sepHome, DSH_PROFILE: 'sep' },
+            serviceProbe: (name) => (name === 'airlock' ? { registerScanner() {} } : undefined),
+        });
+        const anomaly = checks.anomalies.find((item) => item.packageName === 'airlock-anomaly-plugin');
+        assert.ok(anomaly);
+        assert.equal(checks.anomalies.some((item) => item.packageName === 'sep-local-secret'), false);
+        assert.ok(checks.privacy.signals.some((item) => item.packageName === 'sep-local-secret'));
+        const codes = new Set(checks.issues.map((item) => item.code));
+        assert.ok(codes.has('E_INTEGRATION_ANOMALY'));
+        assert.ok(codes.has('E_PRIVACY_SECRET_FOUND'));
+        assert.ok(codes.has('E_INTEGRATION_MISMATCH'));
+        assert.ok(codes.has('E_HOST_BUNDLE_ERROR'));
+        for (const issue of checks.issues) {
+            assert.equal(issue.schema, 'dsh-officer-kit/diagnostic-issue@1');
+            assert.equal(issue.redacted, true);
+            assert.equal(typeof issue.user, 'object');
+            assert.equal(typeof issue.developer, 'object');
+            assert.equal(typeof issue.llm, 'object');
+            assert.equal(typeof issue.llm.summary, 'string');
+            assert.equal(JSON.stringify(issue).includes(SK_SECRET), false);
+        }
+        assert.ok(checks.issues.every((item) => item.schema === 'dsh-officer-kit/diagnostic-issue@1'));
+    });
+
+    await test('model tools carry DiagnosticIssue arrays for success and failure returns', async () => {
+        process.env.DSH_HOME = path.join(tmp, 'issue-tool-home');
+        delete process.env.DSH_PROFILE_DIR;
+        delete process.env.DSH_PROFILE;
+        const registered = [];
+        apply({ tools: { register(definition) { registered.push(definition); return () => {}; } }, effect(fn) { fn(); } }, {});
+        const audit = registered.find((tool) => tool.name === 'security_audit');
+        const configTool = registered.find((tool) => tool.name === 'security_officer_config');
+        const updateTool = registered.find((tool) => tool.name === 'security_officer_update');
+        for (const result of [
+            await audit.execute({ paths: [good] }),
+            await audit.execute({ paths: 'bad' }),
+            await configTool.execute({ action: 'list' }),
+            await configTool.execute({ action: 'set', key: 'nope', value: 1 }),
+            await updateTool.execute({ action: 'nope' }),
+            await updateTool.execute({ action: 'scan' }),
+        ]) {
+            assert.ok(Array.isArray(result.issues), JSON.stringify(result).slice(0, 200));
+            for (const issue of result.issues) {
+                assert.equal(issue.schema, 'dsh-officer-kit/diagnostic-issue@1');
+                assert.equal(issue.redacted, true);
+                assert.ok(issue.user && issue.developer && issue.llm);
+            }
+        }
+    });
+
+    await test('platform service exposes versioned sections with schema, stale and absent fallbacks', async () => {
+        const savedHome = process.env.DSH_HOME;
+        const savedProfile = process.env.DSH_PROFILE;
+        const savedDir = process.env.DSH_PROFILE_DIR;
+        try {
+            process.env.DSH_HOME = home;
+            process.env.DSH_PROFILE = 'testp';
+            delete process.env.DSH_PROFILE_DIR;
+            const provided = {};
+            const manager = fakeManager();
+            const ctx = {
+                tools: { register() { return () => {}; } },
+                effect(fn) { fn(); },
+                get(name) { if (name === 'pluginManager') return manager; return provided[name]; },
+                provide(name, value) { provided[name] = value; },
+            };
+            apply(ctx, { profile: 'testp', watchedPlugins: [] });
+            const service = getOfficerPlatformService(ctx);
+            assert.ok(service);
+            assert.ok(service.describe().officers.some((officer) => officer.officerId === 'security-officer'));
+            const good = await readOfficerSection(ctx, 'security-officer', 'security.checks', { expectedSchema: 'dsh-security-officer/security.checks@1' });
+            assert.equal(good.ok, true);
+            assert.equal(good.data.schema, 'dsh-security-officer/checks@1');
+            assert.ok(Array.isArray(good.issues));
+            const mismatch = await readOfficerSection(ctx, 'security-officer', 'security.checks', { expectedSchema: 'dsh-security-officer/security.checks@2' });
+            assert.equal(mismatch.ok, false);
+            assert.equal(mismatch.code, 'E_SCHEMA_MISMATCH');
+            assert.equal(mismatch.issue.schema, 'dsh-officer-kit/diagnostic-issue@1');
+            const missing = await readOfficerSection(ctx, 'security-officer', 'security.nope', {});
+            assert.equal(missing.ok, false);
+            assert.equal(missing.code, 'E_SECTION_UNAVAILABLE');
+            const absent = await readOfficerSection(ctx, 'nobody-officer', 'security.checks', {});
+            assert.equal(absent.ok, false);
+            assert.equal(absent.code, 'E_OFFICER_UNAVAILABLE');
+            let snapshot = createOfficerReadModel({
+                officerId: 'stale-probe',
+                version: '1.0.0',
+                sections: { 'probe.x': createSection({ schema: 'probe-officer/probe.x@1', observedAt: '2020-01-01T00:00:00.000Z', stale: true, data: { value: 1 } }) },
+            });
+            registerOfficerPlatform(ctx, { officerId: 'stale-probe', version: '1.0.0', capabilities: ['probe'], getSnapshot: async () => snapshot });
+            const stale = await readOfficerSection(ctx, 'stale-probe', 'probe.x', { expectedSchema: 'probe-officer/probe.x@1' });
+            assert.equal(stale.ok, false);
+            assert.equal(stale.code, 'E_SECTION_STALE');
+            const staleAllowed = await readOfficerSection(ctx, 'stale-probe', 'probe.x', { expectedSchema: 'probe-officer/probe.x@1', allowStale: true });
+            assert.equal(staleAllowed.ok, true);
+            assert.equal(staleAllowed.stale, true);
+        } finally {
+            if (savedHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = savedHome;
+            if (savedProfile === undefined) delete process.env.DSH_PROFILE; else process.env.DSH_PROFILE = savedProfile;
+            if (savedDir === undefined) delete process.env.DSH_PROFILE_DIR; else process.env.DSH_PROFILE_DIR = savedDir;
+        }
+    });
+
+    await test('config writes persist atomically and a fresh config state reads them back', async () => {
+        const savedHome = process.env.DSH_HOME;
+        try {
+            process.env.DSH_HOME = path.join(tmp, 'persist-home');
+            delete process.env.DSH_PROFILE_DIR;
+            delete process.env.DSH_PROFILE;
+            const first = createConfigState({}, process.env);
+            const set = first.set('maxDepth', 9);
+            assert.equal(set.ok, true);
+            assert.equal(set.source, 'persisted');
+            const file = path.join(tmp, 'persist-home', 'security-officer', 'config.json');
+            assert.ok(fs.existsSync(file));
+            assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).maxDepth, 9);
+            const second = createConfigState({}, process.env);
+            assert.equal(second.config.maxDepth, 9);
+            assert.equal(second.sources.maxDepth, 'persisted');
+            const fields = describeFields(second);
+            assert.equal(fields.find((field) => field.key === 'maxDepth').value, 9);
+            assert.equal(fields.find((field) => field.key === 'maxDepth').source, 'persisted');
+            assert.ok(Array.isArray(fields));
+        } finally {
+            if (savedHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = savedHome;
+        }
+    });
+
+    await test('client renders redacted privacy signals and issues from the new overview shape', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        const rawSecret = 'sk-' + '1234567890abcdefghij';
+        const body = {
+            ok: true,
+            schema: 'dsh-security-officer/overview@1',
+            capturedAt: '2026-01-02T03:04:05.000Z',
+            checks: {
+                ok: true,
+                capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, findings: [] },
+                host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
+                integrations: [], inventory: [], runtime: null, risk: null, decisions: [], anomalies: [],
+                privacy: { schema: 'dsh-security-officer/privacy@1', capturedAt: '2026-01-02T03:04:05.000Z', signals: [{ schema: 'dsh-security-officer/privacy-signal@1', packageName: 'local-x', version: '1.0.0', enabled: true, findings: [{ file: 'index.js', line: 1, column: 10, type: 'api-key', label: 'API secret key', snippet: "const key = '" + rawSecret + "';" }] }] },
+                issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_PRIVACY_SECRET_FOUND', severity: 'warn', redacted: true, user: { title: { zh: '隐私发现', en: 'Privacy finding' }, summary: { zh: '发现疑似密钥', en: 'secret-like value found' }, nextSteps: [] }, developer: {}, llm: {} }],
+            },
+            issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_PRIVACY_SECRET_FOUND', severity: 'warn', redacted: true, user: { title: { zh: '隐私发现', en: 'Privacy finding' }, summary: { zh: '发现疑似密钥', en: 'secret-like value found' }, nextSteps: [] }, developer: {}, llm: {} }],
+            actions: [{ schema: 'dsh-officer-kit/action-descriptor@1', id: 'scan', availability: 'ready' }],
+            lastUpdate: null,
+            versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(body)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        let loaded = null;
+        const sandbox = { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage };
+        vm.runInNewContext(code, sandbox);
+        const reactStub = {
+            createElement: (type, props, ...children) => (typeof type === 'function' ? type({ ...(props || {}), children }) : [type, props, ...children]),
+            useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+            useEffect: () => {},
+            useCallback: (fn) => fn,
+        };
+        const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const slotCalls = [];
+        client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
+        const tree = slotCalls.find((call) => call.meta.name === 'main').component({ t: (key) => key });
+        const serialized = JSON.stringify(tree);
+        assert.ok(serialized.includes('privacy.title'));
+        assert.ok(serialized.includes('privacy.sub'));
+        assert.ok(serialized.includes('issues.title'));
+        assert.ok(serialized.includes('issues.item'));
+        assert.ok(serialized.includes('local-x'));
+        assert.ok(serialized.includes('[REDACTED]'));
+        assert.equal(serialized.includes(rawSecret), false);
+    });
+
 } finally {
     for (const [key, value] of Object.entries(savedEnv)) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;

@@ -82,3 +82,13 @@
 8.8 插件须随包分发供 LLM 理解与操作本插件的工具与通道：至少提供结构化的配置发现能力（列出配置键、当前值、来源、默认值、取值范围与生效方式）和授权后的配置读写能力，使 LLM 在获得授权后可自行配置插件细节；返回须为严格 JSON 安全对象（与 3.1 一致）。
 8.9 LLM 配置通道须遵守授权边界：写操作仅限于用户授权范围内的插件配置，不得越权修改宿主或系统配置；写入前校验配置，写入后回读确认并反馈生效方式；凭据、令牌等敏感值不得在工具输出中明文回显或写入日志。
 8.10 第 8 章要求的实现须有夹具覆盖：修改配置键改变实际行为、机制可独立启停、第三方程序缺失时的回退路径、平台分支回退与 LLM 配置通道的读写及越权拒绝。
+
+## 9 集成官（Officer）类插件基本范式
+
+9.1 本地同类集成官插件（预算官、安全官及后续同类插件）采用「单一权威源码 + 插件内联」：权威源码为 `shared/officer-kit/`，插件把其中全部运行时 `*.js` 原样内联到 `<plugin>/lib/officer-kit/`，不得在插件内改写；`package.json.files` 必须覆盖 `lib/**/*.js`。
+9.2 一致性总闸为 `node dsh-plugins/test/officer-kit-consistency.test.mjs`，须输出 `fail=0`；权威契约、模块职责与新插件起步清单见 `shared/officer-kit/README.md`。
+9.3 配置持久化与回读、HTTP JSON 收发与写路由同源校验、SSE、运行时宿主门面、工具/面板挂载、兼容状态机、诊断问题、动作描述与读模型必须使用内联 kit，不得在各插件重新复制同义实现。
+9.4 领域专门实现（资金核销、探测标定、能力审计、Airlock 信号、隐私扫描、发布说明等）只作为贡献者数据进入 sections / issues / actions，核心与前端不得按下游插件名写死分支；隐私与凭据命中必须经 kit `redactSecrets` 脱敏后才能进入返回、日志、面板或 LLM 上下文。
+9.5 每个 Officer 必须注册只读 `officerPlatform` 宿主服务并挂 `GET <prefix>/api/read-model`，返回版本化读模型（`schema`、`contractVersion`、各 section 独立 schema 与 `observedAt/stale/source/status/issues`）。消费方只经 kit `readOfficerSection` 读取，兼容且新鲜才采用，缺席/不匹配/陈旧必须回退本地；禁止以 `inject: ['officerPlatform']` 强声明依赖；读模型只读，写动作走独立通道，不得由数据拥有者把自身派生段写回为权威来源。
+9.6 面板与快速通道由服务端声明 `ActionDescriptor`（三态 `ready`/`disabled`/`hidden`、`disabledIssue`、`fallbackCommands`、锁与幂等语义）驱动，前端不得硬编码下游 RPC 或动作 id 特例；缓存必须校验 schema/contractVersion，`stale` 数据只作视觉占位，不得参与业务计算或抑制异常。
+9.7 所有错误、降级、不兼容、动作拒绝与告警必须产出统一三方 `DiagnosticIssue`（`user`/`developer`/`llm` 三投影、`redacted: true`），overview 与模型工具返回携带 `issues`，不得只回裸错误字符串。

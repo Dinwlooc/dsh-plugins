@@ -10,6 +10,7 @@ import { EventEmitter } from 'node:events';
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-home-'));
 process.env.DSH_HOME = HOME;
 const { apply } = await import('../index.js');
+const { registerOfficerPlatform } = await import('../lib/officer-kit/index.js');
 
 const results = [];
 function check(name, ok, detail = '') {
@@ -28,6 +29,8 @@ function makeEnv(home, extra = {}) {
     const tools = [];
     const guards = [];
     const routes = [];
+    const provided = {};
+    const canProvide = extra.provide !== false;
     const ctx = {
         tools: {
             register(tool) { tools.push(tool); return () => {}; },
@@ -38,6 +41,7 @@ function makeEnv(home, extra = {}) {
         on(event, handler) { handlers[event] = handler; return () => {}; },
         get() { return undefined; },
     };
+    if (canProvide) ctx.provide = (serviceName, value) => { provided[serviceName] = value; };
     // 自动发放单独加夹具验证；旧夹具默认关掉，避免账本被自动登记改写。
 apply(ctx, { thresholds: [0.6, 1.0], homeDir: home, remindUnregistered: false, autoRegister: false, ...extra });
     return {
@@ -48,6 +52,8 @@ apply(ctx, { thresholds: [0.6, 1.0], homeDir: home, remindUnregistered: false, a
         status: tools.find((t) => t.name === 'budget_status'),
         guards,
         routes,
+        provided,
+        ctx,
     };
 }
 
@@ -72,6 +78,20 @@ async function meter(stream, sessionId, u) {
 async function runRequest(request, agent, position = { turn: 1, step: 1 }) {
     const config = { provider: 'test-provider', model: 'test-model' };
     return request({ agent, ...position }, async () => config);
+}
+
+/** 面板异步路由调用器（officerPlatform 可用时 handler 在 Promise 后收尾）。 */
+function callPanel(routes, sessionId) {
+    const route = routes.find((r) => r.path === '/api/budget-watch/panel');
+    if (route === undefined) throw new Error('route not registered: /api/budget-watch/panel');
+    return new Promise((resolve, reject) => {
+        let body = '';
+        const res = { status: 0, writeHead(code) { this.status = code; }, end(text) { body = text; resolve(JSON.parse(text)); } };
+        try {
+            const ret = route.handler({ url: '/api/budget-watch/panel?session=' + sessionId }, res);
+            if (ret && typeof ret.catch === 'function') ret.catch(reject);
+        } catch (error) { reject(error); }
+    });
 }
 
 /** 假 HTTP 路由调用器：把 req 当 EventEmitter 喂 body，收 res.end 的 JSON。 */
@@ -814,6 +834,106 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     out = await on.status.execute({}, { agent: onChild });
     check('autoRegisterSubagents=true re-enables subagent top-up',
         /granted=1\.0k/.test(out.split('\n')[0]) && /used=0\b/.test(out.split('\n')[0]), out.split('\n')[0]);
+}
+
+// 39) budgetWatch Cordis Service：grant 复用账本写入语义；provide 缺席时安全跳过
+{
+    const env = makeEnv(home);
+    const service = env.provided.budgetWatch;
+    check('service: budgetWatch is provided with grant()', !!service && typeof service.grant === 'function');
+    const agent = agentWith('ssvc');
+    await env.register.execute({ tokens: 1000 }, { agent });
+    const ok = await service.grant({ sessionId: 'ssvc', tokens: 500, note: 'service test' });
+    check('service grant applies a top-up to the existing ledger',
+        ok.ok === true && ok.sessionId === 'ssvc' && ok.granted === 500 && ok.used === 0, JSON.stringify(ok));
+    const ledger = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'ssvc.json'), 'utf8'));
+    check('service grant marks topUpPending like the manual HTTP route',
+        ledger.task.granted === 500 && ledger.task.topUpPending === true, JSON.stringify(ledger.task));
+    const badId = await service.grant({ sessionId: 'bad!!', tokens: 500 });
+    check('service grant rejects an unsafe sessionId',
+        badId.ok === false && typeof badId.error === 'string' && /sessionId invalid/.test(badId.error), JSON.stringify(badId));
+    const zero = await service.grant({ sessionId: 'ssvc', tokens: 0 });
+    check('service grant rejects a non-positive amount',
+        zero.ok === false && typeof zero.error === 'string' && /positive safe integer/.test(zero.error), JSON.stringify(zero));
+    const deferred = await service.grant({ sessionId: 'ssvc-early', tokens: 1000 });
+    check('service grant before session start defers to auto grantTokens',
+        deferred.ok === true && deferred.deferred === true && deferred.nextGrantTokens === 1000, JSON.stringify(deferred));
+    const envNo = makeEnv(home, { provide: false });
+    check('service: apply safely skips provide when ctx.provide is unavailable',
+        envNo.provided.budgetWatch === undefined && envNo.routes.some((r) => r.path === '/api/budget-watch/panel'));
+}
+
+// 40) 面板反向复用预算官读模型：新鲜可用优先采用，缺席/不匹配/陈旧回退本地并附结构化状态
+{
+    const env = makeEnv(home, { officerMaxAgeMs: 120000 });
+    const agent = agentWith('sofficer');
+    await env.register.execute({ tokens: 2000 }, { agent });
+    await meter(env.stream, 'sofficer', usage(500));
+    const localPct = 0.25;
+    const modelOf = (section) => ({
+        schema: 'dsh-officer-platform/read-model@1', contractVersion: '1', officerId: 'budget-officer',
+        displayName: 'Budget Officer', version: '0.1.0', status: 'ok', capturedAt: new Date().toISOString(),
+        capabilities: [], sections: { 'budget.sessions': section }, actions: [], issues: [],
+    });
+    const sectionOf = (over = {}) => ({
+        schema: 'dsh-budget-officer/budget.sessions@1', status: 'ok', observedAt: new Date().toISOString(),
+        stale: false, source: 'budget-officer',
+        data: { sessions: [{ sessionId: 'sofficer', title: 'Officer Session', used: 1500, granted: 3000, remaining: 1500, pct: 0.5 }] },
+        summary: null, issues: [], ...over,
+    });
+    const withOfficer = async (section, fn) => {
+        const reg = registerOfficerPlatform({ effect: (f) => f() }, { officerId: 'budget-officer', getSnapshot: async () => modelOf(section) });
+        try { await fn(); } finally { reg.dispose(); }
+    };
+    await withOfficer(sectionOf(), async () => {
+        const st = await callPanel(env.routes, 'sofficer');
+        check('panel officer: fresh matching session overrides local metrics',
+            st.source === 'budget-officer' && st.used === 1500 && st.granted === 3000 && st.remaining === 1500
+            && Math.abs(st.budgetPct - 0.5) < 1e-6 && st.title === 'Officer Session' && st.level === 'ok'
+            && st.officer.ok === true, JSON.stringify(st));
+    });
+    for (const [rawPct, expectedRatio, expectedLevel] of [[0.5, 0.005, 'ok'], [1, 0.01, 'ok'], [120, 1.2, 'stop']]) {
+        await withOfficer(sectionOf({ data: { sessions: [{ sessionId: 'sofficer', title: 'Pct ' + rawPct, pct: rawPct }] } }), async () => {
+            const st = await callPanel(env.routes, 'sofficer');
+            check('panel officer: percent field pct=' + rawPct + ' scales as percentage',
+                Math.abs(st.budgetPct - expectedRatio) < 1e-6 && st.level === expectedLevel, JSON.stringify({ pct: st.budgetPct, level: st.level }));
+        });
+    }
+    await withOfficer(sectionOf({ data: { sessions: [{ sessionId: 'sofficer', title: 'Granted Pct', granted: 1000, pct: 50 }] } }), async () => {
+        const st = await callPanel(env.routes, 'sofficer');
+        check('panel officer: pct derives used when used is omitted and granted is present',
+            st.ok === true && st.used === 500 && Math.abs(st.budgetPct - 0.5) < 1e-6 && st.level === 'ok', JSON.stringify({ used: st.used, pct: st.budgetPct, level: st.level }));
+    });
+    await withOfficer(sectionOf({ schema: 'dsh-budget-officer/budget.sessions@2' }), async () => {
+        const st = await callPanel(env.routes, 'sofficer');
+        check('panel officer: schema mismatch falls back to local ledger with structured status',
+            st.used === 500 && Math.abs(st.budgetPct - localPct) < 1e-6 && st.source === undefined
+            && st.officer.ok === false && st.officer.code === 'E_SCHEMA_MISMATCH' && !!st.officer.issue && typeof st.officer.issue.code === 'string',
+            JSON.stringify(st.officer));
+    });
+    await withOfficer(sectionOf({ observedAt: '2000-01-01T00:00:00.000Z' }), async () => {
+        const st = await callPanel(env.routes, 'sofficer');
+        check('panel officer: stale section falls back to local ledger with structured status',
+            st.used === 500 && Math.abs(st.budgetPct - localPct) < 1e-6 && st.source === undefined
+            && st.officer.ok === false && st.officer.code === 'E_SECTION_STALE' && !!st.officer.issue,
+            JSON.stringify(st.officer));
+    });
+    const absent = await callPanel(env.routes, 'sofficer');
+    check('panel officer: absent service falls back to local ledger with structured status',
+        absent.used === 500 && Math.abs(absent.budgetPct - localPct) < 1e-6 && absent.source === undefined
+        && absent.officer.ok === false && absent.officer.code === 'E_PLATFORM_UNAVAILABLE' && !!absent.officer.issue,
+        JSON.stringify(absent.officer));
+}
+
+// 41) 内联权威 kit：与 shared/officer-kit 文件集逐字节一致
+{
+    const canonicalDir = new URL('../../shared/officer-kit/', import.meta.url);
+    const inlineDir = new URL('../lib/officer-kit/', import.meta.url);
+    const canonical = fs.readdirSync(canonicalDir).filter((n) => n.endsWith('.js')).sort();
+    const inline = fs.readdirSync(inlineDir).filter((n) => n.endsWith('.js')).sort();
+    const same = canonical.join(',') === inline.join(',')
+        && canonical.every((n) => fs.readFileSync(new URL(n, inlineDir), 'utf8') === fs.readFileSync(new URL(n, canonicalDir), 'utf8'));
+    check('inline: lib/officer-kit matches canonical shared/officer-kit sources', same, inline.join(','));
 }
 
 // 34) 前端：口径徽标在三态下可读（价表就绪 / 过期 / 未加载 / 回退计数）

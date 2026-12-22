@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { normalizeFundingPlans, hasHalfCalibration, fundingPlanScheduleError } from './funding.js';
+import { createConfigStore, resolveHomeDir, resolveProfileDir, configFileFor, readJsonFile, writeAtomicJson } from './lib/officer-kit/index.js';
 
 export const CONFIG_KEYS = ['enabled','displayCurrency','cnyPerUsd','refreshIntervalSec','conversionPolicy','weightedPriceCnyPerMillion','weightedRatios','watchedPlugins','enableModelsDev','pricingCacheTtlMs','pricingFetchTimeoutMs','crossCheckDeltaPct','providerAliases','fundingPlans','probe'];
 export const DEFAULTS = Object.freeze({
@@ -41,16 +40,9 @@ function cloneValue(key, value) {
     return value;
 }
 
-export function homeDir(env = process.env) {
-    if (env && typeof env.DSH_HOME === 'string' && env.DSH_HOME !== '') return env.DSH_HOME;
-    return path.join(env && env.USERPROFILE ? env.USERPROFILE : (env && env.HOME ? env.HOME : '.'), '.dsh');
-}
-export function profileDir(env = process.env) {
-    if (env && typeof env.DSH_PROFILE_DIR === 'string' && env.DSH_PROFILE_DIR !== '') return env.DSH_PROFILE_DIR;
-    const name = env && typeof env.DSH_PROFILE === 'string' ? env.DSH_PROFILE : '';
-    return name ? path.join(homeDir(env), 'profiles', name) : '';
-}
-export function configFile(home) { return path.join(home, 'budget-officer', 'config.json'); }
+export function homeDir(env = process.env) { return resolveHomeDir(env); }
+export function profileDir(env = process.env) { return resolveProfileDir(env); }
+export function configFile(home) { return configFileFor(home, 'budget-officer'); }
 
 function clampNumber(value, min, max) {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) return undefined;
@@ -148,43 +140,37 @@ export function validateField(key, value) {
 }
 
 export function readPersisted(home) {
-    try { const parsed = JSON.parse(fs.readFileSync(configFile(home), 'utf8')); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}; } catch { return {}; }
+    const parsed = readJsonFile(configFile(home), null);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
 }
 export function writePersisted(home, values) {
-    const file = configFile(home); fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
-    try { fs.writeFileSync(temp, JSON.stringify(values, null, 2) + '\n', 'utf8'); fs.renameSync(temp, file); }
-    catch (error) { try { fs.unlinkSync(temp); } catch {} throw error; }
+    writeAtomicJson(configFile(home), values);
 }
 
 export function createConfigState(rawConfig = {}, env = process.env) {
-    const home = homeDir(env);
-    const config = { ...DEFAULTS, weightedRatios: { ...DEFAULTS.weightedRatios }, watchedPlugins: [...DEFAULTS.watchedPlugins], providerAliases: {}, fundingPlans: [], probe: { ...DEFAULTS.probe } };
-    const sources = Object.fromEntries(CONFIG_KEYS.map((key) => [key, 'default']));
-    const apply = (patch, source) => {
-        if (!patch || typeof patch !== 'object') return;
-        for (const key of CONFIG_KEYS) {
-            if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
-            const checked = validateField(key, patch[key]);
-            if (checked.ok) { config[key] = cloneValue(key, checked.value); sources[key] = source; }
-        }
-    };
-    apply(rawConfig, 'config');
-    apply(readPersisted(home), 'persisted');
+    const store = createConfigStore({
+        dirName: 'budget-officer',
+        fields: CONFIG_KEYS.map((key) => ({
+            key,
+            defaultValue: DEFAULTS[key],
+            validate: (value) => validateField(key, value),
+            meta: CONFIG_META[key] || {},
+        })),
+        rawConfig,
+        env,
+        messages: {
+            unknownKey: 'unknown key: {key}',
+            invalidValue: '{reason}',
+            writeDenied: 'config write rejected: {reason}',
+        },
+    });
     return {
-        home, config, sources,
-        set(key, value) {
-            if (!CONFIG_KEYS.includes(key)) return { ok: false, error: 'unknown key: ' + String(key) };
-            const checked = validateField(key, value);
-            if (!checked.ok) return { ok: false, error: checked.error };
-            config[key] = cloneValue(key, checked.value);
-            const stored = readPersisted(home); stored[key] = config[key]; writePersisted(home, stored); sources[key] = 'persisted';
-            return { ok: true, key, value: key === 'probe' ? { ...config[key] } : config[key], source: sources[key] };
-        },
-        describe() {
-            const meta = CONFIG_META;
-            return { keys: CONFIG_KEYS.map((key) => ({ key, value: config[key], default: DEFAULTS[key], source: sources[key], range: (meta[key] && meta[key].range) || '', effect: (meta[key] && meta[key].effect) || '' })), home };
-        },
+        home: store.home,
+        config: store.config,
+        sources: store.sources,
+        store,
+        set: (key, value) => store.set(key, value),
+        describe: (meta) => store.describe(meta),
     };
 }
 

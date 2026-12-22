@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { MESSAGES, render } from './messages.js';
+// Security-officer configuration: defaults, validation and storage delegate to the inlined officer-kit config kernel.
+import { createConfigStore, resolveHomeDir, configFileFor, readJsonFile, writeAtomicJson } from './lib/officer-kit/index.js';
+import { MESSAGES } from './messages.js';
 import { DEFAULT_RISK_WEIGHTS, validateRiskWeights } from './risk.js';
 
 export const CATEGORY_IDS = Object.freeze(['network', 'shell', 'fs', 'env', 'eval']);
@@ -41,14 +40,19 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'watchedPlugins', type: 'stringList', description: 'Plugin package names observed by unified checks; matrix-mode adapters are linked, others are listed as suggested installs.' },
 ]);
 
+const SETTINGS_META = Object.freeze(Object.fromEntries(SETTINGS_FIELDS.map((field) => [field.key, field])));
+const STORE_MESSAGES = Object.freeze({
+    unknownKey: MESSAGES.unknownKey,
+    invalidValue: MESSAGES.invalidValue,
+    writeDenied: MESSAGES.readOnlyDenied,
+});
+
 export function homeDir(env = process.env) {
-    const value = env && env.DSH_HOME;
-    if (typeof value === 'string' && value.length > 0) return value;
-    return path.join(os.homedir(), '.dsh');
+    return resolveHomeDir(env);
 }
 
 export function configFile(home) {
-    return path.join(home, 'security-officer', 'config.json');
+    return configFileFor(home, 'security-officer');
 }
 
 function clampInt(value, min, max) {
@@ -128,75 +132,46 @@ export function validateField(key, value) {
 }
 
 export function readPersisted(home) {
-    try {
-        const parsed = JSON.parse(fs.readFileSync(configFile(home), 'utf8'));
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch {
-        return {};
-    }
+    return readJsonFile(configFile(home), {});
 }
 
 export function writePersisted(home, values) {
-    const file = configFile(home);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temp = file + '.' + process.pid + '.' + Date.now() + '.tmp';
-    try {
-        fs.writeFileSync(temp, JSON.stringify(values, null, 2) + '\n', 'utf8');
-        fs.renameSync(temp, file);
-    } catch (error) {
-        try { fs.unlinkSync(temp); } catch { /* best effort */ }
-        throw error;
-    }
+    writeAtomicJson(configFile(home), values);
 }
 
 export function createConfigState(rawConfig = {}, env = process.env) {
-    const home = homeDir(env);
-    const config = { ...DEFAULTS, categories: [...DEFAULTS.categories], scanExtensions: [...DEFAULTS.scanExtensions], riskWeights: { ...DEFAULTS.riskWeights, network: { ...DEFAULTS.riskWeights.network } }, watchedPlugins: [...DEFAULTS.watchedPlugins] };
-    const sources = Object.fromEntries(CONFIG_KEYS.map((key) => [key, 'default']));
-    const apply = (patch, source) => {
-        if (!patch || typeof patch !== 'object') return;
-        for (const key of CONFIG_KEYS) {
-            if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
-            const checked = validateField(key, patch[key]);
-            if (checked.ok) {
-                config[key] = key === 'riskWeights' ? { ...checked.value, network: { ...checked.value.network } } : checked.value;
-                sources[key] = source;
-            }
-        }
-    };
-    apply(rawConfig, 'config');
-    apply(readPersisted(home), 'persisted');
+    const fields = CONFIG_KEYS.map((key) => ({
+        key,
+        defaultValue: DEFAULTS[key],
+        validate: (value) => validateField(key, value),
+        meta: SETTINGS_META[key] || {},
+    }));
+    const store = createConfigStore({
+        dirName: 'security-officer',
+        fields,
+        rawConfig,
+        env,
+        messages: STORE_MESSAGES,
+    });
     return {
-        home,
-        config,
-        sources,
-        set(key, value) {
-            if (!CONFIG_KEYS.includes(key)) {
-                return { ok: false, error: render(MESSAGES.unknownKey, { key: String(key) }) };
-            }
-            const checked = validateField(key, value);
-            if (!checked.ok) {
-                return { ok: false, error: render(MESSAGES.invalidValue, { key, reason: checked.error }) };
-            }
-            const stored = readPersisted(home);
-            stored[key] = checked.value;
-            try {
-                writePersisted(home, stored);
-            } catch (error) {
-                return { ok: false, error: render(MESSAGES.readOnlyDenied, { reason: String(error && error.message ? error.message : error) }) };
-            }
-            const readBack = readPersisted(home);
-            if (!Object.prototype.hasOwnProperty.call(readBack, key)) {
-                return { ok: false, error: render(MESSAGES.readOnlyDenied, { reason: 'read-back failed' }) };
-            }
-            config[key] = key === 'riskWeights' ? { ...checked.value, network: { ...checked.value.network } } : checked.value;
-            sources[key] = 'persisted';
-            return { ok: true, key, value: checked.value, source: 'persisted' };
-        },
+        home: store.home,
+        dirName: store.dirName,
+        configFile: store.configFile,
+        config: store.config,
+        defaults: store.defaults,
+        sources: store.sources,
+        keys: store.keys,
+        validateField: store.validateField,
+        readPersisted: store.readPersisted,
+        writePersisted: store.writePersisted,
+        set: store.set,
+        describeFields: store.describeFields,
+        describe: store.describe,
     };
 }
 
 export function describeFields(state) {
+    if (state && typeof state.describeFields === 'function') return state.describeFields();
     return SETTINGS_FIELDS.map((field) => ({
         ...field,
         value: state.config[field.key],

@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import { createRates } from './rates.js';
 import { MESSAGES, render } from './messages.js';
 import { overlayStored, handleSettings } from './settings.js';
+import { readOfficerSection, getOfficerPlatformService, createDiagnosticIssue } from './lib/officer-kit/index.js';
 
 export const name = 'budget-watch';
 export const inject = ['tools', 'webServer'];
@@ -75,6 +76,8 @@ const DEFAULTS = Object.freeze({
     // config.prices 命中时优先于它；两者都没有才退回 defaultRates（flash 比例）。
     ratesUrl: 'https://models.dev/api.json',
     ratesRefreshHours: 24,
+    // 反向联动预算官读模型：budget.sessions 的最长可信年龄（毫秒），过期即回退本地账本。
+    officerMaxAgeMs: 120000,
 });
 
 function toRates(value) {
@@ -154,6 +157,8 @@ function normalizeConfig(raw) {
         write: num(fb.write, DEFAULTS.fallbackRatios.write),
     };
     if (!(cfg.fallbackRatios.miss > 0)) cfg.fallbackRatios.miss = DEFAULTS.fallbackRatios.miss;
+    const officerAge = Number(cfg.officerMaxAgeMs);
+    cfg.officerMaxAgeMs = Number.isFinite(officerAge) && officerAge > 0 ? officerAge : DEFAULTS.officerMaxAgeMs;
     return cfg;
 }
 
@@ -953,6 +958,204 @@ function readJsonBody(req) {
     });
 }
 
+const OFFICER_ID = 'budget-officer';
+const OFFICER_SESSIONS_SECTION = 'budget.sessions';
+const OFFICER_SESSIONS_SCHEMA = 'dsh-budget-officer/budget.sessions@1';
+
+/**
+ * 账本写入的唯一实现：HTTP 拨款与 budgetWatch Cordis Service 共用。
+ * 成功返回 { ok:true, ... }；输入非法或写入失败返回 { ok:false, error }，绝不抛错。
+ */
+function performGrant(config, payload) {
+    try {
+        const body = payload && typeof payload === 'object' ? payload : {};
+        const sessionId = safeSessionId(body.sessionId);
+        if (sessionId === null) {
+            return { ok: false, error: 'sessionId invalid: letters, digits and . _ : - only' };
+        }
+        const tokens = body.tokens;
+        if (!Number.isSafeInteger(tokens) || tokens <= 0) {
+            return { ok: false, error: 'tokens must be a positive safe integer' };
+        }
+        const note = typeof body.note === 'string' && body.note !== '' ? body.note.slice(0, 200) : 'manual: UI grant';
+        const ledger = loadLedger(config, sessionId);
+        if (!ledger.task) {
+            const auto = normalizeAuto(ledger.auto);
+            auto.grantTokens = tokens;
+            ledger.auto = auto;
+            saveLedger(config, ledger);
+            return { ok: true, sessionId, deferred: true, nextGrantTokens: tokens };
+        }
+        applyGrant(ledger, tokens, note);
+        ledger.task.topUpPending = true;
+        saveLedger(config, ledger);
+        return { ok: true, sessionId, granted: ledger.task.granted, used: usedOf(ledger) };
+    } catch (error) {
+        return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+}
+
+/** budgetWatch 服务：开放给其他本地插件/预算官只读联动地写入一笔拨款。 */
+function createBudgetWatchService(config) {
+    return {
+        grant(payload) {
+            return Promise.resolve(performGrant(config, payload));
+        },
+    };
+}
+
+/** 预算官读模型失败时统一构造结构化 officer 状态（code + kit DiagnosticIssue）。 */
+function officerFailure(code, detail, extra = {}) {
+    const issue = createDiagnosticIssue({
+        code,
+        severity: 'warn',
+        layer: 'officer',
+        source: OFFICER_ID,
+        user: {
+            title: { zh: '预算官数据不可用', en: 'Budget Officer data unavailable' },
+            summary: { zh: '已回退到 budget-watch 本地账本口径', en: 'Fell back to the local budget-watch ledger' },
+            nextSteps: [],
+        },
+        developer: { observed: String(detail || code) },
+        llm: { summary: code + ': ' + String(detail || code), facts: { officerId: OFFICER_ID, sectionId: OFFICER_SESSIONS_SECTION } },
+    });
+    return { ok: false, source: 'budget-officer', code, issue, ...extra };
+}
+
+function statusFromOfficerResult(result) {
+    const code = result && typeof result.code === 'string' ? result.code : 'E_SECTION_UNAVAILABLE';
+    const issue = result && result.issue && typeof result.issue === 'object'
+        ? result.issue
+        : officerFailure(code, code).issue;
+    const status = { ok: false, source: 'budget-officer', code, issue };
+    if (result && typeof result.schema === 'string') status.schema = result.schema;
+    if (result && typeof result.observedAt === 'string') status.observedAt = result.observedAt;
+    return status;
+}
+
+function extractOfficerSessions(data) {
+    if (Array.isArray(data)) return data;
+    if (data && typeof data === 'object') {
+        for (const key of ['sessions', 'items', 'list', 'records']) {
+            if (Array.isArray(data[key])) return data[key];
+        }
+        if (data.sessions && typeof data.sessions === 'object') {
+            return Object.entries(data.sessions).map(([id, item]) => (
+                item && typeof item === 'object' ? { sessionId: id, ...item } : { sessionId: id }
+            ));
+        }
+    }
+    return null;
+}
+
+function normalizeSessionKey(id) {
+    const raw = typeof id === 'string' ? id.trim() : '';
+    return raw.startsWith('session-') ? raw.slice('session-'.length) : raw;
+}
+
+function normalizeOfficerSession(item) {
+    if (!item || typeof item !== 'object') return null;
+    const m = item.metrics && typeof item.metrics === 'object' ? item.metrics : {};
+    const b = item.budget && typeof item.budget === 'object' ? item.budget : {};
+    const pickNum = (...values) => {
+        for (const value of values) {
+            if (value === null || value === undefined || value === '') continue;
+            const n = Number(value);
+            if (Number.isFinite(n)) return n;
+        }
+        return null;
+    };
+    let used = pickNum(item.used, item.usedWeighted, item.usedTokens, item.consumed, m.used, m.usedWeighted, b.used);
+    const granted = pickNum(item.granted, item.grantedTokens, item.limit, item.total, item.budgetTokens, m.granted, m.limit, b.granted, b.limit);
+    let remaining = pickNum(item.remaining, item.remainingTokens, item.left, m.remaining, b.remaining);
+    const ratioField = pickNum(item.budgetPct, m.budgetPct, b.budgetPct);
+    const percentField = pickNum(item.pct, item.usedPct, item.usagePct, m.pct, m.usedPct, m.usagePct, b.pct, b.usedPct, b.usagePct);
+    let pct = used !== null && granted !== null && granted > 0
+        ? used / granted
+        : (ratioField !== null ? ratioField : (percentField !== null ? percentField / 100 : null));
+    if (used === null && pct !== null && granted !== null) used = pct * granted;
+    if (remaining === null && used !== null && granted !== null) remaining = Math.max(0, granted - used);
+    const rawId = item.sessionId ?? item.id ?? item.session ?? item.key ?? '';
+    const title = typeof item.title === 'string' ? item.title
+        : typeof item.name === 'string' ? item.name
+            : typeof item.label === 'string' ? item.label : '';
+    return {
+        sessionId: typeof rawId === 'string' ? rawId : String(rawId),
+        title,
+        used,
+        granted,
+        remaining,
+        budgetPct: pct,
+    };
+}
+
+function levelFromPct(pct) {
+    if (typeof pct !== 'number' || !Number.isFinite(pct)) return 'idle';
+    if (pct >= 1.0) return 'stop';
+    if (pct >= 0.6) return 'warn';
+    return 'ok';
+}
+
+/** 将预算官 section 合并进面板状态：仅 ok 且未陈旧且匹配到会话时才覆盖本地指标。 */
+function mergeOfficerPanel(localState, result, requestedSessionId) {
+    const base = { ...localState };
+    if (!result || result.ok !== true) {
+        base.officer = statusFromOfficerResult(result);
+        return base;
+    }
+    const meta = {
+        schema: typeof result.schema === 'string' ? result.schema : OFFICER_SESSIONS_SCHEMA,
+        observedAt: typeof result.observedAt === 'string' ? result.observedAt : null,
+    };
+    const sessions = extractOfficerSessions(result.data);
+    if (sessions === null) {
+        base.officer = officerFailure('E_SECTION_INVALID', 'section data has no sessions list', meta);
+        return base;
+    }
+    const wanted = normalizeSessionKey(requestedSessionId);
+    const match = sessions.find((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const raw = item.sessionId ?? item.id ?? item.session ?? item.key;
+        return normalizeSessionKey(raw) === wanted;
+    });
+    if (!match) {
+        base.officer = officerFailure('E_SESSION_NOT_FOUND', 'no budget-officer session matches ' + String(requestedSessionId), meta);
+        return base;
+    }
+    const metrics = normalizeOfficerSession(match);
+    if (!metrics || metrics.used === null && metrics.granted === null && metrics.budgetPct === null) {
+        base.officer = officerFailure('E_SECTION_INVALID', 'matched session carries no normalized budget metrics', meta);
+        return base;
+    }
+    const { reason: _reason, ...rest } = base;
+    const granted = metrics.granted !== null ? metrics.granted : (typeof base.granted === 'number' ? base.granted : null);
+    const used = metrics.used !== null ? metrics.used : null;
+    const pct = metrics.budgetPct;
+    return {
+        ...rest,
+        ok: true,
+        sessionId: requestedSessionId,
+        source: 'budget-officer',
+        title: metrics.title,
+        granted,
+        used: used === null ? null : Math.round(used),
+        remaining: metrics.remaining,
+        budgetPct: pct,
+        pct,
+        level: levelFromPct(pct),
+        officer: {
+            ok: true,
+            source: 'budget-officer',
+            sessionId: metrics.sessionId,
+            schema: meta.schema,
+            observedAt: meta.observedAt,
+            stale: false,
+            code: null,
+            issue: null,
+        },
+    };
+}
+
 /**
  * 手动拨款：复用 applyGrant 写账本，额外置 task.topUpPending。
  * 与自动发放、budget_register 工具的唯一差别就是这一行标记——注入只对手动口径成立。
@@ -966,28 +1169,11 @@ function createGrantHandler(config) {
         try {
             if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method not allowed' });
             const body = await readJsonBody(req);
-            const sessionId = safeSessionId(body?.sessionId);
-            if (sessionId === null) {
-                return send(res, 400, { ok: false, error: 'sessionId invalid: letters, digits and . _ : - only' });
-            }
-            const tokens = body?.tokens;
-            if (!Number.isSafeInteger(tokens) || tokens <= 0) {
-                return send(res, 400, { ok: false, error: 'tokens must be a positive safe integer' });
-            }
-            const note = typeof body?.note === 'string' && body.note !== '' ? body.note.slice(0, 200) : 'manual: UI grant';
-            const ledger = loadLedger(config, sessionId);
-            // 会话尚未开始（账本里还没有任何发放）：不写通知，改为设定会话起点那次自动登记的额度。
-            if (!ledger.task) {
-                const auto = normalizeAuto(ledger.auto);
-                auto.grantTokens = tokens;
-                ledger.auto = auto;
-                saveLedger(config, ledger);
-                return send(res, 200, { ok: true, sessionId, deferred: true, nextGrantTokens: tokens });
-            }
-            applyGrant(ledger, tokens, note);
-            ledger.task.topUpPending = true;
-            saveLedger(config, ledger);
-            return send(res, 200, { ok: true, sessionId, granted: ledger.task.granted, used: usedOf(ledger) });
+            const result = performGrant(config, body);
+            if (result.ok) return send(res, 200, result);
+            const validation = result.error === 'sessionId invalid: letters, digits and . _ : - only'
+                || result.error === 'tokens must be a positive safe integer';
+            return send(res, validation ? 400 : 500, result);
         } catch (error) {
             return send(res, 500, { ok: false, error: String(error && error.message ? error.message : error) });
         }
@@ -1092,8 +1278,16 @@ function sessionFromRequest(config, req) {
     return null;
 }
 
-export function createPanelHandler(config) {
+export function createPanelHandler(config, ctx) {
     return (req, res) => {
+        const finish = (state) => {
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(JSON.stringify(state));
+        };
+        const fail = (error) => {
+            res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: String(error && error.message ? error.message : error) }));
+        };
         try {
             const url = new URL(String(req?.url || '/'), 'http://localhost');
             const explicit = url.searchParams.get('session') || sessionFromRequest(config, req);
@@ -1104,12 +1298,22 @@ export function createPanelHandler(config) {
                 res.end(JSON.stringify({ ok: false, reason: 'ambiguous-session', candidates: recentLedgerSessions(config) }));
                 return;
             }
-            const body = JSON.stringify(panelState(config, sessionId));
-            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-            res.end(body);
+            const local = panelState(config, sessionId);
+            // 无 officerPlatform 服务时同步回退，保证既有同步调用方行为不变。
+            if (!getOfficerPlatformService(ctx)) {
+                finish(mergeOfficerPanel(local, { ok: false, code: 'E_PLATFORM_UNAVAILABLE' }, sessionId));
+                return;
+            }
+            readOfficerSection(ctx, OFFICER_ID, OFFICER_SESSIONS_SECTION, {
+                expectedSchema: OFFICER_SESSIONS_SCHEMA,
+                maxAgeMs: config.officerMaxAgeMs,
+            }).then((result) => {
+                try { finish(mergeOfficerPanel(local, result, sessionId)); } catch (error) { fail(error); }
+            }).catch((error) => {
+                try { finish(mergeOfficerPanel(local, { ok: false, code: 'E_PLATFORM_ERROR', issue: createDiagnosticIssue({ code: 'E_PLATFORM_ERROR', source: OFFICER_ID, developer: { observed: String(error && error.message ? error.message : error) } }) }, sessionId)); } catch { fail(error); }
+            });
         } catch (error) {
-            res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: false, error: String(error && error.message ? error.message : error) }));
+            fail(error);
         }
     };
 }
@@ -1142,6 +1346,7 @@ export const SETTINGS_FIELDS = Object.freeze([
             { value: 'owner', label: 'Owner 拨款（owner）' },
         ],
     },
+    { key: 'officerMaxAgeMs', type: 'number', min: 1000, max: 3600000, label: '预算官读数有效期', hint: '毫秒；budget.sessions 超过此年龄即视为陈旧并回退本地账本（默认 120000）。' },
     { key: 'debugProbe', type: 'boolean', label: '调试探针', hint: '额外诊断输出。' },
     { key: 'planModelHints', type: 'stringList', label: '套餐模型', hint: '模型名含这些子串时按套餐总量计费。' },
 ]);
@@ -1170,6 +1375,11 @@ export function apply(ctx, rawConfig) {
     ctx.tools.register(createRegisterTool(ctx, config));
     ctx.tools.register(createStatusTool(ctx, config));
 
+    // 受控 Cordis Service：向同宿主插件开放 grant；宿主不支持 provide 时安全跳过。
+    if (typeof ctx.provide === 'function') {
+        try { ctx.provide('budgetWatch', createBudgetWatchService(config)); } catch { /* 已被同根提供时不阻断加载 */ }
+    }
+
 
     // 计量：观察每次带 sessionId 的流式模型调用的 provider usage。
     ctx.on('llm/stream', (options, next) => meterStream(config, options, next()));
@@ -1196,7 +1406,7 @@ export function apply(ctx, rawConfig) {
     });
 
     if (typeof ctx.webServer?.register === 'function' && typeof ctx.effect === 'function') {
-        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PANEL_ROUTE, handler: createPanelHandler(config) }));
+        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PANEL_ROUTE, handler: createPanelHandler(config, ctx) }));
         ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/budget-watch/config', handler: (req, res) => handleSettings('budget-watch', SETTINGS_FIELDS, config, req, res) }));
         // 手动拨款（Owner 2026-12-03）：面板与指令集直接拨款，是唯一会置 topUpPending 的入口。
         ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: GRANT_ROUTE, handler: createGrantHandler(config) }));

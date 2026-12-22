@@ -33,16 +33,17 @@ DeepSeek Harness 的插件安全官：以只读能力审计为基础，向操作
 
 | 工具 | 参数 | 返回 |
 |---|---|---|
-| `security_audit` | `paths?`、`categories?`、`maxFiles?` | `{ok, schema, capturedAt, scope, summary, plugins, warnings}` |
-| `security_officer_update` | `action`: `scan` / `update` / `check` / `full`（缺省 `scan`） | `{ok, schema, action, capturedAt, scan?, updates?, checks?}` |
-| `security_officer_config` | `action`: `list` / `get` / `set`；`key`、`value` | `{ok, keys}` 或 `{ok, key, value, source}` |
+| `security_audit` | `paths?`、`categories?`、`maxFiles?` | `{ok, schema, capturedAt, scope, summary, plugins, warnings, issues}` |
+| `security_officer_update` | `action`: `scan` / `update` / `check` / `full`（缺省 `scan`） | `{ok, schema, action, capturedAt, scan?, updates?, checks?, issues}` |
+| `security_officer_config` | `action`: `list` / `get` / `set`；`key`、`value` | `{ok, keys, issues}` 或 `{ok, key, value, source, issues}` |
 
 **HTTP 路由**
 
 | 路由 | 方法 | 说明 |
 |---|---|---|
-| `/security-officer/api/overview` | GET | 返回统一检查结果与最近一次更新动作摘要 |
-| `/security-officer/api/update` | POST | 请求体 `{action}`，执行 `scan`/`update`/`check`/`full` 并返回结果 |
+| `/security-officer/api/overview` | GET | 返回统一检查结果、快速动作描述、三角色 `issues` 与最近一次更新动作摘要 |
+| `/security-officer/api/read-model` | GET | 版本化只读读模型（`dsh-officer-platform/read-model@1`）与 `security.*` 数据段，同时经 `officerPlatform` 服务开放 |
+| `/security-officer/api/update` | POST | 请求体 `{action}`，执行 `scan`/`update`/`check`/`full`，必须同源 `Origin`/`Host`（跨源返回 403），结果携带 `issues` |
 
 **配置键（默认值）**
 
@@ -81,5 +82,5 @@ dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.2.1
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=37 fail=0
+# RESULT security-officer: pass=44 fail=0
 ```

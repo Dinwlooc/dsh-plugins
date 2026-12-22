@@ -11,6 +11,8 @@ import { buildCatalog, matchModel, estimateCostFromMatch, loadPriceCatalog, writ
 import { crossCheckModels } from '../cross-check.js';
 import { listActionsForCliItem, probeIntegrationContract, executeIntegrationAction, checkBudgetWatchGrantCompatibility } from '../compatibility.js';
 import { collectSuggestions } from '../suggestions.js';
+import { registerOfficerPlatform, getOfficerPlatformService, DIAGNOSTIC_SCHEMA } from '../lib/officer-kit/index.js';
+import { apply as applyOfficerPlugin } from '../index.js';
 
 let pass = 0; let fail = 0;
 function check(name, condition, detail) {
@@ -1174,6 +1176,114 @@ const singleSpanPlan = { ...spreadPlan7, name: 'Example Single Span', price: 5, 
 const singleSpan = computeFundingAmortization({ plans: [singleSpanPlan], days: [], cnyPerUsd: 7.2, today: '2026-12-02' });
 const singleBlock = ((singleSpan.days['2026-12-01'] || {}).scheduledBlocks || [])[0] || {};
 check('single-day window keeps full scheduled block with window metadata', accountingNear(singleBlock.costCny, 5) && singleBlock.windowStart === '2026-12-01' && singleBlock.windowEnd === '2026-12-01' && singleBlock.windowSpan === 1 && accountingNear(singleBlock.windowScheduledCny, 5) && accountingNear(singleSpan.totalScheduledCny, 5), JSON.stringify(singleBlock));
+// === Unified platform integration fixtures: read model, issues, platform service, grant channel, config persistence ===
+const readState = createConfigState({}, env);
+const readActions = createDashboardActions({ state: readState, envProvider: () => env });
+const readModel = await readActions.getReadModel();
+const sectionSchemas = {
+  'budget.sessions': 'dsh-budget-officer/budget.sessions@1',
+  'budget.usage': 'dsh-budget-officer/budget.usage@1',
+  'budget.pricing': 'dsh-budget-officer/budget.pricing@1',
+  'budget.funding': 'dsh-budget-officer/budget.funding@1',
+  'budget.adapters': 'dsh-budget-officer/budget.adapters@1',
+  'budget.issues': 'dsh-budget-officer/budget.issues@1',
+};
+check('read model exposes every versioned section through kit createSection', readModel && readModel.schema === 'dsh-officer-platform/read-model@1' && readModel.officerId === 'budget-officer' && Object.entries(sectionSchemas).every(([id, schema]) => readModel.sections[id] && readModel.sections[id].schema === schema && typeof readModel.sections[id].observedAt === 'string' && typeof readModel.sections[id].stale === 'boolean' && typeof readModel.sections[id].status === 'string' && typeof readModel.sections[id].source === 'string' && Array.isArray(readModel.sections[id].issues)), JSON.stringify(Object.keys(readModel ? readModel.sections : {})));
+const sessionsSection = readModel.sections['budget.sessions'];
+const goodSession = sessionsSection.data.sessions.find((item) => item.sessionId === 'session-good');
+const overSession = sessionsSection.data.sessions.find((item) => item.sessionId === 'session-over');
+const sessionShapeOk = Boolean(goodSession)
+  && typeof goodSession.sessionId === 'string' && typeof goodSession.title === 'string'
+  && typeof goodSession.usedWeighted === 'number' && typeof goodSession.granted === 'number'
+  && typeof goodSession.remaining === 'number' && (goodSession.pct === null || typeof goodSession.pct === 'number')
+  && typeof goodSession.overBudget === 'boolean' && typeof goodSession.overThreshold === 'boolean'
+  && Object.prototype.hasOwnProperty.call(goodSession, 'updatedAt') && typeof goodSession.active === 'boolean'
+  && goodSession.unit === 'weightedTokens' && goodSession.source === 'budget-watch';
+check('budget.sessions normalizes budget-watch records and summary', sessionsSection.status === 'ok' && sessionsSection.stale === false && sessionsSection.source === 'budget-watch' && sessionShapeOk && overSession && overSession.overBudget === true && overSession.remaining === 0 && sessionsSection.data.summary && typeof sessionsSection.data.summary === 'object', JSON.stringify({ goodSession, overSession }));
+check('read model sections carry usage, pricing, funding, adapters and issues data', Array.isArray(readModel.sections['budget.usage'].data.balances) && readModel.sections['budget.usage'].data.usage && typeof readModel.sections['budget.usage'].data.usage === 'object' && Array.isArray(readModel.sections['budget.usage'].data.plans) && readModel.sections['budget.pricing'].data && readModel.sections['budget.funding'].data.schemes && typeof readModel.sections['budget.funding'].data.schemes.activeSchemeId === 'string' && Array.isArray(readModel.sections['budget.funding'].data.fundingPlans) && Array.isArray(readModel.sections['budget.adapters'].data.adapters) && Array.isArray(readModel.sections['budget.adapters'].data.suggestions) && Array.isArray(readModel.sections['budget.issues'].data.anomalies) && Array.isArray(readModel.sections['budget.issues'].data.issues));
+const emptyReadHome = path.join(root, 'home-read-empty');
+fs.mkdirSync(emptyReadHome, { recursive: true });
+const staleReadEnv = { ...env, DSH_HOME: emptyReadHome };
+const staleActions = createDashboardActions({ state: createConfigState({}, staleReadEnv), envProvider: () => staleReadEnv });
+const staleModel = await staleActions.getReadModel();
+const staleSessions = staleModel.sections['budget.sessions'];
+check('read model marks unavailable adapter data stale and degraded', staleSessions.stale === true && staleSessions.status === 'unavailable' && staleModel.status === 'degraded' && staleModel.issues.some((issue) => issue.code === 'E_ADAPTER_UNAVAILABLE'), JSON.stringify({ status: staleSessions.status, stale: staleSessions.stale }));
+const issueShapeOk = (issue) => Boolean(issue) && issue.schema === DIAGNOSTIC_SCHEMA && issue.redacted === true && typeof issue.code === 'string' && issue.user && typeof issue.user === 'object' && issue.user.title && issue.user.summary && Array.isArray(issue.user.nextSteps) && issue.developer && typeof issue.developer === 'object' && issue.llm && typeof issue.llm.summary === 'string' && issue.llm.facts && typeof issue.llm.facts === 'object';
+const overviewRead = await readActions.overview();
+check('overview issues are tri-party and normalized from anomalies, adapters and price errors', Array.isArray(overviewRead.issues) && overviewRead.issues.length > 0 && overviewRead.issues.every(issueShapeOk) && overviewRead.issues.some((issue) => issue.code === 'E_BUDGET_OVER') && overviewRead.issues.some((issue) => issue.code === 'E_ADAPTER_UNAVAILABLE'), JSON.stringify(overviewRead.issues.map((issue) => ({ code: issue.code, source: issue.source }))));
+const grantAction = overviewRead.actions.find((item) => item.id === 'grant');
+const probeAction = overviewRead.actions.find((item) => item.id === 'probe');
+const applyAction = overviewRead.actions.find((item) => item.id === 'scheme-apply');
+check('overview exposes kit action descriptors with availability and degradation notes', ['grant', 'probe', 'scheme-apply'].every((id) => overviewRead.actions.some((item) => item.id === id)) && [grantAction, probeAction, applyAction].every((item) => item && item.schema === 'dsh-officer-kit/action-descriptor@1' && ['ready', 'disabled', 'hidden'].includes(item.availability) && item.label && item.description) && grantAction.availability === 'ready' && /budgetWatch service|loopback HTTP/.test(JSON.stringify(grantAction.description)), JSON.stringify(overviewRead.actions.map((item) => ({ id: item.id, availability: item.availability }))));
+const registeredTools = {};
+const fakePluginCtx = {
+  effect(fn) { const disposer = fn(); return typeof disposer === 'function' ? disposer : () => {}; },
+  tools: { register(tool) { registeredTools[tool.name] = tool; return () => {}; } },
+  get() { return undefined; },
+  provide() {},
+  plugin() {},
+};
+const savedEnvForTools = { DSH_HOME: process.env.DSH_HOME, DSH_PROFILE_DIR: process.env.DSH_PROFILE_DIR, DSH_BUDGET_OFFICER_OFFLINE: process.env.DSH_BUDGET_OFFICER_OFFLINE };
+process.env.DSH_HOME = home;
+process.env.DSH_PROFILE_DIR = profile;
+process.env.DSH_BUDGET_OFFICER_OFFLINE = '1';
+let statusToolOut; let convertToolOut; let configToolOut;
+try {
+  applyOfficerPlugin(fakePluginCtx, {});
+  statusToolOut = await registeredTools['budget_officer_status'].execute();
+  convertToolOut = await registeredTools['budget_officer_convert'].execute({ amount: 10, unit: 'CNY' });
+  configToolOut = await registeredTools['budget_officer_config'].execute({ action: 'list' });
+} finally {
+  for (const [key, value] of Object.entries(savedEnvForTools)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+}
+check('status, convert and config model tools carry tri-party issues arrays', [statusToolOut, convertToolOut, configToolOut].every((out) => out && Array.isArray(out.issues) && out.issues.every(issueShapeOk)) && statusToolOut.issues.length > 0 && convertToolOut.issues.length > 0 && configToolOut.issues.length > 0, JSON.stringify({ status: statusToolOut && statusToolOut.issues && statusToolOut.issues.length, convert: convertToolOut && convertToolOut.issues && convertToolOut.issues.length, config: configToolOut && configToolOut.issues && configToolOut.issues.length }));
+const platformCtx = { provide() {}, effect(fn) { fn(); } };
+const platformRegistration = registerOfficerPlatform(platformCtx, { officerId: 'budget-officer', version: '0.1.0', displayName: 'Budget Officer', capabilities: ['budget.sessions'], getSnapshot: () => readActions.getReadModel() });
+const platformService = getOfficerPlatformService(platformCtx);
+const platformSnapshot = await platformService.getSnapshot('budget-officer');
+const platformSection = await platformService.getSection('budget-officer', 'budget.sessions', { expectedSchema: 'dsh-budget-officer/budget.sessions@1' });
+check('platform service registers budget-officer and serves read model sections on demand', Boolean(platformService) && typeof platformService.getSection === 'function' && platformSnapshot && platformSnapshot.officerId === 'budget-officer' && platformSection.ok === true && platformSection.schema === 'dsh-budget-officer/budget.sessions@1' && platformSection.data.sessions.length > 0 && platformService.describe().officers.some((item) => item.officerId === 'budget-officer') && Boolean(platformRegistration && typeof platformRegistration.publish === 'function'), JSON.stringify({ officers: platformService ? platformService.describe().officers : [] }));
+const fakeWeb2 = { handlers: {}, register(def) { this.handlers[def.path] = def.handler; return () => {}; } };
+mountRoutes(fakeWeb2, readActions);
+const callReadModelRoute = async (routePath, method = 'GET') => {
+  const request = new EventEmitter();
+  request.method = method; request.headers = {}; request.url = routePath; request.destroy = () => {};
+  const response = { status: 0, body: '', writeHead(status) { this.status = status; }, end(chunk) { this.body = String(chunk || ''); } };
+  const pending = fakeWeb2.handlers[routePath](request, response);
+  request.emit('end');
+  await pending;
+  return { status: response.status, body: response.body };
+};
+const readModelRoute = await callReadModelRoute('/budget-officer/api/read-model');
+const readModelBody = JSON.parse(readModelRoute.body || '{}');
+check('GET /budget-officer/api/read-model returns the same read model contract', readModelRoute.status === 200 && readModelBody.schema === 'dsh-officer-platform/read-model@1' && readModelBody.officerId === 'budget-officer' && readModelBody.sections && readModelBody.sections['budget.sessions'] && readModelBody.sections['budget.sessions'].schema === 'dsh-budget-officer/budget.sessions@1' && Array.isArray(readModelBody.issues), readModelRoute.body.slice(0, 300));
+let serviceGrantPayload = null;
+const serviceGrantActions = createDashboardActions({
+  state: createConfigState({}, env), envProvider: () => env,
+  serviceProbe: (serviceName) => (serviceName === 'budgetWatch' ? { grant: async (payload) => { serviceGrantPayload = payload; return { ok: true, granted: payload.amount }; } } : undefined),
+});
+const serviceGrant = await serviceGrantActions.grantBudget({ sessionId: 'session-good', amount: 25, unit: 'weightedTokens' }, '127.0.0.1:4321');
+check('grantBudget prefers budgetWatch service.grant when available', serviceGrant.ok === true && serviceGrant.transport === 'service' && serviceGrant.granted === 25 && serviceGrantPayload && serviceGrantPayload.amount === 25, JSON.stringify(serviceGrant));
+let fallbackFetchUrl = null;
+const originalGrantFetch = globalThis.fetch;
+try {
+  globalThis.fetch = async (url) => { fallbackFetchUrl = String(url); return { ok: true, status: 200, json: async () => ({ ok: true, via: 'http' }) }; };
+  const fallbackGrantActions = createDashboardActions({ state: createConfigState({}, env), envProvider: () => env, serviceProbe: () => undefined });
+  const fallbackGrant = await fallbackGrantActions.grantBudget({ sessionId: 'session-good', amount: 10, unit: 'weightedTokens' }, '127.0.0.1:4321');
+  const missingMethodActions = createDashboardActions({ state: createConfigState({}, env), envProvider: () => env, serviceProbe: (serviceName) => (serviceName === 'budgetWatch' ? {} : undefined) });
+  const missingMethodGrant = await missingMethodActions.grantBudget({ sessionId: 'session-good', amount: 10, unit: 'weightedTokens' }, '127.0.0.1:4321');
+  check('grantBudget falls back to loopback HTTP only when service is unavailable and reports degraded reason', fallbackGrant.ok === true && fallbackGrant.transport === 'http-fallback' && fallbackGrant.degraded === true && /service unavailable/.test(fallbackGrant.fallbackReason) && fallbackGrant.via === 'http' && fallbackFetchUrl === 'http://127.0.0.1:4321/api/budget-watch/grant' && Array.isArray(fallbackGrant.issues) && fallbackGrant.issues.every(issueShapeOk) && fallbackGrant.issues.some((issue) => issue.code === 'E_GRANT_HTTP_FALLBACK') && missingMethodGrant.transport === 'http-fallback' && /missing grant method/.test(missingMethodGrant.fallbackReason), JSON.stringify({ fallbackGrant, missingMethodGrant, fallbackFetchUrl }));
+} finally { globalThis.fetch = originalGrantFetch; }
+const homePersist = path.join(root, 'home-config-persist');
+const persistEnv = { DSH_HOME: homePersist };
+const persistState = createConfigState({ displayCurrency: 'USD' }, persistEnv);
+const persistSet = persistState.set('cnyPerUsd', 8.4);
+const persistProbe = persistState.set('probe', { noiseFloor: 0.03, dailyLimit: 4 });
+const configDisk = JSON.parse(fs.readFileSync(path.join(homePersist, 'budget-officer', 'config.json'), 'utf8'));
+const reloadState = createConfigState({ displayCurrency: 'CNY' }, persistEnv);
+check('config persists through kit store and reads back with persisted source', persistSet.ok === true && persistProbe.ok === true && configDisk.cnyPerUsd === 8.4 && configDisk.probe && configDisk.probe.noiseFloor === 0.03 && reloadState.config.cnyPerUsd === 8.4 && reloadState.sources.cnyPerUsd === 'persisted' && reloadState.config.displayCurrency === 'CNY' && reloadState.config.probe.dailyLimit === 4 && reloadState.describe().keys.every((key) => typeof key.range === 'string' && key.range.length > 0 && typeof key.effect === 'string' && typeof key.source === 'string'), JSON.stringify(reloadState.describe().keys.slice(0, 3)));
 fs.rmSync(root, { recursive: true, force: true });
 console.log('RESULT budget-officer test: pass=' + pass + ' fail=' + fail);
 if (fail > 0) process.exit(1);

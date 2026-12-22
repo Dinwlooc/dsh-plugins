@@ -6,11 +6,31 @@
 
 [English](README.md) | **简体中文**
 
-## 定位
+## 面向用户
+
+### 定位
 
 DeepSeek Harness 的只提醒、不中断 token 预算看门狗：模型登记额度，插件按等效未命中 token 确定性记账，越过阈值时在下一请求前追加紧凑提醒，永不拦截请求或工具。输出是给模型的 token 钟，不是账单。
 
-## 功能与行为
+### 开箱即用
+
+- 默认配置下，新会话第一次请求会静默登记 100000 token，用量自动折算为等效未命中 token。
+- 越过已发放额度的 60% 与 100% 时，在下一请求前追加紧凑提醒；会话头预算徽标显示当前百分比与价表状态。
+- 用 `budget_register` 登记额度、`budget_status` 查看 token 钟，`breakdown: true` 时额外给出子代理占比。
+
+### 与其他插件的相互作用
+
+- 面板路由在集成平台存在、兼容且数据新鲜时优先采用预算官归一化的 `budget.sessions@1` 指标；否则回退本地账本，并在 `officer` 字段报告诊断。
+- 其他插件可通过 Cordis 服务 `budgetWatch.grant` 写入额度；本插件只追加提醒，不拦截请求或工具。若同时安装其他预算提醒插件，两边的提醒可能同时出现；设 `enabled: false` 可关闭本插件的提醒与自动发放，工具和面板仍可用。
+
+### 自定义行为
+
+- 打开设置页「预算看门狗」区块或调用 `GET/POST /api/budget-watch/config`，可修改总开关、阈值、提醒通道、自动发放额度、子代理处理、套餐模型提示与诊断输出；`$DSH_HOME/budget-watch/config.json` 中的值覆盖 bundle patch，改动对后续记账与提醒生效。
+- `POST /api/budget-watch/grant` 或 `budget_register` 登记一次性额度并从当前示数重计；`budget_register({ to: "subagents" })` 为后续新建子代理预置额度。这些操作在插件已安装且启用时有效；`enabled: false` 停止自动发放与提醒，`DSH_BUDGET_WATCH_OFFLINE=1` 禁止拉取新的折算比例。
+
+## 面向开发者
+
+### 功能与行为
 
 - **预算口径**：直计费与套餐模型都先折算成等效未命中 token：未命中为 1，缓存读、输出、缓存写按比例折算；直计费计入 `weighted`，套餐计入 `quota`，两者之和与 `granted` 比较。比例优先取 `config.prices`，否则取 models.dev 缓存，仍不可用时按 `fallbackRatios`（默认缓存读 0、输出 2、未命中/写 1）。`billed` 只作账单参照。
 - **模型工具**：`budget_register({tokens, note?, to?, sessionId?})` 登记一笔额度；每笔从当前示数重计（无追加语义），显式登记会清掉自动发放轮次计数。`to: "subagents"` 为后续新建子代理预置一次性额度，`tokens: 0` 清除预置。`budget_status({sessionId?})` 只读返回会话预算时钟，默认作用于调用方会话，可显式查另一会话（如子代理账本）。
@@ -19,12 +39,14 @@ DeepSeek Harness 的只提醒、不中断 token 预算看门狗：模型登记�
 - **手动拨款**：`POST /api/budget-watch/grant {sessionId, tokens, note}` 复用重计逻辑并置顶注入标记；下一步注入一次 `New grant resets the meter: ...` 并提示不要再次调用 `budget_register`。会话尚未开始时只记入自动发放额度，由会话首个请求按该额度发放，不提前注入。
 - **计量**：观察 `llm/stream` 的 provider usage chunk（仅带 `sessionId` 的调用）；按会话各一本账。子代理消耗会透传给父会话账本（可沿父链上溯），并按直属子会话记录占用；父会话调用 `budget_status({breakdown:true})` 时额外给出一行子代理合计占比与逐子代理占比，默认输出保持紧凑。区分 usage 的分离式与包含式语义（按 `totalTokens` 加法同一性容差 ±1），兼容 `cacheReadTokens`、`prompt_tokens_details.cached_tokens`、`cache_read_input_tokens` 等别名。
 
-## 接口与配置
+### 接口与配置
 
 - 模型工具：`budget_register`、`budget_status`。
 - `GET /api/budget-watch/panel`（可选 `?session=<id>`；多账本且无法识别会话时返回 `ambiguous-session`）。
 - `GET/POST /api/budget-watch/config`（整对象补丁，未知键拒绝）。
 - `POST /api/budget-watch/grant`（手动拨款）。
+- Cordis Service `budgetWatch.grant({sessionId, tokens, note?})`：与手动拨款共用账本写入语义，供其他插件受控调用。
+- 面板路由在集成平台 `officerPlatform` 提供预算官 `budget.sessions@1` 且数据新鲜、兼容时优先采用预算官归一化指标，否则回退本地账本并在 `officer` 字段报告诊断。
 - 设置页「预算看门狗」区块（`settings.section`，id `dsh-budget-watch`，order 650）；会话头预算徽标（`conversation.session.header.actions`，id `dsh-budget-watch-panel`，order -6）轮询面板路由显示预算百分比与价表状态。
 
 bundle 配置（`cordis.patch.yml` 的 `budget-watch` 行）：
@@ -52,14 +74,14 @@ bundle 配置（`cordis.patch.yml` 的 `budget-watch` 行）：
 
 Web 设置字段（`$DSH_HOME/budget-watch/config.json`，覆盖 patch）：`enabled`、`autoRegister`、`autoRegisterTokens`、`autoRegisterSubagents`、`subagentStartFromParent`、`subagentWarnTarget`、`thresholds`、`noticeChannel`、`remindUnregistered`、`debugProbe`、`planModelHints`。
 
-## 存储与边界
+### 存储与边界
 
 - 账本：`$DSH_HOME/budget-watch/<sessionId>.json`；同一会话兼容 `session-<uuid>` 与裸 `<uuid>` 两种文件名，优先已有文件，绝不分裂为第二本；文件内 `sessionId` 为准。
 - 网络：仅按需向 `ratesUrl` 发 GET 拉取比例（默认 24 小时缓存于 `$DSH_HOME/budget-watch/rates/rates-cache.json`）；设 `DSH_BUDGET_WATCH_OFFLINE=1` 可完全禁网。
 - 不解析自然语言 grant；压缩、标题生成等不带 `sessionId` 的内部调用不计；会话中途安装时安装前用量不计；重试可能让同一请求 usage 多次计入，方向偏高估；子代理仍保留自己的账本并透传给父账本，父会话查子代理自身账本可显式传 `sessionId`。
 - 无 `session.id` 且未显式传入时，两个工具失败关闭，不写入共享 `unknown` 账本；`sessionId` 仅接受字母数字与 `. _ : -`。
 
-## 安装与测试
+### 安装与测试
 
 ```bash
 dsh plugin --profile desktop add @dinwlooc/dsh-budget-watch
@@ -67,7 +89,7 @@ dsh plugin --profile desktop add link:<插件目录绝对路径>   # 本地源�
 ```
 
 ```bash
-node test/run.mjs          # RESULT budget-watch test: pass=113 fail=0
+node test/run.mjs          # RESULT budget-watch test: pass=129 fail=0
 node test/rates.test.mjs   # RESULT rates.test: total=20 failed=0
 ```
 

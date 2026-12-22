@@ -301,6 +301,13 @@ window.__ModuleLoader__.load({
       'anomalies.stats': '共 {total} 项 · 隐私告警 {privacy} 项',
       'anomalies.privacyBadge': '隐私密钥告警',
       'anomalies.privacyNote': '本地插件源码中检出硬编码密钥或隐私凭据；请移除密钥或改为运行时环境变量注入后再使用。',
+      'privacy.title': '本地隐私发现',
+      'privacy.sub': '本地插件源码中检出的硬编码密钥或隐私凭据，已脱敏；与 Airlock 异常工况分开呈现。',
+      'privacy.stats': '共 {packages} 个插件 · {findings} 处发现',
+      'issues.title': '问题与诊断',
+      'issues.sub': '宿主错误、集成不匹配、异常工况与隐私发现的统一三投影问题列表（仅展示脱敏后的用户摘要）。',
+      'issues.stats': '共 {total} 项',
+      'issues.item': '{severity} · {code}',
       'decisions.rescanInstalledOk': '{name} 已重新扫描。',
       'decisions.trustOk': '{name} 已确认并启用。',
       'decisions.actionFailed': '{name} 操作失败：{message}',
@@ -481,6 +488,13 @@ window.__ModuleLoader__.load({
       'anomalies.stats': '{total} items · {privacy} privacy alerts',
       'anomalies.privacyBadge': 'Privacy secret alert',
       'anomalies.privacyNote': 'Hardcoded keys or private credentials were found in this local plugin source; remove the secret or inject it from the runtime environment.',
+      'privacy.title': 'Local privacy findings',
+      'privacy.sub': 'Redacted hardcoded keys or private credentials found in local plugin sources; shown separately from Airlock anomalies.',
+      'privacy.stats': '{packages} packages · {findings} findings',
+      'issues.title': 'Issues & diagnostics',
+      'issues.sub': 'Unified tri-party issues from host errors, integration mismatches, anomalies and privacy findings (redacted user summaries only).',
+      'issues.stats': '{total} items',
+      'issues.item': '{severity} · {code}',
       'decisions.rescanInstalledOk': '{name} rescanned.',
       'decisions.trustOk': '{name} approved and enabled.',
       'decisions.actionFailed': '{name} action failed: {message}',
@@ -571,6 +585,27 @@ window.__ModuleLoader__.load({
     ];
     function fmt(template, values) {
       return String(template).replace(/\{(\w+)\}/g, (match, key) => (Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : match));
+    }
+    // Defense in depth: never render an unredacted secret snippet even if an old cached payload carried one.
+    function redactSnippet(value, maxLength = 160) {
+      let text = String(value === undefined || value === null ? '' : value);
+      const patterns = [
+        [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
+        [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
+        [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]'],
+        [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[REDACTED]'],
+        [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED]'],
+        [/\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]'],
+        [/(Authorization\s*[:=]\s*['"`]?Bearer\s+)[A-Za-z0-9._+/=-]{16,}/gi, '$1[REDACTED]'],
+        [/(\b(?:api[_-]?key|secret(?:[_-]?key)?|token|password|passwd|private[_-]?key|access[_-]?key|client[_-]?secret)\b\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;#]+)/gi, '$1[REDACTED]'],
+        [/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[REDACTED]@'],
+      ];
+      for (const [pattern, replacement] of patterns) {
+        pattern.lastIndex = 0;
+        text = text.replace(pattern, replacement);
+      }
+      if (text.length > maxLength) text = text.slice(0, Math.max(0, maxLength - 3)) + '...';
+      return text;
     }
     function categoryCounts(findings) {
       const counts = { network: 0, shell: 0, fs: 0, env: 0, eval: 0 };
@@ -679,7 +714,7 @@ window.__ModuleLoader__.load({
               return matches.map((match, index) => h('div', { className: 'so-match', key: category.id + '-' + index },
                 h('span', { className: 'so-match-loc' }, String(match.file || '—') + (match.line ? ':' + match.line + (match.column ? ':' + match.column : '') : '')),
                 h('span', { className: 'so-chip' + (category.risk === 'high' ? ' high' : '') }, t('pulse.' + category.id) + ' · ' + t('findings.risk.' + riskKey)),
-                match.snippet ? h('code', { className: 'so-match-code' }, match.snippet) : null,
+                match.snippet ? h('code', { className: 'so-match-code' }, redactSnippet(match.snippet)) : null,
               ));
             })),
             h('div', { className: 'so-files' }, t('findings.files') + categories.flatMap((category) => category.files).slice(0, 6).join(' · ')),
@@ -967,6 +1002,8 @@ window.__ModuleLoader__.load({
       const { capabilities, host, findings, errors, summary, hostSummary, risk, lowRisk, highRisk } = summaryOf(data);
       const decisions = data.checks && Array.isArray(data.checks.decisions) ? data.checks.decisions : [];
       const anomalies = data.checks && Array.isArray(data.checks.anomalies) ? data.checks.anomalies : [];
+      const privacySignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.signals) ? data.checks.privacy.signals : [];
+      const issues = Array.isArray(data.issues) ? data.issues : (data.checks && Array.isArray(data.checks.issues) ? data.checks.issues : []);
       const counts = categoryCounts(findings);
       const maxCount = Math.max(1, ...Object.values(counts));
       const integrations = data.checks && Array.isArray(data.checks.integrations) ? data.checks.integrations : [];
@@ -1016,7 +1053,10 @@ window.__ModuleLoader__.load({
       };
       const runtime = (data.checks && data.checks.runtime) || null;
       const findingNames = new Set(findings.map((finding) => finding.name));
-      const privacyNames = new Set(anomalies.filter((item) => item && item.privacy === true).map((item) => item.packageName));
+      const privacyNames = new Set([
+        ...anomalies.filter((item) => item && item.privacy === true).map((item) => item.packageName),
+        ...privacySignals.map((item) => item && item.packageName).filter(Boolean),
+      ]);
 
       const stats = [
         ['stat.findings', findings.length, findings.length ? t('pulse.risk') : t('pulse.clean'), '#f59e0b'],
@@ -1297,6 +1337,39 @@ window.__ModuleLoader__.load({
         })),
       );
 
+      const privacyFindingCount = privacySignals.reduce((sum, signal) => sum + (signal && Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
+      const privacyCard = privacySignals.length === 0 ? null : h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('privacy.title')), h('span', { className: 'so-card-sub' }, t('privacy.sub')), h('span', { className: 'so-card-toggle-stats' }, fmt(t('privacy.stats'), { packages: privacySignals.length, findings: privacyFindingCount }))),
+        h('div', { className: 'so-list' }, privacySignals.map((signal) => {
+          const findings = signal && Array.isArray(signal.findings) ? signal.findings : [];
+          return h('div', { className: 'so-int so-int-node so-privacy', key: 'privacy-signal:' + signal.packageName },
+            h('span', { className: 'so-dot err' }),
+            h('span', { className: 'so-int-name' }, signal.packageName),
+            h('span', { className: 'so-int-meta' }, signal.version || '—'),
+            h('span', { className: 'so-int-state privacy' }, t('anomalies.privacyBadge')),
+            signal.enabled === true ? h('span', { className: 'so-int-state on' }, t('anomalies.enabled')) : null,
+            h('div', { className: 'so-int-desc' }, t('anomalies.privacyNote')),
+            findings.length > 0 ? h('div', { className: 'so-privacy-matches' }, findings.map((match, index) => h('div', { className: 'so-privacy-match', key: index },
+              h('span', { className: 'so-match-loc' }, String(match.file || '—') + ':' + (match.line || '—') + ':' + (match.column || '—')),
+              h('span', { className: 'so-int-state privacy' }, match.label || match.type || 'secret'),
+              match.snippet ? h('code', { className: 'so-match-code' }, redactSnippet(match.snippet)) : null,
+            ))) : null,
+          );
+        })),
+      );
+      const issuesCard = issues.length === 0 ? null : h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('issues.title')), h('span', { className: 'so-card-sub' }, t('issues.sub')), h('span', { className: 'so-card-toggle-stats' }, fmt(t('issues.stats'), { total: issues.length }))),
+        h('div', { className: 'so-list' }, issues.map((issue, index) => {
+          const user = issue && issue.user && typeof issue.user === 'object' ? issue.user : {};
+          const summary = user.summary && typeof user.summary === 'object' ? (user.summary.zh || user.summary.en || '') : String(user.summary || '');
+          return h('div', { className: 'so-int so-int-node', key: (issue && issue.issueId) || ('issue:' + index) },
+            h('span', { className: 'so-dot ' + (issue && (issue.severity === 'error' || issue.severity === 'critical') ? 'err' : 'warn') }),
+            h('span', { className: 'so-int-state find' }, fmt(t('issues.item'), { severity: (issue && issue.severity) || 'info', code: (issue && issue.code) || 'E_OFFICER_ISSUE' })),
+            h('div', { className: 'so-int-desc' }, redactSnippet(summary, 400)),
+          );
+        })),
+      );
+
       return h('div', { className: panelClass },
         header,
         state.error ? h('div', { className: 'so-status err' }, fmt(t('status.error'), { message: state.error })) : null,
@@ -1310,6 +1383,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'so-main' }, pulseCard, runtimeCard),
         decisionsCard,
         anomaliesCard,
+        privacyCard,
+        issuesCard,
         h(ReleaseNotesCard, { t }),
         inventoryCard,
         h('div', { className: 'so-main' }, findingsCard, h('div', { className: 'so-side' }, hostCard, integrationCard, suggestedCard, updateCard)),

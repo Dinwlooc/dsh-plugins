@@ -7,6 +7,8 @@ import { collectAudit, resolveProfile, resolvePackageDir, scanPrivacy } from './
 import { MESSAGES } from './messages.js';
 import { computeRisk, riskLevelForCategory } from './risk.js';
 import { describeIntegration, collectIntegrationSignals } from './integrations.js';
+import { redactSecrets } from './lib/officer-kit/index.js';
+import { officerErrorIssue, hostUnavailableIssue, mergeIssues, collectChecksIssues } from './issues.js';
 
 export const UPDATE_TOOL_SCHEMA = 'dsh-security-officer/security-update@1';
 
@@ -68,14 +70,16 @@ export async function scanUpdates(pluginManager, options = {}) {
         capturedAt: new Date().toISOString(),
         includePrerelease: options.includePrerelease === true,
         bundles: [],
+        issues: [],
         summary: { totalBundles: 0, updatable: 0, updateAvailable: 0, upToDate: 0, refused: 0, needsSpec: 0, skipped: 0 },
     };
     if (!manager || typeof manager.listBundles !== 'function') {
-        return { ...base, error: MESSAGES.pluginManagerUnavailable };
+        return { ...base, error: MESSAGES.pluginManagerUnavailable, issues: [hostUnavailableIssue(MESSAGES.pluginManagerUnavailable, base.capturedAt)] };
     }
     let bundles;
     try { bundles = await manager.listBundles(); } catch (error) {
-        return { ...base, error: 'host listBundles failed: ' + String(error && error.message ? error.message : error) };
+        const message = 'host listBundles failed: ' + String(error && error.message ? error.message : error);
+        return { ...base, error: message, issues: [officerErrorIssue(message, { code: 'E_HOST_LIST_BUNDLES_FAILED', layer: 'host' })] };
     }
     if (!Array.isArray(bundles)) bundles = [];
     const includePrerelease = options.includePrerelease === true;
@@ -169,14 +173,15 @@ export async function applyUpdates(pluginManager, scan) {
         schema: 'dsh-security-officer/update-apply@1',
         capturedAt: new Date().toISOString(),
         updates: [],
+        issues: [],
         summary: { targets: 0, updated: 0, restartRequired: 0, failed: 0 },
     };
     const manager = managerOf(pluginManager);
     if (!manager || typeof manager.updateBundle !== 'function') {
-        return { ...base, error: MESSAGES.pluginManagerUnavailable };
+        return { ...base, error: MESSAGES.pluginManagerUnavailable, issues: [hostUnavailableIssue(MESSAGES.pluginManagerUnavailable, base.capturedAt)] };
     }
     if (!scan || scan.ok !== true || !Array.isArray(scan.bundles)) {
-        return { ...base, error: 'update scan did not succeed' };
+        return { ...base, error: 'update scan did not succeed', issues: [officerErrorIssue('update scan did not succeed', { code: 'E_UPDATE_SCAN_FAILED' })] };
     }
     const targets = scan.bundles.filter((bundle) => bundle.status === 'update-available' && bundle.latest && typeof bundle.latest.version === 'string');
     const summary = { ...base.summary, targets: targets.length };
@@ -309,47 +314,63 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
     const signals = collectIntegrationSignals({ integrations, inventory, capturedAt });
     const decisions = signals.decisions;
     const anomalies = signals.anomalies;
+    // Local privacy findings stay independent from Airlock's anomalies signal: they are
+    // normalized into their own redacted privacy signals and DiagnosticIssues.
+    const privacySignals = [];
     for (const item of inventory) {
         if (item.sourceKind !== 'local' || item.installed !== true) continue;
         const bundle = bundleList.find((entry) => entry && entry.name === item.name);
         const dir = localPluginDir(bundle, item, resolvedProfile);
         if (!dir) continue;
-        let privacy;
-        try { privacy = scanPrivacy(dir, config); } catch { continue; }
-        if (privacy.findings.length === 0) continue;
-        const reasons = Array.from(new Set(privacy.findings.map((hit) => `隐私密钥 ${hit.label} (${hit.file}:${hit.line})`)));
-        anomalies.push({
+        let scan;
+        try { scan = scanPrivacy(dir, config); } catch { continue; }
+        if (!scan || !Array.isArray(scan.findings) || scan.findings.length === 0) continue;
+        const findingsSafe = scan.findings.slice(0, 24).map((hit) => ({
+            file: hit.file,
+            line: hit.line,
+            column: hit.column,
+            type: hit.type,
+            label: hit.label,
+            snippet: redactSecrets(hit.snippet, 160),
+        }));
+        privacySignals.push({
+            schema: 'dsh-security-officer/privacy-signal@1',
             packageName: item.name,
             version: item.version || null,
-            score: null,
-            level: 'privacy',
-            checkedAt: capturedAt,
-            reasons,
             enabled: item.enabled === true,
-            privacy: true,
-            matches: privacy.findings.slice(0, 12),
+            detectedAt: capturedAt,
+            truncated: scan.truncated === true,
+            findings: findingsSafe,
         });
     }
+    const privacy = {
+        schema: 'dsh-security-officer/privacy@1',
+        capturedAt,
+        signals: privacySignals,
+    };
     const ok = audit.ok === true && host.ok === true;
     const risk = computeRisk({ findings, errors: host.errors, weights: config.riskWeights });
-    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities, host, integrations, inventory, runtime, risk, decisions, anomalies };
+    const issues = collectChecksIssues({ audit, host, integrations, anomalies, runtime, privacy: privacySignals, capturedAt });
+    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities, host, integrations, inventory, runtime, risk, decisions, anomalies, privacy, issues };
 }
 
 export async function runSecurityUpdate({ action = 'scan', pluginManager, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe } = {}) {
     const capturedAt = now.toISOString();
-    const base = { schema: UPDATE_TOOL_SCHEMA, action, capturedAt };
+    const base = { schema: UPDATE_TOOL_SCHEMA, action, capturedAt, issues: [] };
     if (!['scan', 'update', 'check', 'full'].includes(action)) {
-        return { ...base, ok: false, error: MESSAGES.invalidUpdateAction.replace('{action}', String(action)) };
+        const message = MESSAGES.invalidUpdateAction.replace('{action}', String(action));
+        return { ...base, ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_ACTION', facts: { action: String(action) } })] };
     }
     if (action === 'check') {
-        return { ...base, ok: true, checks: await unifiedChecks({ pluginManager, config, env, now, runtimeProvider, updateScan: scanState ? scanState.scan : undefined, serviceProbe }) };
+        const checks = await unifiedChecks({ pluginManager, config, env, now, runtimeProvider, updateScan: scanState ? scanState.scan : undefined, serviceProbe });
+        return { ...base, ok: true, checks, issues: checks.issues || [] };
     }
     const scan = await scanUpdates(pluginManager, { includePrerelease: config.includePrerelease === true });
-    if (!scan.ok) return { ...base, ok: false, error: scan.error, scan };
+    if (!scan.ok) return { ...base, ok: false, error: scan.error, scan, issues: scan.issues || [] };
     if (scanState) { scanState.scan = scan; scanState.checkedAt = Date.now(); }
-    if (action === 'scan') return { ...base, ok: true, scan };
+    if (action === 'scan') return { ...base, ok: true, scan, issues: scan.issues || [] };
     const updates = await applyUpdates(pluginManager, scan);
-    if (!updates.ok) return { ...base, ok: false, error: updates.error, scan, updates };
+    if (!updates.ok) return { ...base, ok: false, error: updates.error, scan, updates, issues: mergeIssues(scan.issues, updates.issues) };
     if (scanState && scanState.scan === scan) {
         const applied = new Map(updates.updates
             .filter((entry) => entry.changed === true && (entry.application === 'applied' || entry.application === 'restart-required' || entry.application === 'overridden') && typeof entry.to === 'string')
@@ -366,7 +387,7 @@ export async function runSecurityUpdate({ action = 'scan', pluginManager, config
             scanState.checkedAt = Date.now();
         }
     }
-    if (action === 'update') return { ...base, ok: true, scan, updates };
+    if (action === 'update') return { ...base, ok: true, scan, updates, issues: mergeIssues(scan.issues, updates.issues) };
     const checks = await unifiedChecks({ pluginManager, config, env, now, runtimeProvider, updateScan: scanState ? scanState.scan : scan, serviceProbe });
-    return { ...base, ok: checks.ok, scan, updates, checks };
+    return { ...base, ok: checks.ok, scan, updates, checks, issues: mergeIssues(scan.issues, updates.issues, checks.issues) };
 }

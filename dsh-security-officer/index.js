@@ -1,10 +1,11 @@
-import path from 'node:path';
 import { createConfigState, describeFields, CATEGORY_IDS } from './config.js';
 import { collectAudit } from './audit.js';
 import { runSecurityUpdate } from './update.js';
-import { createDashboardActions, mountRoutes } from './routes.js';
+import { createDashboardActions, mountRoutes, OFFICER_ID, OFFICER_VERSION, OFFICER_DISPLAY_NAME, OFFICER_CAPABILITIES } from './routes.js';
 import { collectRuntimeHealth, createTransitionTracker } from './runtime.js';
 import { MESSAGES, render } from './messages.js';
+import { resolveRuntimeEnv, serviceProbeOf, registerOwnedTool, mountOfficerPanel, registerOfficerPlatform } from './lib/officer-kit/index.js';
+import { officerErrorIssue } from './issues.js';
 
 export const name = 'security-officer';
 export const inject = ['tools'];
@@ -38,21 +39,21 @@ function createAuditTool(state, envProvider) {
         },
         async execute(args = {}) {
             if (state.config.enabled !== true) {
-                return { ok: false, disabled: true, schema: 'dsh-security-officer/audit@1', reason: MESSAGES.disabled };
+                return { ok: false, disabled: true, schema: 'dsh-security-officer/audit@1', reason: MESSAGES.disabled, issues: [officerErrorIssue(MESSAGES.disabled, { code: 'E_SECURITY_DISABLED', severity: 'info', user: { title: { zh: '安全官已禁用', en: 'Security Officer disabled' }, summary: { zh: MESSAGES.disabled, en: MESSAGES.disabled }, nextSteps: [] } })] };
             }
             if (args.paths !== undefined && (!Array.isArray(args.paths) || args.paths.some((item) => typeof item !== 'string'))) {
-                return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidPaths };
+                return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidPaths, issues: [officerErrorIssue(MESSAGES.invalidPaths, { code: 'E_INVALID_PATHS', severity: 'warn' })] };
             }
             let categories = state.config.categories;
             if (args.categories !== undefined) {
                 const parsed = normalizeCategories(args.categories);
-                if (parsed === null) return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidCategories };
+                if (parsed === null) return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidCategories, issues: [officerErrorIssue(MESSAGES.invalidCategories, { code: 'E_INVALID_CATEGORIES', severity: 'warn' })] };
                 categories = parsed;
             }
             let maxFiles = state.config.maxFiles;
             if (args.maxFiles !== undefined) {
                 if (!Number.isInteger(args.maxFiles) || args.maxFiles < 1 || args.maxFiles > 5000) {
-                    return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidMaxFiles };
+                    return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidMaxFiles, issues: [officerErrorIssue(MESSAGES.invalidMaxFiles, { code: 'E_INVALID_MAX_FILES', severity: 'warn' })] };
                 }
                 maxFiles = args.maxFiles;
             }
@@ -66,6 +67,7 @@ function createAuditTool(state, envProvider) {
 }
 
 function createConfigTool(state) {
+    const failed = (message, code) => ({ ok: false, error: message, issues: [officerErrorIssue(message, { code, severity: 'warn' })] });
     return {
         name: 'security_officer_config',
         description: MESSAGES.configDescription,
@@ -86,22 +88,24 @@ function createConfigTool(state) {
         async execute(args = {}) {
             const action = args.action || 'list';
             if (action === 'list' || action === 'get') {
-                const result = { ok: true, keys: describeFields(state) };
+                const result = { ok: true, keys: describeFields(state), issues: [] };
                 if (action === 'get' && typeof args.key === 'string') {
                     const found = result.keys.find((field) => field.key === args.key);
-                    if (!found) return { ok: false, error: render(MESSAGES.unknownKey, { key: args.key }) };
-                    return { ok: true, key: found };
+                    if (!found) return failed(render(MESSAGES.unknownKey, { key: args.key }), 'E_UNKNOWN_CONFIG_KEY');
+                    return { ok: true, key: found, issues: [] };
                 }
                 return result;
             }
             if (action === 'set') {
                 if (typeof args.key !== 'string' || args.key.length === 0) {
-                    return { ok: false, error: render(MESSAGES.unknownKey, { key: String(args.key) }) };
+                    return failed(render(MESSAGES.unknownKey, { key: String(args.key) }), 'E_UNKNOWN_CONFIG_KEY');
                 }
                 const outcome = state.set(args.key, args.value);
-                return outcome.ok ? { ok: true, key: outcome.key, value: outcome.value, source: outcome.source } : { ok: false, error: outcome.error };
+                return outcome.ok
+                    ? { ok: true, key: outcome.key, value: outcome.value, source: outcome.source, issues: [] }
+                    : failed(outcome.error, 'E_CONFIG_WRITE_REJECTED');
             }
-            return { ok: false, error: 'unsupported action: ' + String(action) };
+            return failed('unsupported action: ' + String(action), 'E_UNSUPPORTED_CONFIG_ACTION');
         },
     };
 }
@@ -124,7 +128,8 @@ function createUpdateTool(ctx, state, runtimeProvider, envProvider, scanState, s
         async execute(args = {}) {
             const action = args.action || 'scan';
             if (!['scan', 'update', 'check', 'full'].includes(action)) {
-                return { ok: false, schema: 'dsh-security-officer/security-update@1', action, error: render(MESSAGES.invalidUpdateAction, { action: String(action) }) };
+                const message = render(MESSAGES.invalidUpdateAction, { action: String(action) });
+                return { ok: false, schema: 'dsh-security-officer/security-update@1', action, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_ACTION', facts: { action: String(action) } })] };
             }
             const pluginManager = typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined;
             return runSecurityUpdate({ action, pluginManager, config: state.config, env: envProvider ? envProvider() : process.env, runtimeProvider, scanState, serviceProbe });
@@ -133,16 +138,7 @@ function createUpdateTool(ctx, state, runtimeProvider, envProvider, scanState, s
 }
 
 export function apply(ctx, rawConfig = {}) {
-    const runtimeEnv = () => {
-        const env = { ...process.env };
-        const profileContext = typeof ctx.get === 'function' ? ctx.get('profileContext') : undefined;
-        const dir = profileContext && typeof profileContext.dir === 'string' ? profileContext.dir : '';
-        if (dir !== '') {
-            env.DSH_PROFILE_DIR = dir;
-            if (!env.DSH_HOME) env.DSH_HOME = path.resolve(dir, '..', '..');
-        }
-        return env;
-    };
+    const runtimeEnv = () => resolveRuntimeEnv(ctx, process.env);
     const state = createConfigState(rawConfig, runtimeEnv());
     const scanState = { scan: null, checkedAt: 0 };
     const tracker = createTransitionTracker(ctx);
@@ -150,15 +146,10 @@ export function apply(ctx, rawConfig = {}) {
         ctx.effect(() => () => tracker.dispose(), 'dsh-security-officer: runtime transitions');
     }
     const runtimeProvider = () => collectRuntimeHealth(ctx, tracker.transitions);
-    const serviceProbe = (serviceName) => {
-        try {
-            if (serviceName === 'tools') return typeof ctx.tools === 'object' ? ctx.tools : (typeof ctx.get === 'function' ? ctx.get('tools') : undefined);
-            return typeof ctx.get === 'function' ? ctx.get(serviceName) : undefined;
-        } catch { return undefined; }
-    };
-    ctx.effect(() => ctx.tools.register(createAuditTool(state, runtimeEnv)), 'dsh-security-officer: security_audit');
-    ctx.effect(() => ctx.tools.register(createConfigTool(state)), 'dsh-security-officer: security_officer_config');
-    ctx.effect(() => ctx.tools.register(createUpdateTool(ctx, state, runtimeProvider, runtimeEnv, scanState, serviceProbe)), 'dsh-security-officer: security_officer_update');
+    const serviceProbe = serviceProbeOf(ctx, typeof ctx.tools === 'object' && ctx.tools !== null ? { tools: ctx.tools } : {});
+    registerOwnedTool(ctx, createAuditTool(state, runtimeEnv), 'dsh-security-officer: security_audit');
+    registerOwnedTool(ctx, createConfigTool(state), 'dsh-security-officer: security_officer_config');
+    registerOwnedTool(ctx, createUpdateTool(ctx, state, runtimeProvider, runtimeEnv, scanState, serviceProbe), 'dsh-security-officer: security_officer_update');
     const getPluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined);
     const actions = createDashboardActions({ state, getPluginManager, runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe });
     if (typeof ctx.on === 'function') {
@@ -169,16 +160,17 @@ export function apply(ctx, rawConfig = {}) {
             return () => { try { if (typeof off === 'function') off(); } catch { /* already disposed */ } };
         }, 'dsh-security-officer: host inventory changes');
     }
-    if (typeof ctx.plugin === 'function') {
-        ctx.plugin({
-            name: 'dsh-security-officer-panel',
-            inject: ['webServer'],
-            apply: (wctx) => {
-                wctx.effect(() => {
-                    const disposers = mountRoutes(wctx.webServer, actions);
-                    return () => { for (const dispose of disposers) { try { if (typeof dispose === 'function') dispose(); } catch { /* best effort */ } } };
-                }, 'dsh-security-officer: panel routes');
-            },
-        });
-    }
+    registerOfficerPlatform(ctx, {
+        officerId: OFFICER_ID,
+        version: OFFICER_VERSION,
+        displayName: OFFICER_DISPLAY_NAME,
+        capabilities: [...OFFICER_CAPABILITIES],
+        getSnapshot: () => actions.readModel(),
+    });
+    mountOfficerPanel(ctx, {
+        name: 'dsh-security-officer-panel',
+        inject: ['webServer'],
+        label: 'dsh-security-officer: panel routes',
+        mountRoutes: (webServer) => mountRoutes(webServer, actions),
+    });
 }

@@ -33,16 +33,17 @@ A plugin security officer for DeepSeek Harness: read-only capability auditing as
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `security_audit` | `paths?`, `categories?`, `maxFiles?` | `{ok, schema, capturedAt, scope, summary, plugins, warnings}` |
-| `security_officer_update` | `action`: `scan` / `update` / `check` / `full` (default `scan`) | `{ok, schema, action, capturedAt, scan?, updates?, checks?}` |
-| `security_officer_config` | `action`: `list` / `get` / `set`; `key`, `value` | `{ok, keys}` or `{ok, key, value, source}` |
+| `security_audit` | `paths?`, `categories?`, `maxFiles?` | `{ok, schema, capturedAt, scope, summary, plugins, warnings, issues}` |
+| `security_officer_update` | `action`: `scan` / `update` / `check` / `full` (default `scan`) | `{ok, schema, action, capturedAt, scan?, updates?, checks?, issues}` |
+| `security_officer_config` | `action`: `list` / `get` / `set`; `key`, `value` | `{ok, keys, issues}` or `{ok, key, value, source, issues}` |
 
 **HTTP routes**
 
 | Route | Method | Purpose |
 |---|---|---|
-| `/security-officer/api/overview` | GET | Unified checks plus the latest update-action summary |
-| `/security-officer/api/update` | POST | Body `{action}`; runs `scan`/`update`/`check`/`full` and returns the result |
+| `/security-officer/api/overview` | GET | Unified checks, quick-action descriptors, tri-party `issues` and the latest update-action summary |
+| `/security-officer/api/read-model` | GET | Versioned read-only read model (`dsh-officer-platform/read-model@1`) with `security.*` sections, also exposed through the `officerPlatform` service |
+| `/security-officer/api/update` | POST | Body `{action}`; runs `scan`/`update`/`check`/`full`, requires same-origin `Origin`/`Host` (403 otherwise), and returns the result with `issues` |
 
 **Configuration keys (defaults)**
 
@@ -81,5 +82,5 @@ dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.2.1
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=37 fail=0
+# RESULT security-officer: pass=44 fail=0
 ```

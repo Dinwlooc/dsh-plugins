@@ -5,6 +5,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { redactSecrets } from './lib/officer-kit/index.js';
+import { auditIssues } from './issues.js';
 
 export const CATEGORIES = Object.freeze([
     {
@@ -62,8 +64,8 @@ export const PRIVACY_RULES = Object.freeze([
 ]);
 
 function snippetOf(line) {
-    const trimmed = line.trim();
-    return trimmed.length > 160 ? trimmed.slice(0, 157) + '...' : trimmed;
+    // Never emit raw credential text: mask known secret shapes, then truncate to 160 chars.
+    return redactSecrets(line.trim(), 160);
 }
 
 function homeDir(env = process.env) {
@@ -311,13 +313,16 @@ export function collectAudit({ paths, config = {}, env = process.env, now = new 
             summary.categories[hit.id].files += hit.files.length;
         }
     }
-    return {
+    const capturedAt = now.toISOString();
+    const result = {
         ok: true,
         schema: 'dsh-security-officer/audit@1',
-        capturedAt: now.toISOString(),
+        capturedAt,
         scope,
         summary,
         plugins,
         warnings,
     };
+    result.issues = auditIssues(result, capturedAt);
+    return result;
 }

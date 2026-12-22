@@ -28,8 +28,10 @@
     "risk.js",
     "integrations.js",
     "integration-data.js",
+    "lib/**/*.js",
     "integrations",
     "release-notes.js",
+    "issues.js",
     "routes.js",
     "messages.js",
     "cordis.patch.yml",
@@ -40,10 +42,19 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "dsh-security-officer" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dinwlooc/dsh-plugins.git",
+    "directory": "dsh-security-officer"
+  },
   "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/dsh-security-officer#readme",
-  "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
-  "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
+  "bugs": {
+    "url": "https://github.com/Dinwlooc/dsh-plugins/issues"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

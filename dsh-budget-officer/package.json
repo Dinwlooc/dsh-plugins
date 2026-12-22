@@ -22,6 +22,7 @@
   "files": [
     "index.js",
     "client.js",
+    "lib",
     "compatibility.js",
     "config.js",
     "cross-check.js",

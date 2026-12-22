@@ -21,6 +21,7 @@ Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, ses
 - Anomalies: budget overruns, threshold crossings and plan errors render as a collapsible card with localized messages.
 - Footer: acknowledges `dsh-context` for sidebar/main-panel layout reference.
 - Configuration: `budget_officer_config` supports `list/get/set` and persists to `$DSH_HOME/budget-officer/config.json`.
+- Integration platform and data channel: inlines `shared/officer-kit`; registers the read-only `officerPlatform` service and `GET /budget-officer/api/read-model` exposing versioned `budget.sessions/usage/pricing/funding/adapters/issues` sections; overview and model tools carry tri-party `issues`; grants prefer the `budgetWatch.grant` Cordis service and only fall back to loopback HTTP with a reported degradation.
 
 ### Interfaces and configuration
 
@@ -82,5 +83,5 @@ dsh plugin --profile desktop add link:<absolute path to this directory>
 
 ```bash
 node dsh-budget-officer/test/run.mjs
-# RESULT budget-officer test: pass=155 fail=0
+# RESULT budget-officer test: pass=287 fail=0
 ```

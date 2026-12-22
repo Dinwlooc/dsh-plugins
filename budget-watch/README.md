@@ -6,11 +6,31 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-## Overview
+## For users
+
+### Overview
 
 A warn-only token budget watchdog for DeepSeek Harness: the model registers grants, the plugin accounts deterministically in miss-equivalent tokens, and appends a compact notice before the next request when a threshold is crossed. It never blocks requests or tools. Its output is a token clock for the model, not a bill.
 
-## Features and behavior
+### Out of the box
+
+- With default configuration, the first request of a new session silently registers 100000 tokens, and usage is converted to miss-equivalent tokens automatically.
+- Crossing 60% and 100% of the granted budget appends a compact notice before the next request; a budget chip in the session header shows the current percentage and price-book status.
+- `budget_register` sets a grant and `budget_status` reads the token clock, including the sub-agent share when `breakdown: true`.
+
+### Interaction with other plugins
+
+- The panel route uses Budget Officer's normalized `budget.sessions@1` metrics when the officer platform is present, compatible and fresh; otherwise it falls back to the local ledger and reports diagnostics in the `officer` field.
+- Other plugins can write grants through the Cordis service `budgetWatch.grant`; this plugin only appends notices and never blocks requests or tools. If another budget-notice plugin is installed, both notice streams can appear; set `enabled: false` to silence this plugin's notices and auto grants while keeping its tools and panel.
+
+### Customisation
+
+- Open the settings section `预算看门狗` or call `GET/POST /api/budget-watch/config` to change the master switch, thresholds, notice channel, auto-grant amount, sub-agent handling, plan-model hints and debug diagnostics; values saved in `$DSH_HOME/budget-watch/config.json` override the bundle patch and apply to subsequent accounting and notices.
+- `POST /api/budget-watch/grant` or `budget_register` registers a one-off grant that re-baselines from the current reading; `budget_register({ to: "subagents" })` pre-places a grant for future child agents. These operations take effect while the plugin is installed and enabled; `enabled: false` stops auto grants and notices, and `DSH_BUDGET_WATCH_OFFLINE=1` disables fetching new ratios.
+
+## For developers
+
+### Features and behavior
 
 - **Budget basis**: direct-billed and plan models are both folded into miss-equivalent tokens: miss weighs 1, cache read, output and cache write are scaled by ratio. Direct-billed contributes to `weighted`, plan models to `quota`; their sum is compared with `granted`. Ratios come from `config.prices` first, then the models.dev cache, then `fallbackRatios` (default cache read 0, output 2, miss/write 1). `billed` is a billing reference only.
 - **Model tools**: `budget_register({tokens, note?, to?, sessionId?})` registers a grant; every grant re-baselines from the current reading (no top-up), and an explicit registration clears the auto-grant round counters. `to: "subagents"` pre-places a one-time grant for later child agents; `tokens: 0` clears it. `budget_status({sessionId?})` is read-only and returns the session token clock, defaulting to the calling session or explicitly inspecting another ledger such as a child agent's.
@@ -19,12 +39,14 @@ A warn-only token budget watchdog for DeepSeek Harness: the model registers gran
 - **Manual grants**: `POST /api/budget-watch/grant {sessionId, tokens, note}` reuses the re-baseline path and marks a pending top-up; the next step injects `New grant resets the meter: ...` once and says not to call `budget_register` again. When the session has not started, the grant is stored as the auto-grant amount for its first request and no early notice is injected.
 - **Metering**: observes the provider usage chunk on `llm/stream` (only calls carrying `sessionId`) and keeps one ledger per session. Sub-agent spend is passed through to the parent ledger (up the parent chain) and attributed to the direct child session; a parent's `budget_status({breakdown:true})` adds one line with the sub-agent share of used budget and a per-child breakdown, while the default output stays compact. Detects split vs inclusive usage semantics by additivity of `totalTokens` (±1 tolerance) and accepts `cacheReadTokens`, `prompt_tokens_details.cached_tokens`, `cache_read_input_tokens` aliases.
 
-## Interfaces and configuration
+### Interfaces and configuration
 
 - Model tools: `budget_register`, `budget_status`.
 - `GET /api/budget-watch/panel` (optional `?session=<id>`; multiple ledgers without an identifiable session return `ambiguous-session`).
 - `GET/POST /api/budget-watch/config` (whole-object patch; unknown keys rejected).
 - `POST /api/budget-watch/grant` (manual grant).
+- Cordis Service `budgetWatch.grant({sessionId, tokens, note?})` shares the manual-grant ledger semantics for controlled calls from other plugins.
+- The panel route prefers Budget Officer normalized metrics from the officer platform `budget.sessions@1` section when present, compatible and fresh; otherwise it falls back to the local ledger and reports diagnostics in the `officer` field.
 - Settings section `预算看门狗` (`settings.section`, id `dsh-budget-watch`, order 650); the session-header budget chip (`conversation.session.header.actions`, id `dsh-budget-watch-panel`, order -6) polls the panel route for the budget percentage and price-book status.
 
 Bundle configuration (the `budget-watch` row in `cordis.patch.yml`):
@@ -52,14 +74,14 @@ Bundle configuration (the `budget-watch` row in `cordis.patch.yml`):
 
 Web settings fields (`$DSH_HOME/budget-watch/config.json`, overriding the patch): `enabled`, `autoRegister`, `autoRegisterTokens`, `autoRegisterSubagents`, `subagentStartFromParent`, `subagentWarnTarget`, `thresholds`, `noticeChannel`, `remindUnregistered`, `debugProbe`, `planModelHints`.
 
-## Storage and limits
+### Storage and limits
 
 - Ledger: `$DSH_HOME/budget-watch/<sessionId>.json`; one session resolves both `session-<uuid>` and bare `<uuid>` filenames, reusing an existing file and never splitting into a second ledger; the in-file `sessionId` is authoritative.
 - Network: only an on-demand GET to `ratesUrl` for ratios (default 24 h cache at `$DSH_HOME/budget-watch/rates/rates-cache.json`); `DSH_BUDGET_WATCH_OFFLINE=1` disables all network access.
 - No natural-language grant parsing; internal calls without `sessionId` (compaction, titles) are not counted; installing mid-session excludes earlier usage; retries may count usage more than once (overestimate direction); child agents keep their own ledgers and pass spend through to the parent ledger; the parent may still pass `sessionId` to inspect a child ledger directly.
 - Without `session.id` and an explicit `sessionId`, both tools fail closed instead of writing a shared `unknown` ledger; `sessionId` accepts only letters, digits and `. _ : -`.
 
-## Install and tests
+### Install and tests
 
 ```bash
 dsh plugin --profile desktop add @dinwlooc/dsh-budget-watch
@@ -67,7 +89,7 @@ dsh plugin --profile desktop add link:<absolute path to plugin>   # local source
 ```
 
 ```bash
-node test/run.mjs          # RESULT budget-watch test: pass=113 fail=0
+node test/run.mjs          # RESULT budget-watch test: pass=129 fail=0
 node test/rates.test.mjs   # RESULT rates.test: total=20 failed=0
 ```
 
