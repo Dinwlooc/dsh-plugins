@@ -5,22 +5,24 @@
 
 [English](README.md) | **简体中文**
 
-## 定位
+## 面向用户
+
+### 定位
 
 DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，可单独安装、单独发版；发布到 npm 的包统一使用 `@dinwlooc/` 作用域。各包 README 遵守统一的 [插件 README 书写标准](docs/readme-standard.md)，插件开发遵守 [插件开发规则书](docs/plugin-rulebook.md)。
 
-## 包清单
+### 包清单
 
 包按开发路线与内外可用情况分组。集成平台插件是仓库当前的主线：安全官是代表原型，安全官与预算官采用与其他插件不同的开发思路。内部插件因尚未经过内部验证或属于临时定制而不发布，未来可能转换为或集成到可发布插件中。
 
-### 集成平台插件（主线）
+#### 集成平台插件（主线）
 
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
 | `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.1 | 已发布 | 插件安全官：能力审计（命中位置与风险类型、本地插件隐私密钥告警）、与核心解耦的联动兼容层、宿主运行健康、双入口主页与事件驱动刷新，支持一键全量扫描/更新与统一检查的全面安全更新 |
 | `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.1.0 | 未发布 | 预算官：只读聚合套餐额度、余额与预算控制记录，提供联动矩阵、建议安装项、统一预算方案预览/记录、带安全宿主终端呼出的 CLI 登录清单，以及可折叠预算记录与环形贡献图 |
 
-### 其他已发布插件
+#### 其他已发布插件
 
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
@@ -31,7 +33,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.1.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
 
-### 内部插件（不发布）
+#### 内部插件（不发布）
 
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
@@ -39,13 +41,13 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | 内部（`private`） | 前缀缓存保活与过期预警 |
 | `godot-creator-preset/` | `godot-creator-preset` | 0.1.0 | 内部（`private`，不发布） | Godot Creator 预设与默认预设选择（高度定制，从宿主包独立，避免重载卡死会话） |
 
-### 工具
+#### 工具
 
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
 | `tools/session-repair/` | — | — | 工具 | 独立会话日志诊断与修复脚本 |
 
-## 安装（从 npm）
+### 安装（从 npm）
 
 ```bash
 dsh plugin --profile desktop add @dinwlooc/dsh-request-guard
@@ -56,7 +58,9 @@ dsh plugin --profile desktop add @dinwlooc/dsh-file-ops
 dsh plugin --profile desktop add @dinwlooc/godot-creator-ui
 ```
 
-## 本地开发
+## 面向开发者
+
+### 本地开发
 
 每个包都是独立的 DSH bundle（`cordis.patch.yml` + 包内 `dsh.bundle.patch` 声明），以 `link:` 方式装进 profile：
 
@@ -66,7 +70,7 @@ dsh plugin --profile desktop add link:<插件目录绝对路径>
 
 修改代码后按各包 README 的重载说明操作（重装或 `set_bundle` 关闭再启用；预设改动对新会话生效）。
 
-## 测试
+### 测试
 
 在 `dsh-plugins/` 下运行：
 
@@ -93,10 +97,10 @@ node test/version-declarations.test.mjs     # RESULT version-declarations: pass=
 
 `tools/session-repair` 无测试套件。
 
-## 发布
+### 发布
 
 见 [docs/publishing.md](docs/publishing.md)。
 
-## 许可证
+### 许可证
 
 各包均为 MIT。仓库根 `LICENSE` 为 MIT 协议原文，适用于本仓库内所有未在自身目录另附 `LICENSE` 的文件夹；已在包内单独附 `LICENSE` 的目录以各自目录下的同名文件为准，内容与根协议一致：`budget-watch`、`dsh-budget-officer`、`dsh-exploration-guard`、`dsh-file-ops`、`dsh-request-guard`、`dsh-security-officer`、`meta-tools`、`godot-creator/plugin`。`dsh-security-officer` 的能力审计分类与扫描方式来自 dsh-xray，归属见 [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md)；`godot-creator` 内的技能与流程模板来自上游公开来源，归属与许可见 [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md)。

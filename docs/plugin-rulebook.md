@@ -7,7 +7,7 @@
 1.1 每个插件子目录是一个独立的 DSH bundle，可单独安装、测试和发布。
 1.2 发布到 npm 的包统一使用 `@dinwlooc/` 作用域；包名遵循 `<scope>/dsh-<name>`（既有包以仓库 README 登记为准）。改名须同步安装位、`package.json` 的 `name`、bundle patch 行的 `name` 与客户端工厂 id 四处；旧名在 registry 标 deprecated 时，仓库 README 提供迁移表。
 1.3 包名即身份：安装位、`package.json` 的 `name`、bundle patch 行的 `name`、客户端模块工厂 id 四处必须一致；改动后检索旧名并确认四处清零。
-1.4 每个包提供符合 [README 书写标准](readme-standard.md) 的两个独立文件：英文 `README.md` 与简体中文 `README.zh-CN.md`；首行标题后为徽章与语言切换行，两文件各自完整且同序，覆盖定位、功能与行为、接口与配置、存储与边界、安装与测试；只写当前实际行为与实测结论。
+1.4 每个包提供符合 [README 书写标准](readme-standard.md) 的两个独立文件：英文 `README.md` 与简体中文 `README.zh-CN.md`；首行标题后为徽章与语言切换行，两文件各自完整且同序，覆盖面向用户与面向开发者的上下章节，章节与必备节符合〈README 书写标准〉第 5 章；只写当前实际行为与实测结论。
 1.5 包内 `LICENSE` 必须存在且与仓库根 MIT 协议一致；包含上游或第三方技能、模板、代码时，包内附 `THIRD_PARTY_NOTICES.md` 并写明来源与许可。`files` 必须列出 `LICENSE`、`THIRD_PARTY_NOTICES.md`（如适用）、`README.md` 与 `README.zh-CN.md`。
 
 ## 2 组合文件与加载
