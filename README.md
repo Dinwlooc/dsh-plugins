@@ -12,19 +12,38 @@ A collection of DeepSeek Harness plugins. Each subdirectory is an independent DS
 
 ## Packages
 
+The packages are grouped by development track and availability. Integration-platform plugins are the repository's current mainline: the Security Officer is the representative prototype, and the Security Officer and Budget Officer follow a development approach different from the other plugins. Internal plugins remain unpublished because they are not yet internally verified or are temporarily customised; they may later be converted into, or integrated into, publishable plugins.
+
+### Integration-platform plugins (mainline)
+
+| Directory | npm package | Version | Status | Description |
+|---|---|---|---|---|
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.1 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
+| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.1.0 | unpublished | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
+
+### Other published plugins
+
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.0 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine with automatic session-load repair for deterministic V4 relationship corruptions |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | published | Progress-gated exploration brake (soft/hard thresholds) |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | published | Warn-only token budget watchdog |
-| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.1.0 | unpublished | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.1 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
+| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.1.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
+
+### Internal plugins (unpublished)
+
+| Directory | npm package | Version | Status | Description |
+|---|---|---|---|---|
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | internal (`private`) | Template toolbar and manual grant bar above the composer |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | internal (`private`) | Prefix-cache keep-alive and expiry warnings |
-| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.1.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
 | `godot-creator-preset/` | `godot-creator-preset` | 0.1.0 | internal (`private`, unpublished) | Godot Creator preset and default-preset selection (heavily customised; split from the host package so reloading the host does not wedge the session) |
+
+### Tools
+
+| Directory | npm package | Version | Status | Description |
+|---|---|---|---|---|
 | `tools/session-repair/` | — | — | tools | Standalone session-log diagnostics and repair scripts |
 
 ## Install (from npm)

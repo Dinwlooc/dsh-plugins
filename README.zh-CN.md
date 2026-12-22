@@ -11,19 +11,38 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 
 ## 包清单
 
+包按开发路线与内外可用情况分组。集成平台插件是仓库当前的主线：安全官是代表原型，安全官与预算官采用与其他插件不同的开发思路。内部插件因尚未经过内部验证或属于临时定制而不发布，未来可能转换为或集成到可发布插件中。
+
+### 集成平台插件（主线）
+
+| 目录 | npm 包 | 版本 | 状态 | 说明 |
+|---|---|---|---|---|
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.1 | 已发布 | 插件安全官：能力审计（命中位置与风险类型、本地插件隐私密钥告警）、与核心解耦的联动兼容层、宿主运行健康、双入口主页与事件驱动刷新，支持一键全量扫描/更新与统一检查的全面安全更新 |
+| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.1.0 | 未发布 | 预算官：只读聚合套餐额度、余额与预算控制记录，提供联动矩阵、建议安装项、统一预算方案预览/记录、带安全宿主终端呼出的 CLI 登录清单，以及可折叠预算记录与环形贡献图 |
+
+### 其他已发布插件
+
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.0 | 已发布 | 四层请求护栏：写入层补 id、请求层修消息、错误层自愈重试、无法修复时小步回退并注入警告；内置会话修复引擎，支持会话加载时自动修复可确定的 V4 关系损坏 |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.0 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值） |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、工具检索与提示词注入 |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.0 | 已发布 | 只提醒不中断的 token 预算看门狗 |
-| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.1.0 | 未发布 | 预算官：只读聚合套餐额度、余额与预算控制记录，提供联动矩阵、建议安装项、统一预算方案预览/记录、带安全宿主终端呼出的 CLI 登录清单，以及可折叠预算记录与环形贡献图 |
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.2.1 | 已发布 | 插件安全官：能力审计（命中位置与风险类型、本地插件隐私密钥告警）、与核心解耦的联动兼容层、宿主运行健康、双入口主页与事件驱动刷新，支持一键全量扫描/更新与统一检查的全面安全更新 |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.2 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
+| `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.1.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
+
+### 内部插件（不发布）
+
+| 目录 | npm 包 | 版本 | 状态 | 说明 |
+|---|---|---|---|---|
 | `prompt-presets/` | `@dinwlooc/dsh-prompt-presets` | 0.1.0 | 内部（`private`） | 输入框上方模板与手动拨款工具条 |
 | `dsh-cache-keepalive/` | `@dinwlooc/dsh-cache-keepalive` | 0.3.0 | 内部（`private`） | 前缀缓存保活与过期预警 |
-| `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.1.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
 | `godot-creator-preset/` | `godot-creator-preset` | 0.1.0 | 内部（`private`，不发布） | Godot Creator 预设与默认预设选择（高度定制，从宿主包独立，避免重载卡死会话） |
+
+### 工具
+
+| 目录 | npm 包 | 版本 | 状态 | 说明 |
+|---|---|---|---|---|
 | `tools/session-repair/` | — | — | 工具 | 独立会话日志诊断与修复脚本 |
 
 ## 安装（从 npm）
