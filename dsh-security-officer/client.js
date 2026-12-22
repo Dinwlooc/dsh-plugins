@@ -164,6 +164,9 @@ window.__ModuleLoader__.load({
       '.so-int-state.privacy-test{border:1px solid #38bdf8;background:color-mix(in srgb,#38bdf8 18%, transparent);color:#bae6fd;font-weight:700;}',
       '.so-int.so-privacy-test{border:1px solid #38bdf8;background:color-mix(in srgb,#38bdf8 8%, var(--dsw-alias-bg-layer-3,#1d2330));}',
       '.so-int.so-privacy-test .so-privacy-match{color:#bae6fd;}',
+      '.so-int-state.privacy-review{border:1px solid #f59e0b;background:color-mix(in srgb,#f59e0b 18%, transparent);color:#fde68a;font-weight:700;}',
+      '.so-int.so-privacy-review{border:1px solid #f59e0b;background:color-mix(in srgb,#f59e0b 10%, var(--dsw-alias-bg-layer-3,#1d2330));}',
+      '.so-int.so-privacy-review .so-privacy-match{color:#fde68a;}',
       '.so-inv-item.so-has-privacy{border-color:#ef4444;background:color-mix(in srgb,#ef4444 10%, var(--dsw-alias-bg-layer-3,#1d2330));}',
       '.so-int-capsule{flex-direction:column;align-items:stretch;gap:0;padding:0;overflow:hidden;}',
       '.so-int-capsule-head{appearance:none;width:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;}',
@@ -312,6 +315,11 @@ window.__ModuleLoader__.load({
       'privacyTest.stats': '共 {packages} 个插件 · {findings} 处测试串',
       'privacyTest.badge': '测试串',
       'privacyTest.note': '测试目录路径本身不会豁免真实密钥；生产代码中的注释标注也不会被当作测试串。',
+      'privacyReview.title': '测试目录待复核密钥',
+      'privacyReview.sub': '测试目录中发现但尚未确认为测试串的疑似密钥，已脱敏；以独立复核告警呈现，不计入生产代码红色告警。',
+      'privacyReview.stats': '共 {packages} 个插件 · {findings} 处待复核',
+      'privacyReview.badge': '待复核',
+      'privacyReview.note': '请复核该密钥；确属测试串时在该行添加 // privacy-test 标注，否则迁移为运行时环境变量注入。',
       'issues.title': '问题与诊断',
       'issues.sub': '宿主错误、集成不匹配、异常工况与隐私发现的统一三投影问题列表（仅展示脱敏后的用户摘要）。',
       'issues.stats': '共 {total} 项',
@@ -504,6 +512,11 @@ window.__ModuleLoader__.load({
       'privacyTest.stats': '{packages} packages · {findings} test strings',
       'privacyTest.badge': 'Test string',
       'privacyTest.note': 'A test-directory path alone never exempts a real secret, and a comment annotation in production code is not a test string.',
+      'privacyReview.title': 'Unverified test-directory secrets',
+      'privacyReview.sub': 'Secret-like values found in test directories but not confirmed as test strings; redacted and shown as an independent review alert, not a production red alert.',
+      'privacyReview.stats': '{packages} packages · {findings} to review',
+      'privacyReview.badge': 'Needs review',
+      'privacyReview.note': 'Review the value; if it is a test string, add a // privacy-test annotation on that line, otherwise inject it from the runtime environment.',
       'issues.title': 'Issues & diagnostics',
       'issues.sub': 'Unified tri-party issues from host errors, integration mismatches, anomalies and privacy findings (redacted user summaries only).',
       'issues.stats': '{total} items',
@@ -1018,6 +1031,7 @@ window.__ModuleLoader__.load({
       const decisions = data.checks && Array.isArray(data.checks.decisions) ? data.checks.decisions : [];
       const anomalies = data.checks && Array.isArray(data.checks.anomalies) ? data.checks.anomalies : [];
       const privacySignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.signals) ? data.checks.privacy.signals : [];
+      const privacyTestUnverifiedSignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.testUnverifiedSignals) ? data.checks.privacy.testUnverifiedSignals : [];
       const privacyTestSignals = data.checks && data.checks.privacy && Array.isArray(data.checks.privacy.testSignals) ? data.checks.privacy.testSignals : [];
       const issues = Array.isArray(data.issues) ? data.issues : (data.checks && Array.isArray(data.checks.issues) ? data.checks.issues : []);
       const counts = categoryCounts(findings);
@@ -1374,6 +1388,26 @@ window.__ModuleLoader__.load({
         })),
       );
       const privacyTestFindingCount = privacyTestSignals.reduce((sum, signal) => sum + (signal && Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
+      const privacyTestUnverifiedFindingCount = privacyTestUnverifiedSignals.reduce((sum, signal) => sum + (signal && Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
+      const privacyReviewCard = privacyTestUnverifiedSignals.length === 0 ? null : h('div', { className: 'so-card' },
+        h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('privacyReview.title')), h('span', { className: 'so-card-sub' }, t('privacyReview.sub')), h('span', { className: 'so-card-toggle-stats' }, fmt(t('privacyReview.stats'), { packages: privacyTestUnverifiedSignals.length, findings: privacyTestUnverifiedFindingCount }))),
+        h('div', { className: 'so-list' }, privacyTestUnverifiedSignals.map((signal) => {
+          const findings = signal && Array.isArray(signal.findings) ? signal.findings : [];
+          return h('div', { className: 'so-int so-int-node so-privacy-review', key: 'privacy-review-signal:' + signal.packageName },
+            h('span', { className: 'so-dot warn' }),
+            h('span', { className: 'so-int-name' }, signal.packageName),
+            h('span', { className: 'so-int-meta' }, signal.version || '—'),
+            h('span', { className: 'so-int-state privacy-review' }, t('privacyReview.badge')),
+            signal.enabled === true ? h('span', { className: 'so-int-state on' }, t('anomalies.enabled')) : null,
+            h('div', { className: 'so-int-desc' }, t('privacyReview.note')),
+            findings.length > 0 ? h('div', { className: 'so-privacy-matches' }, findings.map((match, index) => h('div', { className: 'so-privacy-match', key: index },
+              h('span', { className: 'so-match-loc' }, String(match.file || '—') + ':' + (match.line || '—') + ':' + (match.column || '—')),
+              h('span', { className: 'so-int-state privacy-review' }, match.label || match.type || 'secret'),
+              match.snippet ? h('code', { className: 'so-match-code' }, redactSnippet(match.snippet)) : null,
+            ))) : null,
+          );
+        })),
+      );
       const privacyTestCard = privacyTestSignals.length === 0 ? null : h('div', { className: 'so-card so-collapsible' + (privacyTestOpen ? ' is-open' : '') },
         h('div', { className: 'so-card-head', style: { marginBottom: 0 } },
           h('button', { type: 'button', className: 'so-card-toggle', 'aria-expanded': privacyTestOpen, onClick: () => setPrivacyTestOpen((value) => !value) },
@@ -1432,6 +1466,7 @@ window.__ModuleLoader__.load({
         decisionsCard,
         anomaliesCard,
         privacyCard,
+        privacyReviewCard,
         privacyTestCard,
         issuesCard,
         h(ReleaseNotesCard, { t }),

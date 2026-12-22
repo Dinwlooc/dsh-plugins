@@ -138,6 +138,29 @@ export function privacyIssue(signal, finding, capturedAt) {
     });
 }
 
+/** Secret in a test directory that is not a confirmed test string; requires review. */
+export function privacyTestUnverifiedIssue(signal, finding, capturedAt) {
+    const packageName = signal && typeof signal.packageName === 'string' ? signal.packageName : 'unknown';
+    const file = finding && typeof finding.file === 'string' ? finding.file : '';
+    const line = finding && Number.isFinite(finding.line) ? finding.line : 0;
+    const type = finding && typeof finding.type === 'string' ? finding.type : 'secret';
+    const label = finding && typeof finding.label === 'string' ? finding.label : type;
+    const snippet = safeText(finding && finding.snippet ? finding.snippet : '', 160);
+    return issue({
+        code: 'E_PRIVACY_TEST_UNVERIFIED',
+        severity: 'warn',
+        layer: 'officer',
+        capturedAt,
+        user: {
+            title: { zh: '测试目录未确认密钥', en: 'Unverified secret in test directory' },
+            summary: { zh: '本地插件 ' + packageName + ' 的测试目录中发现疑似密钥（' + label + '，' + file + ':' + line + '），尚未确认为测试串；请复核，或在该行添加 // privacy-test 标注声明为测试串。', en: 'A secret-like value (' + label + ') was found in the test directory of local plugin ' + packageName + ' at ' + file + ':' + line + '; it is not confirmed as a test string. Review it or add a // privacy-test annotation on that line to declare it as a test string.' },
+            nextSteps: [],
+        },
+        developer: { channels: { privacyTest: file + ':' + line + ':' + String(finding && finding.column || 0) }, observed: snippet },
+        llm: { summary: 'unverified test-directory secret (' + type + ') in ' + packageName + ' at ' + file + ':' + line, facts: { packageName, file, line, column: finding && finding.column || 0, type, label, tier: 'test-unverified' } },
+    });
+}
+
 /** Host runtime fibers in FAILED/error state. */
 export function runtimeIssue(entry, capturedAt) {
     const name = entry && typeof entry.name === 'string' ? entry.name : 'plugin';
@@ -192,7 +215,7 @@ export function auditIssues(audit, capturedAt) {
 }
 
 /** Aggregate issues for unified checks / overview / read model. */
-export function collectChecksIssues({ audit, host, integrations = [], anomalies = [], runtime, privacy = [], capturedAt } = {}) {
+export function collectChecksIssues({ audit, host, integrations = [], anomalies = [], runtime, privacy = [], privacyTestUnverified = [], capturedAt } = {}) {
     const out = [];
     if (host && host.ok !== true && host.error) out.push(hostUnavailableIssue(host.error, capturedAt));
     for (const entry of host && Array.isArray(host.errors) ? host.errors : []) out.push(hostErrorIssue(entry, capturedAt));
@@ -208,6 +231,9 @@ export function collectChecksIssues({ audit, host, integrations = [], anomalies 
     }
     for (const signal of privacy) {
         for (const finding of signal && Array.isArray(signal.findings) ? signal.findings : []) out.push(privacyIssue(signal, finding, capturedAt));
+    }
+    for (const signal of privacyTestUnverified) {
+        for (const finding of signal && Array.isArray(signal.findings) ? signal.findings : []) out.push(privacyTestUnverifiedIssue(signal, finding, capturedAt));
     }
     if (audit) out.push(...auditIssues(audit, capturedAt));
     return normalizeIssues(out);

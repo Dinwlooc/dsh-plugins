@@ -316,8 +316,10 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
     const anomalies = signals.anomalies;
     // Local privacy findings stay independent from Airlock's anomalies signal: they are
     // normalized into their own redacted privacy signals and DiagnosticIssues. Confirmed
-    // test strings go to a separate testSignals bucket so they never become red findings.
+    // test strings go to testSignals, and unconfirmed secrets in test directories go to
+    // testUnverifiedSignals so they get an independent review alert.
     const privacySignals = [];
+    const privacyTestUnverifiedSignals = [];
     const privacyTestSignals = [];
     for (const item of inventory) {
         if (item.sourceKind !== 'local' || item.installed !== true) continue;
@@ -326,7 +328,7 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
         if (!dir) continue;
         let scan;
         try { scan = scanPrivacy(dir, config); } catch { continue; }
-        if (!scan || ((!Array.isArray(scan.findings) || scan.findings.length === 0) && (!Array.isArray(scan.testFindings) || scan.testFindings.length === 0))) continue;
+        if (!scan || ((!Array.isArray(scan.findings) || scan.findings.length === 0) && (!Array.isArray(scan.testUnverifiedFindings) || scan.testUnverifiedFindings.length === 0) && (!Array.isArray(scan.testFindings) || scan.testFindings.length === 0))) continue;
         const normalizeFinding = (hit) => ({
             file: hit.file,
             line: hit.line,
@@ -336,6 +338,7 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
             snippet: redactSecrets(hit.snippet, 160),
         });
         const findingsSafe = Array.isArray(scan.findings) ? scan.findings.slice(0, 24).map(normalizeFinding) : [];
+        const testUnverifiedFindingsSafe = Array.isArray(scan.testUnverifiedFindings) ? scan.testUnverifiedFindings.slice(0, 24).map(normalizeFinding) : [];
         const testFindingsSafe = Array.isArray(scan.testFindings) ? scan.testFindings.slice(0, 24).map(normalizeFinding) : [];
         const baseSignal = {
             schema: 'dsh-security-officer/privacy-signal@1',
@@ -346,17 +349,19 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
             truncated: scan.truncated === true,
         };
         if (findingsSafe.length > 0) privacySignals.push({ ...baseSignal, findings: findingsSafe });
+        if (testUnverifiedFindingsSafe.length > 0) privacyTestUnverifiedSignals.push({ ...baseSignal, findings: testUnverifiedFindingsSafe });
         if (testFindingsSafe.length > 0) privacyTestSignals.push({ ...baseSignal, findings: testFindingsSafe });
     }
     const privacy = {
         schema: 'dsh-security-officer/privacy@1',
         capturedAt,
         signals: privacySignals,
+        testUnverifiedSignals: privacyTestUnverifiedSignals,
         testSignals: privacyTestSignals,
     };
     const ok = audit.ok === true && host.ok === true;
     const risk = computeRisk({ findings, errors: host.errors, weights: config.riskWeights });
-    const issues = collectChecksIssues({ audit, host, integrations, anomalies, runtime, privacy: privacySignals, capturedAt });
+    const issues = collectChecksIssues({ audit, host, integrations, anomalies, runtime, privacy: privacySignals, privacyTestUnverified: privacyTestUnverifiedSignals, capturedAt });
     return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities, host, integrations, inventory, runtime, risk, decisions, anomalies, privacy, issues };
 }
 

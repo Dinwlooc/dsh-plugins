@@ -110,9 +110,12 @@ function hasTestMarker(line, marker) {
     return new RegExp('//\\s*' + escaped + '(?:\\s|$)').test(line);
 }
 
-function isTestStringFinding(rule, match, line, relativeFile, options) {
-    if (isKnownTestSecret(rule, match)) return true;
-    return isTestPath(relativeFile, options.testPathSet) && hasTestMarker(line, options.testMarker);
+function privacyTier(rule, match, line, relativeFile, options) {
+    if (isKnownTestSecret(rule, match)) return 'test';
+    if (isTestPath(relativeFile, options.testPathSet)) {
+        return hasTestMarker(line, options.testMarker) ? 'test' : 'test-unverified';
+    }
+    return 'red';
 }
 
 function homeDir(env = process.env) {
@@ -236,6 +239,7 @@ export function auditPackage(dir, rawOptions = {}) {
 export function scanPrivacy(dir, rawOptions = {}) {
     const options = normalizeOptions(rawOptions);
     const findings = [];
+    const testUnverifiedFindings = [];
     const testFindings = [];
     const limit = options.maxHitsPerCategory * 4;
     let scanned = 0;
@@ -256,12 +260,13 @@ export function scanPrivacy(dir, rawOptions = {}) {
                 const match = rule.pattern.exec(line);
                 if (!match) continue;
                 const hit = { file: relativeFile, line: index + 1, column: match.index + 1, type: rule.id, label: rule.label, snippet: snippetOf(line) };
-                const bucket = isTestStringFinding(rule, match, line, relativeFile, options) ? testFindings : findings;
+                const tier = privacyTier(rule, match, line, relativeFile, options);
+                const bucket = tier === 'test' ? testFindings : tier === 'test-unverified' ? testUnverifiedFindings : findings;
                 if (bucket.length < limit) bucket.push(hit);
             }
         }
     }
-    return { scannedFiles: scanned, truncated, findings, testFindings };
+    return { scannedFiles: scanned, truncated, findings, testUnverifiedFindings, testFindings };
 }
 
 function profileCandidate(home, profile, source) {

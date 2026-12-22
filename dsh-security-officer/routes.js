@@ -66,10 +66,12 @@ function buildReadModel(current) {
     const allIssues = Array.isArray(current.issues) ? current.issues : [];
     const hostIssues = allIssues.filter((item) => item.layer === 'host');
     const integrationIssues = allIssues.filter((item) => item.code === 'E_INTEGRATION_MISMATCH' || item.code === 'E_INTEGRATION_ANOMALY');
-    const privacyIssues = allIssues.filter((item) => item.code === 'E_PRIVACY_SECRET_FOUND');
+    const privacyIssues = allIssues.filter((item) => item.code === 'E_PRIVACY_SECRET_FOUND' || item.code === 'E_PRIVACY_TEST_UNVERIFIED');
     const privacySignals = checks.privacy && Array.isArray(checks.privacy.signals) ? checks.privacy.signals : [];
+    const privacyTestUnverifiedSignals = checks.privacy && Array.isArray(checks.privacy.testUnverifiedSignals) ? checks.privacy.testUnverifiedSignals : [];
     const privacyTestSignals = checks.privacy && Array.isArray(checks.privacy.testSignals) ? checks.privacy.testSignals : [];
     const privacyFindingCount = privacySignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
+    const privacyTestUnverifiedFindingCount = privacyTestUnverifiedSignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
     const privacyTestFindingCount = privacyTestSignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
     const observedAt = typeof checks.capturedAt === 'string' ? checks.capturedAt : current.capturedAt;
     const source = 'security-officer';
@@ -118,10 +120,10 @@ function buildReadModel(current) {
         }),
         'security.privacy': createSection({
             schema: 'dsh-security-officer/security.privacy@1',
-            status: privacyFindingCount === 0 ? 'ok' : 'degraded',
+            status: privacyFindingCount === 0 && privacyTestUnverifiedFindingCount === 0 ? 'ok' : 'degraded',
             observedAt, stale: false, source,
             data: checks.privacy || { schema: 'dsh-security-officer/privacy@1', capturedAt: observedAt, signals: [] },
-            summary: { packages: privacySignals.length, findings: privacyFindingCount, testPackages: privacyTestSignals.length, testFindings: privacyTestFindingCount },
+            summary: { packages: privacySignals.length, findings: privacyFindingCount, testUnverifiedPackages: privacyTestUnverifiedSignals.length, testUnverifiedFindings: privacyTestUnverifiedFindingCount, testPackages: privacyTestSignals.length, testFindings: privacyTestFindingCount },
             issues: privacyIssues,
         }),
     };
