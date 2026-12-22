@@ -6,11 +6,31 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-## Overview
+## For users
+
+### Overview
 
 Progress-gated exploration brake: counts agent-loop steps since the last task-node advance, disables specific internal tools at the soft threshold, and disables all tools for the parent model at the hard threshold; sub-agents are exempt from the hard threshold.
 
-## Features and behavior
+### Out of the box
+
+- With default settings, a session that runs 15 steps without advancing a task node gets its non-essential tools denied at the soft threshold, and the next step without progress gets an English ultimatum notice.
+- At 25 steps the parent model loses every tool and is told to stop and report; sub-agents never hit the hard threshold. Progress means completing a new `todo_write` item, completing or blocking a goal, or creating a goal.
+- The settings page shows a risk warning with a repair button when `allowAlways` lacks `run_code` or `send_message`.
+
+### Interaction with other plugins
+
+- At the soft threshold it denies every tool name not listed in `allowAlways`, including tools provided by other plugins; add needed names to `allowAlways` so they stay available. At the hard threshold the parent model loses all tools, including other plugins' tools.
+- It only denies tool calls, does not end turns or write session events; if another plugin also guards or cancels work, both layers can apply. Set `enabled: false` to behave as uninstalled.
+
+### Customisation
+
+- Open the settings section `探索熔断` or call `GET/POST /api/exploration-guard/config` to change the master switch, soft/hard thresholds, PTC thresholds, hard-abort tolerance, auto-resume, no-task mode, idle reset, notice channel and the `allowAlways` list; saved values override the patch defaults and take effect immediately.
+- These controls are effective while the plugin is installed and enabled; threshold changes apply to subsequent step counts, `resetOnIdle` clears counts when the session becomes idle, and `noTaskMode: skip` limits counting to sessions that created a task list. Invalid values are rejected by the settings API.
+
+## For developers
+
+### Features and behavior
 
 - **Progress detection**: counted in agent-loop steps (`agent/pre-step`); one `run_code` program is one step and nested calls do not advance the count. Progress means: `todo_write` gains a completed item with a content signature never seen before (first list creation counts once; rewriting the same list does not); `update_goal` reaches `complete` or `blocked`; `create_goal` creates a goal.
 - **Ultimatum**: at the start of the step one step before the soft threshold (`agent/request`), one English notice is injected through `noticeChannel`, telling the model the next step without progress disables non-essential tools; once per progress node, re-armed after progress or idle; missing coordinates or a failed write leave it unmarked so the next request retries.
@@ -21,7 +41,7 @@ Progress-gated exploration brake: counts agent-loop steps since the last task-no
 - **Model-facing wording is English**; the settings panel supports UI language.
 - **Exceptions and reset**: the count clears when the agent goes `idle` (`resetOnIdle`, default on); `allowAlways` tools always pass; `noTaskMode` defaults to `count` (timed even without a list) and `skip` times only sessions that created a list.
 
-## Interfaces and configuration
+### Interfaces and configuration
 
 No model-facing tools.
 
@@ -40,20 +60,20 @@ Configuration (the `exploration-guard` row in `cordis.patch.yml`; values saved i
 | `resetOnIdle` | `true` | Clear the count when the session is idle |
 | `noticeChannel` | `context` | PTC soft-warning channel: `context` writes `developer/message`, `user` writes `user/message` |
 | `allowAlways` | see below | Tool names that always pass at soft threshold |
- 
+
 `allowAlways` default: `todo_write`, `get_goal`, `create_goal`, `update_goal`, `ask_user_question`, `meta_route`, `meta_sign`, `run_code`, `send_message`.
 `allowAlways` is the "never brake" list and only affects the soft threshold; if `run_code` or `send_message` is missing, the client settings page shows a risk warning and a repair button that adds both back. The check is advisory, not a hard validation, so replacement tools remain possible.
 
 - `GET/POST /api/exploration-guard/config`: reads or patches settings fields as a whole-object write; takes effect immediately.
 - Settings section `探索熔断` (`settings.section`, id `dsh-exploration-guard`, order 650): enabled, soft/hard thresholds, no-task mode, idle reset, `noticeChannel`, `allowAlways`; shows a risk warning and repair button when `allowAlways` lacks `run_code` or `send_message`.
 
-## Storage and limits
+### Storage and limits
 
 - Settings persist in `$DSH_HOME/exploration-guard/config.json` (UTF-8 without BOM, two-space indent); the panel and API expose only the symbolic path `$DSH_HOME/exploration-guard/config.json`, and error text goes only to the host log.
 - Only task nodes (todo / goal) count as progress; reading/writing files or running tests does not.
 - It does not judge whether exploration is valuable, does not end turns, cancel the agent, or write session events; denial reasons return as tool errors.
 
-## Install and tests
+### Install and tests
 
 ```bash
 dsh plugin --profile desktop add @dinwlooc/dsh-exploration-guard

@@ -6,11 +6,30 @@
 
 [English](README.md) | **简体中文**
 
-## 定位
+## 面向用户
+
+### 定位
 
 面向模型的结构化文本操作、读写整形与工具结果压缩插件：单文件与目录树的按行操作、块复制/移动、整词批量替换、对话文本落盘，以及同一 `tools/post-execute` 层上的 `.md`/`.gd` 读取整形、grep 摘要与超大结果压缩。文本始终按选择器或行号由宿主搬运，不要求模型重述原文。
 
-## 功能与行为
+### 开箱即用
+
+- 默认配置下提供 9 个模型面工具（`replace_in_files`、`copy_block`、`move_block`、`replace_lines`、`insert_line`、`delete_lines`、`restore_tool_output`、`find_messages`、`copy_messages`）；写操作经宿主文件系统执行、返回 diff card，并在文件于读取后变更时拒绝覆盖。
+- 大 `.md`/`.gd` 读取改写为大纲，grep 大量命中改为按文件索引，编辑后紧邻的读取返回编辑窗口，超大工具结果可逆压缩并带内容哈希 id 供 `restore_tool_output` 分页还原。整形遵循 never-worse：仅在更小时替换，显式 `offset`/`limit` 读取永不被整形。
+
+### 与其他插件的相互作用
+
+- 读取整形与结果压缩运行在 `tools/post-execute` 上，也会整形或压缩其他工具与插件的结果（重复结果转为指针）；`read`、`restore_tool_output`、PTC 嵌套值与日志副本不受影响。
+- 写操作参与宿主 `fs/observed` 与版本检查，行漂移守卫在每个 `run_code` 程序内生效。若同时有其他插件后处理工具结果，两层变换会叠加；冲突时可在设置区块或 `POST /api/file-ops/compression {enabled:false}` 关闭压缩。
+
+### 自定义行为
+
+- 打开设置页「文件整形与压缩」区块或调用 `GET/POST /api/file-ops/compression` 开关压缩（`enabled`）或清零统计快照；`cordis.patch.yml` 的 `file-ops` 行配置 `shaping.*` 与 `compression.*` 默认值，未知或类型不符的值回退默认且不抛错。
+- 调用级开关控制单次行为：`replace_in_files` 传 `preview: true` 只报告命中不写盘；`restore_tool_output` 用 `offset`/`limit` 分页；`copy_messages` 用 `mode` 与 `provenance`；行号以 1 开始且首尾闭合，相对路径按会话工作区解析，同文件混用换行符会被拒绝。改动在插件已安装后对后续工具调用生效。
+
+## 面向开发者
+
+### 功能与行为
 
 **模型面工具（9 个）**：写操作经 `ctx.fs` 执行（沙箱、原子写、版本检查）并返回自身 diff card；修改前先经 `ctx.fs` 观察文件并发出 `fs/observed`，读后变更则拒绝覆盖。
 
@@ -43,9 +62,9 @@
 - 可逆是前置条件：原文先写入 spill 存储，写入失败则原样放行；结果首行带序号 `⟦n⟧`（前若干条附元数据说明），尾部带内容哈希 id 与还原方式；`restore_tool_output` 分页读回。
 - 重复结果按指针去重（`[same as ⟦k⟧ ...]`），被压缩的结果不进入引用集；`read` 与 `restore_tool_output` 不压缩，`restore_tool_output` 与 `find_messages` 不转为指针；PTC 程序内部调用的值与日志副本不改写。
 - `run_code` 最终输出另做输出内去重：连续重复整块折叠为一行说明，连续重复单行折叠为一行加计数；改写前先把未去重原文写入 spill 存储。
+- 来源：压缩原语移植自 [dsh-plugin-save-token](https://github.com/vibe-any/dsh-plugin-save-token) v2.4.1（MIT, commit `eb85c421758e56d6a1ae8c87dd10f0d38e621559`）。
 
-- 来源：压缩原语移植自 [dsh-plugin-save-token](https://github.com/vibe-any/dsh-plugin-save-token) v2.4.1（MIT，commit `eb85c421758e56d6a1ae8c87dd10f0d38e621559`）。
-## 接口与配置
+### 接口与配置
 
 - `GET /api/file-ops/compression`：返回压缩统计快照（采用次数、节省字节、恢复次数、每工具表、最近采用与 `lastError`）；`POST` 支持 `{enabled, reset}` 热开关与清零。
 - 设置页「文件整形与压缩」区块（`settings.section`，id `dsh-file-ops`，order 640）。
@@ -66,12 +85,12 @@ compression.restoreWindow=8000, restoreWindowMax=64000, originalKeep=160, ordina
 
 未知或类型不符的配置值回退默认而不抛错。
 
-## 存储与边界
+### 存储与边界
 
 - 行号以 1 开始、区间首尾闭合；相对路径按会话工作区解析，绝对路径原样使用；目录检索跳过 `.git`、`.godot`、`.import`、`.trash`、`.tmp`、`node_modules`、`__pycache__`。
 - 同一文件混用换行符时拒绝；CRLF 文件保持原换行风格。跨文件移动第二次提交失败时回滚第一次，若目标在本次写入后被改动则跳过回滚并报告。
 
-## 安装与测试
+### 安装与测试
 
 ```bash
 dsh plugin --profile desktop add @dinwlooc/dsh-file-ops

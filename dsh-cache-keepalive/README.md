@@ -5,11 +5,30 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-## Overview
+## For users
+
+### Overview
 
 Prefix-cache keep-alive and expiry-warning plugin for DeepSeek Harness: during long idle gaps it sends keep-alive rounds at configured thresholds and switches to a wrap-up warning near the absolute cache expiry line. `enabled` defaults to `false` in the bundle patch and must be switched on explicitly.
 
-## Features and behavior
+### Out of the box
+
+- The plugin ships switched off (`enabled: false`) and in dry-run (`dryRun: true`); after enabling it and turning dry-run off, it adds a session-header readout of `idle/threshold`, rounds sent and wrap-up/pause state, sends keep-alive rounds at the configured idle threshold, and sends a wrap-up warning near the cache expiry line.
+- Hovering the readout shows model, threshold source, context ratio and last decision; the plugin is read-only toward host requests and never edits session content.
+
+### Interaction with other plugins
+
+- Keep-alive and wrap-up rounds are sent through the host followup channel; another plugin that also sends followup messages during idle gaps can add wake-up rounds alongside them.
+- Expiry windows are shared by `provider|model` across sessions by default (`cooldownShared: true`), so sessions of the same model affect one shared expiry countdown.
+
+### Customisation
+
+- Open the settings section `会话保活` or call `GET/POST /api/cache-keepalive/config` to change the master switch, default mode, per-model idle tiers, expiry models and lines, shared windows, hit-ratio floor, wrap-up ratio, keep-alive count, dry-run and readings; values persist to `$DSH_HOME/cache-keepalive/config.json`, take effect immediately and override bundle defaults.
+- The environment variable `DSH_SESSION_WARMTH_MODEL_IDLE` takes precedence for per-model keep-alive thresholds; duration fields accept `90m`, `1h30m`, `2d` and standalone milliseconds such as `500ms`. These changes are effective only after the plugin is enabled and installed; leave `dryRun: true` to log rounds without sending them.
+
+## For developers
+
+### Features and behavior
 
 - **Status readout**: the session header (`conversation.session.header.actions`) shows `idle/threshold`, rounds sent, and wrap-up/pause state; hover shows model, threshold source, context ratio and last decision.
 - **Keep-alive threshold resolution**: env `DSH_SESSION_WARMTH_MODEL_IDLE` → setting `modelIdle` → default table (`gemini=3m`, `claude=5m`, lowercase substring match) → global `idleBeforeSmoke` (default `90m`). An unknown model skips the tier table.
@@ -21,7 +40,7 @@ Prefix-cache keep-alive and expiry-warning plugin for DeepSeek Harness: during l
 - **Wrap-up and limits**: if the context ratio exceeds `closeoutRatio` (default 0.3) when a keep-alive round is due, that round becomes a wrap-up; after `maxSmokes` (default 2) consecutive keep-alive rounds without an Owner reply the plugin switches to wrap-up; tiered models scale the count by coverage time, capped by `maxSmokesCap` (default 240).
 - **Dry run and observation**: `dryRun` defaults to `true` and only logs rounds that would be sent; `readings` defaults on and appends provider, model and cache-hit readings per request to `$DSH_HOME/cache-keepalive/readings.jsonl` for storage and offline replay only, without changing decisions.
 
-## Interfaces and configuration
+### Interfaces and configuration
 
 No model-facing tools.
 
@@ -50,12 +69,12 @@ Settings fields and defaults (`cordis.patch.yml` supplies initial values; saved 
 | `readings` | `true` | Persist cache readings |
 | `blockTokens` | `1024` | Cache block granularity (128–65536) |
 
-## Storage and limits
+### Storage and limits
 
 - Read-only toward host requests and usage readings; it does not modify session content, and keep-alive/wrap-up rounds go through the host followup channel.
 - Shared expiry windows live only in memory and fall back to session creation time until the first reading after a restart.
 
-## Install and tests
+### Install and tests
 
 Internal plugin (`private: true`, not published to npm); install the local directory by absolute-path link:
 

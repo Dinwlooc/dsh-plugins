@@ -6,11 +6,30 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-### Positioning
+## For users
+
+### Overview
 
 A plugin security officer for DeepSeek Harness: read-only capability auditing as the foundation, giving the operator ecosystem status and host runtime health, and performing one-call full scan, update and unified checks through the host plugin manager (comprehensive security update). Capability auditing follows and extends the dsh-xray approach: it scans installed plugin sources and marks where five classes of sensitive touchpoints appear — network, subprocess/shell, filesystem, environment variables and dynamic code evaluation. A hit only means the pattern appears in source; it is heuristic evidence, not a verdict that the plugin is malicious. The plugin never executes scanned code and never modifies scanned plugins; version lookup and installation are always delegated to the host `pluginManager` service.
 
-### Features and behaviour
+### Out of the box
+
+- The Security Officer home page (conversation tab and Harness-level main-column panel) shows the ecosystem pulse gauge, capability distribution, host health, full plugin inventory, security integration matrix, weighted risk scores and capability findings, with Refresh, Scan updates and Comprehensive update actions.
+- Model tools `security_audit`, `security_officer_update` (`scan`/`update`/`check`/`full`) and `security_officer_config` report read-only capability findings and host status, perform unified checks, and delegate version lookup/update to the host plugin manager; the plugin never executes scanned code or modifies scanned plugins directly.
+
+### Interaction with other plugins
+
+- Scans installed plugins (profile dependencies with a `dsh` field, or explicit paths) across `network`, `shell`, `fs`, `env` and `eval`; findings are heuristic pattern hits, not a verdict, and comments/strings/tests may trigger them.
+- Integrates security plugins through provider-neutral adapters: `dsh-plugin-airlock` reports (pending decisions with Rescan/Approve & enable RPC actions, abnormal conditions), `dsh-score` scores and `dsh-cert-mcp` certification registry; incompatible adapters degrade to interface mismatch. Updates run through the host `pluginManager` and may return `restart-required`; Git bundles are marked `needs-spec` and not auto-updated. It also publishes `POST /security-officer/api/read-model` and the `officerPlatform` service; POST update requires same-origin requests.
+
+### Customisation
+
+- Use `security_officer_config` (`list`/`get`/`set`) or edit the persisted `$DSH_HOME/security-officer/config.json` to change `enabled`, scan limits (`maxFiles`, `maxFileBytes`, `maxDepth`, `maxHitsPerCategory`), `categories`, `scanExtensions`, `profile`, `includePrerelease`, automatic check TTL, `riskWeights` and `watchedPlugins`; persisted values override plugin config and defaults, and profile environment variables are read at scan time.
+- Use the UI actions or `POST /security-officer/api/update` with `{action}` to run scan/update/check/full (same-origin enforced), `security_officer_update` similarly, and `enabled=false` makes `security_audit` return a disabled result without scanning. These controls are effective while the plugin is installed; version updates still depend on the host plugin manager and restart/HMR state.
+
+## For developers
+
+### Features and behavior
 
 - Capability audit: by default scans profile dependencies carrying a `dsh` field; explicit package directories can be passed instead. Five categories: `network`, `shell`, `fs`, `env`, `eval`; skips `node_modules` and dot-prefixed entries.
 - Comprehensive security update: `security_officer_update` supports `scan` (uses host `listBundles`/`listVersions` to find compatible stable updates), `update` (scans then applies each update through host `updateBundle`), `check` (local unified checks only) and `full` (scan → update → unified checks).
@@ -64,7 +83,7 @@ A plugin security officer for DeepSeek Harness: read-only capability auditing as
 
 Profile resolution order: `DSH_PROFILE_DIR` environment variable → `$DSH_HOME/profiles/<name>` for `DSH_PROFILE` → configured `profile` → the single profile under `$DSH_HOME/profiles` that has a `package.json`.
 
-### Storage and boundaries
+### Storage and limits
 
 - Persisted configuration: `$DSH_HOME/security-officer/config.json`, written through a temporary file and rename.
 - Effective precedence: persisted file overrides plugin config, which overrides the default table; `DSH_HOME` and profile environment variables are read at scan time.

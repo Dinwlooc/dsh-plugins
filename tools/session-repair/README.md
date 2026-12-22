@@ -4,13 +4,31 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-## Overview
+## For users
+
+### Overview
 
 Standalone session-log diagnostics and repair scripts, independent of any DSH plugin, reading and writing `$DSH_HOME/sessions/**/session.v4.jsonl.zstd` directly (multi-frame zstd decoded frame by frame).
 
-## Features and behavior
+### Out of the box
 
-### Scripts
+- Scan all sessions for empty tool-call ids, find recent sessions with turn errors or empty ids, inspect a session's tail and loop patterns, and repair empty-id tool-call blocks.
+- No installation or plugin host is required; diagnostic scripts are read-only, and the repair script defaults to a dry run and writes only with `--apply` (after a backup and post-write verification).
+
+### Interaction with other plugins
+
+- The scripts load no DSH plugin and change no plugin configuration; they operate directly on session log files visible on this machine. When `--apply` is used, the target session file is backed up and atomically replaced; no known conflicts with other plugins.
+
+### Customisation
+
+- `find-recent-breakage.mjs` hardcodes the sessions root, project filter and 3-hour window as source constants; edit them for the local environment before running.
+- Other behaviour is selected on the command line: pass a session file to `analyze-*` / `repair-empty-toolcall.mjs`, and add `--apply` to write the repair. These operations take effect on Node 22+ with local access to the session files.
+
+## For developers
+
+### Features and behavior
+
+#### Scripts
 
 | Script | Purpose | Writes disk |
 |---|---|---|
@@ -22,17 +40,17 @@ Standalone session-log diagnostics and repair scripts, independent of any DSH pl
 
 `find-recent-breakage.mjs` currently hardcodes the sessions root, project filter and 3-hour window as source constants; edit them for the local environment before running.
 
-### Safety constraints of the repair script
+#### Safety constraints of the repair script
 
 - Default is dry-run: it only prints what would be deleted;
 - `--apply` first writes a `.bak-<epoch>` backup, then recompresses the frame and replaces the file atomically;
 - Post-write self-check re-decodes and reports the remaining empty-id count (expected 0).
 
-## Interfaces and configuration
+### Interfaces and configuration
 
 No model-facing tools, HTTP routes, Web settings fields or bundle config keys; scripts are invoked from the command line.
 
-### Usage
+#### Usage
 
 ```bash
 node scan-all-sessions.mjs "$DSH_HOME/sessions"
@@ -40,11 +58,11 @@ node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd"          # dry run
 node repair-empty-toolcall.mjs "<path>/session.v4.jsonl.zstd" --apply  # apply
 ```
 
-## Storage and limits
+### Storage and limits
 
 - Requires Node 22+ (uses `zlib.zstdDecompressSync`).
 - Depends on no plugin; scripts only handle session log files visible on this machine.
 
-## Install and tests
+### Install and tests
 
 Run directly from the repository with `node`; no installation needed and no test suite.

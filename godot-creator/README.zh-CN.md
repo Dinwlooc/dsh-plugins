@@ -5,14 +5,33 @@
 
 [English](README.md) | **简体中文**
 
-## 定位
+## 面向用户
+
+### 定位
 
 DeepSeek Harness 的 Godot Creator 插件包：通过 MCP 工具面（`mcp__godot-ai__*`）操作 Godot 编辑器，提供状态与诊断界面、项目文件工具、脚本自检工具、快速启动与排障工具、技能层与流程模板。Agent 预设与默认预设选择由独立内部插件 [godot-creator-preset](../godot-creator-preset/README.md) 承载，本包可在运行时重载；
 > 预设行高度定制且重载会导致会话卡死，故拆到不发布的私有插件。
 
-## 功能与行为
+### 开箱即用
 
-### 组成
+- 提供经 MCP 工具面操作 Godot 编辑器的能力、会话头顶部状态芯片与诊断卡、项目文件操作（`godot-files`）、自动/手动脚本自检（`godot_check`）、编辑器启动（`godot_launch`）与 MCP 排障（`godot_troubleshoot`），以及按需加载的 `godot-ai-orchestration` 技能与两个流程模板。
+- 从 `plugin/` 目录安装；Godot 按环境变量、插件配置、工作区 `.dsh/godot/config.json` 或自动扫描解析，源码不内置本机路径。
+
+### 与其他插件的相互作用
+
+- Agent 预设与默认预设选择由独立内部插件 `godot-creator-preset` 提供；本包不含预设行，预设改动对新会话生效（运行时重载预设行需重启 DSH）。
+- 同名技能可被项目技能目录覆盖；插件与同一 Godot AI Addon 的其他客户端共享 MCP 会话额度，其排障可编辑 `project.godot` 与 `$DSH_HOME/cordis.patch.yml` 并启动编辑器；激活时技能同步到 `$DSH_HOME/skills/`。
+
+### 自定义行为
+
+- 通过设置页「Godot 创作」区块或插件 HTTP 设置端点配置；工具参数、HTTP 路由、设置字段与 bundle 键见 [plugin/README.md](plugin/README.md)。Godot 可执行文件解析顺序为环境变量 → 插件配置 → 工作区 `.dsh/godot/config.json` → 文件系统扫描。
+- 维护位置：视觉层改 `plugin/lib/client.js`（刷新页面），状态探测与工具改 host 文件（`set_bundle` 关闭再启用），预设行改 `../godot-creator-preset/cordis.patch.yml`（需重启 DSH），技能改 `plugin/skills/godot-ai-orchestration/`（无需重装），流程模板只改 `workflows/catalog.json`。细节与验证命令见 [plugin/README.md](plugin/README.md)。
+
+## 面向开发者
+
+### 功能与行为
+
+#### 组成
 
 | 层 | 承载 | 内容 |
 |---|---|---|
@@ -24,18 +43,18 @@ DeepSeek Harness 的 Godot Creator 插件包：通过 MCP 工具面（`mcp__godo
 | 技能 | `plugin/skills/godot-ai-orchestration/` | 1 条技能入口 + `sections/` 下 12 个领域分节，随包分发并在激活时同步到 `$DSH_HOME/skills/` |
 | 工作流模板 | `workflows/catalog.json`（权威）+ 技能分节索引 | 2 个流程模板；只维护 catalog，技能分节只给索引 |
 
-### 技能加载
+#### 技能加载
 
 技能按需加载，不在每轮提示词里；同名技能可被项目技能目录覆盖。Godot 可执行文件解析顺序为环境变量 → 插件配置 → 工作区 `.dsh/godot/config.json` → 文件系统扫描最新版本，源码不内置本机路径。
 
-## 接口与配置
+### 接口与配置
 
 - 对外接口：状态芯片与集成诊断卡、项目文件工具 `godot-files`、脚本自检工具 `godot_check`、快速启动工具 `godot_launch`、排障工具 `godot_troubleshoot`、技能 `godot-ai-orchestration` 与 2 个流程模板；工具参数、HTTP 路由、设置字段与 bundle 配置键见 [plugin/README.md](plugin/README.md)。
 - Agent 预设 `preset-godot-creator` 与默认预设注册 `agent-preset-registry` 属于独立内部插件 [godot-creator-preset](../godot-creator-preset/README.md)。
 
-## 存储与边界
+### 存储与边界
 
-### 目录
+#### 目录
 
 ```text
 godot-creator/
@@ -54,9 +73,9 @@ godot-creator/
 
 - 第三方技能与流程模板的归属与许可由仓库根 README 统一说明，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-## 安装与测试
+### 安装与测试
 
-### 安装与更新
+#### 安装与更新
 
 通过 `plugin_manager` 安装或更新 `plugin/` 目录：
 
@@ -71,7 +90,7 @@ plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled
 plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=true)
 ```
 
-### 维护
+#### 维护
 
 | 要改什么 | 改哪里 | 生效方式 |
 |---|---|---|
@@ -85,14 +104,14 @@ plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled
 - 技能 frontmatter 须含 `name`（kebab-case）与 `description`；未知键会被忽略。技能只从顶层 `<name>/SKILL.md` 发现，正文按需加载。
 - 技能与流程模板的上游来源、版本基线与归属许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；升级时比对上游后回写技能，并同步 `workflows/catalog.json`。
 
-### 卸载
+#### 卸载
 
 ```text
 plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=false)   # 停用，保留依赖
 plugin_manager(action="remove_bundle", target="@dinwlooc/godot-creator-ui")              # 移除依赖与 node_modules
 ```
 
-### 测试
+#### 测试
 
 在 `godot-creator/` 下运行：
 

@@ -6,11 +6,31 @@
 
 [English](README.md) | **简体中文**
 
-## 定位
+## 面向用户
+
+### 定位
 
 按任务进展熔断探索黑洞：统计距上次任务节点推进的 agent-loop 步数，连续无进展达到软阈值时停用具体内部工具，父模型达到硬阈值时停用全部工具；子模型不受硬阈值影响。
 
-## 功能与行为
+### 开箱即用
+
+- 默认设置下，连续 15 步没有推进任务节点时进入软阈值，停用非必要工具；下一步仍无进展时注入一次英文最后通牒提醒。
+- 达到 25 步时父模型失去全部工具并被要求停止循环、向 Owner 简短汇报；子模型不受硬阈值影响。进展指完成新的 `todo_write` 项、目标进入完成或阻塞状态，或新建目标。
+- 当 `allowAlways` 缺少 `run_code` 或 `send_message` 时，设置页会显示风险警告与修复按钮。
+
+### 与其他插件的相互作用
+
+- 软阈值会拒绝所有不在 `allowAlways` 中的工具，包括其他插件提供的工具；需要的工具名须加入 `allowAlways` 才会保持可用。硬阈值对父模型停用全部工具，同样包括其他插件的工具。
+- 它只否决工具调用，不结束回合、不写会话事件；若同时安装其他护栏或中止类插件，两层约束会同时生效。设 `enabled: false` 等同未安装。
+
+### 自定义行为
+
+- 打开设置页「探索熔断」区块或调用 `GET/POST /api/exploration-guard/config`，可修改总开关、软/硬阈值、PTC 阈值、异常防护容差、强停后续跑、无任务清单口径、空闲清零、提醒通道与 `allowAlways` 列表；保存值覆盖 patch 默认值并立即生效。
+- 这些操作在插件已安装且启用时有效；阈值改动作用于后续步数统计，`resetOnIdle` 在会话空闲时清零，`noTaskMode: skip` 只对建过任务清单的会话计时；设置 API 会拒绝非法值。
+
+## 面向开发者
+
+### 功能与行为
 
 - **进度判定**：计数单位为 agent-loop step（`agent/pre-step`），一段 `run_code` 程序算一步，程序内嵌套调用不推进计数。进展包括：`todo_write` 新增此前未出现过的已完成项内容签名（首次建表算一次进展，原样重写同一清单不算）；`update_goal` 进入 `complete` 或 `blocked`；`create_goal` 新建目标。
 - **最后通牒**：距离软阈值还差一步的那一步开头（`agent/request`），以 `noticeChannel` 指定通道注入一次英文提醒，告知模型下一步无进展将停用非必要工具；每个进展节点一次，进展或 idle 后重新计；坐标缺失或写入失败时不标记已发送，留待下一次请求重试。
@@ -21,7 +41,7 @@
 - **模型面文案使用英文**；设置面板支持界面语言。
 - **例外与重置**：进入 `idle` 时计数清零（`resetOnIdle`，默认开）；`allowAlways` 中的工具永远放行；`noTaskMode` 默认 `count`（无任务清单也计时），设为 `skip` 时只对建过任务清单的会话计时。
 
-## 接口与配置
+### 接口与配置
 
 无模型面工具。
 
@@ -45,13 +65,13 @@
 - `GET/POST /api/exploration-guard/config`：读取或整对象补丁写入设置字段，保存后立即生效。
 - 设置页「探索熔断」区块（`settings.section`，id `dsh-exploration-guard`，order 650）：启用、软阈值、硬阈值、无任务清单口径、等待 Owner 时清零、`noticeChannel`、`allowAlways`；`allowAlways` 缺少 `run_code` 或 `send_message` 时显示风险警告与修复按钮。
 
-## 存储与边界
+### 存储与边界
 
 - 设置持久化在 `$DSH_HOME/exploration-guard/config.json`（UTF-8 无 BOM、两空格缩进）；面板与 API 只显示符号路径 `$DSH_HOME/exploration-guard/config.json`，异常正文只写宿主日志。
 - 只把任务节点（todo / goal）视为进展；读写文件、跑测试均不算进展。
 - 不判断探索是否有价值，不结束回合、不取消 agent、不写会话事件；否决理由通过工具错误返回模型。
 
-## 安装与测试
+### 安装与测试
 
 ```bash
 dsh plugin --profile desktop add @dinwlooc/dsh-exploration-guard

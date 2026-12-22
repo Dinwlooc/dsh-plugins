@@ -5,13 +5,32 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-## Overview
+## For users
+
+### Overview
 
 Godot Creator plugin package for DeepSeek Harness: operates the Godot editor through the MCP tool surface (`mcp__godot-ai__*`) and supplies status and diagnostics UI, project-file tools, a script self-check tool, quick-launch and troubleshooting tools, a skill layer and workflow templates. The agent preset and default-preset selection live in the separate internal plugin [godot-creator-preset](../godot-creator-preset/README.md); this package can reload at runtime. The preset rows are heavily customised and reloading them wedges the session, so they are isolated in an unpublished private plugin.
 
-## Features and behavior
+### Out of the box
 
-### Composition
+- Enables Godot editor operation through the MCP tool surface, a session-header status chip and diagnostics card, project-file operations (`godot-files`), automatic and manual script checks (`godot_check`), editor launch (`godot_launch`) and MCP troubleshooting (`godot_troubleshoot`), plus the on-demand `godot-ai-orchestration` skill and two workflow templates.
+- Installs from the `plugin/` directory; Godot resolves from environment variables, plugin config, workspace `.dsh/godot/config.json` or an automatic scan without any machine-specific path in source.
+
+### Interaction with other plugins
+
+- The agent preset and default-preset selection are supplied by the separate internal plugin `godot-creator-preset`; preset rows are not part of this package, and preset changes take effect for new sessions (or require a DSH restart when reloading preset rows).
+- Same-name skills can be overridden by project skill directories; the plugin shares the Godot AI addon and its MCP session quota with other clients, and its troubleshooting can edit `project.godot` and `$DSH_HOME/cordis.patch.yml` and launch the editor. Skill files are provisioned to `$DSH_HOME/skills/` on activation.
+
+### Customisation
+
+- Configure through the `Godot 创作` settings section or the plugin's HTTP settings endpoint; tool parameters, HTTP routes, settings fields and bundle keys are documented in [plugin/README.md](plugin/README.md). Godot executable resolution order is env → plugin config → workspace `.dsh/godot/config.json` → filesystem scan.
+- Maintenance paths: edit `plugin/lib/client.js` for the visual layer (refresh page), host/tool files for probing and tools (`set_bundle` disable/enable), preset rows in `../godot-creator-preset/cordis.patch.yml` (DSH restart), skills under `plugin/skills/godot-ai-orchestration/` (no reinstall), and only `workflows/catalog.json` for workflow templates. Details and validation commands are in [plugin/README.md](plugin/README.md).
+
+## For developers
+
+### Features and behavior
+
+#### Composition
 
 | Layer | Carrier | Content |
 |---|---|---|
@@ -23,18 +42,18 @@ Godot Creator plugin package for DeepSeek Harness: operates the Godot editor thr
 | Skills | `plugin/skills/godot-ai-orchestration/` | One skill entry plus 12 domain sections under `sections/`, bundled and provisioned to `$DSH_HOME/skills/` on activation |
 | Workflow templates | `workflows/catalog.json` (authoritative) plus the skill section index | Two workflow templates; only catalog is maintained, the skill section is an index |
 
-### Skill loading
+#### Skill loading
 
 Skills load on demand and are not in every prompt; same-name skills can be overridden by project skill dirs. Godot executable resolution is env → plugin config → workspace `.dsh/godot/config.json` → filesystem scan for the newest install; no machine-specific path is embedded in source.
 
-## Interfaces and configuration
+### Interfaces and configuration
 
 - External interfaces: status chip and diagnostics card, project-file tool `godot-files`, script self-check tool `godot_check`, quick-launch tool `godot_launch`, troubleshooting tool `godot_troubleshoot`, skill `godot-ai-orchestration` and two workflow templates; tool parameters, HTTP routes, settings fields and bundle config keys are in [plugin/README.md](plugin/README.md).
 - Agent preset `preset-godot-creator` and default preset registration `agent-preset-registry` belong to the separate internal plugin [godot-creator-preset](../godot-creator-preset/README.md).
 
-## Storage and limits
+### Storage and limits
 
-### Directory layout
+#### Directory layout
 
 ```text
 godot-creator/
@@ -53,9 +72,9 @@ godot-creator/
 
 - Attribution and licenses of third-party skills and workflow templates are covered by the repository root README; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## Install and tests
+### Install and tests
 
-### Install and update
+#### Install and update
 
 Install or update the `plugin/` directory through `plugin_manager`:
 
@@ -70,7 +89,7 @@ plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled
 plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=true)
 ```
 
-### Maintenance
+#### Maintenance
 
 | Change | Where | Effect |
 |---|---|---|
@@ -84,14 +103,14 @@ plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled
 - Skill frontmatter requires `name` (kebab-case) and `description`; unknown keys are ignored. Skills are discovered only from top-level `<name>/SKILL.md`, with bodies loaded on demand.
 - Upstream sources, version baselines and licenses for skills and workflow templates are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); on upgrade compare upstream, update the skills, and keep `workflows/catalog.json` in sync.
 
-### Uninstall
+#### Uninstall
 
 ```text
 plugin_manager(action="set_bundle", target="@dinwlooc/godot-creator-ui", enabled=false)   # disable, keep dependency
 plugin_manager(action="remove_bundle", target="@dinwlooc/godot-creator-ui")              # remove dependency and node_modules
 ```
 
-### Tests
+#### Tests
 
 Run from `godot-creator/`:
 

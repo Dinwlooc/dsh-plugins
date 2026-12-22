@@ -6,15 +6,30 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-## Overview
+## For users
+
+### Overview
 
 Integrated request guard for DeepSeek Harness: it repairs malformed model streams and outbound requests, and when a loop request error has no repair plan it rolls the model-visible context back one step with a risk warning. Consecutive rollbacks stop the loop and block the active goal for Owner intervention. The vendored `dsh-session-repair` engine is included for offline diagnosis/repair.
 
-## Attribution and upstream
+### Out of the box
 
-- Integrates [dsh-session-repair](https://github.com/Zn-Dk/dsh-session-repair) 0.7.0 (Zn-Dk and contributors, MIT): `lib/session-repair/` is a bundled copy of its session diagnosis, deterministic repair, checkpoint/backup and audit engine, wired into automatic repair diagnostics and the `/request-guard/session-repair` endpoint; source and license details are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- The two-channel `developer/message` / `user/message` notice convention follows earlier in-repo precedents in `dsh-exploration-guard` and `budget-watch` (same author, first-party).
-## Features and behavior
+- Enabled by default, it fills empty tool-call ids on the stream, repairs malformed outbound requests, retries matching `INVALID_REQUEST` failures, and rolls the model-visible context back one step with a redacted warning when no repair plan exists or retries are exhausted.
+- Reaching 2 consecutive rollbacks (or an impossible rollback) stops the loop and blocks the active goal so the Owner can intervene; session logs are append-only, and the bundled session-repair engine auto-repairs deterministic V4 relationship corruptions when a session loads, with backup and restore on verification failure.
+
+### Interaction with other plugins
+
+- It wraps the `llm` service's stream/registration surface, `agent/request-error`, and `sessionPersistence.open`, and appends `developer/message` or `user/message` replacement nodes; it preserves a downstream `retry` and edits only request copies, never system prompts or tool schemas.
+- If another plugin also wraps request errors, stream registration or session loading, both layers participate; the rollback circuit breaker can block the active goal. Set `enabled: false` to pass everything through.
+
+### Customisation
+
+- Open the settings section `请求守卫` or call `GET/POST /api/request-guard/config` to switch each mechanism independently (`repairRequests`, `healOnRetry`, `rollbackOnError`, `sessionRepair`, `sessionAutoRepair`), set retry and rollback limits, choose the warning channel and control snippet redaction/truncation; `$DSH_HOME/request-guard/config.json` overrides the patch, and invalid enums or out-of-range values are rejected with 400.
+- `GET /request-guard/api/stats` reports switches and counters; `POST /request-guard/session-repair` exposes the bundled engine's inspect, backup, repair, restore and report endpoints when `sessionRepair` is enabled. The offline repair write paths refuse live/attached sessions, and controls apply while the plugin is installed and enabled.
+
+## For developers
+
+### Features and behavior
 
 - **Layer A (write side, `llm/stream`)**: fills empty tool-call ids with stream-stable synthetic ids; real ids are never rewritten.
 - **Layer B (request side, wrapping `llm.streamWithRegistration`, falling back to `stream`)**: repairs a NEW outbound options object — drops nameless calls, orphan/stranded results, synthesizes missing results; preserves valid raw JSON string `arguments` byte-for-byte (the DSH-native `ToolCallBlock.arguments` shape) and converts only non-string arguments into a legal JSON string (`{}` for null/undefined/scalars). The caller's message array is untouched.
@@ -25,7 +40,7 @@ Integrated request guard for DeepSeek Harness: it repairs malformed model stream
 - **Layer E (session-repair engine)**: vendored `dsh-session-repair` modules; live repair checks use `findEmptyToolChains`, and offline inspect/backup/deterministic repair are exposed at `POST /request-guard/session-repair` (`{endpoint, payload}`) with the original live-session read-only guard and pre-repair backup semantics. **Session auto-repair** wraps `sessionPersistence.open`: on deterministic V4 relationship corruptions (orphan PTC dispatch outside an open turn, or a `system/message` after a leading surface node) it backs up the raw log, rewrites it with renumbered seq references and a header-only first Zstd frame, retries through the host loader, and restores the original artifact when verification fails.
 - Independent switches: `repairRequests`, `healOnRetry`, `rollbackOnError`, `sessionRepair`, `sessionAutoRepair`; `enabled=false` passes everything through.
 
-## Interfaces and configuration
+### Interfaces and configuration
 
 No model-facing tools.
 
@@ -52,7 +67,7 @@ Configuration (`request-guard` row in `cordis.patch.yml`; `$DSH_HOME/request-gua
 - `POST /request-guard/session-repair`: `{ "endpoint": "inspect|listBackups|clearBackups|createCheckpoint|compareBackup|prepareRepair|repair|restoreBackup|exportReport", "payload": {...} }` delegating to the bundled engine's `{ok, value|error}` result.
 - Settings section `请求守卫` (`settings.section`, order 640); enum fields render as selects.
 
-## Storage and limits
+### Storage and limits
 
 - Session log files are never edited directly: rollback appends a surface `replace` event; shadowed nodes remain in the log for audit/replay. Both `developer/message` and `user/message` replacement nodes pass host V4 relationship validation.
 - Prefix safety: only the contiguous last step unit is replaced; earlier surface nodes and the cacheable prefix stay unchanged, and nodes after the replaced range remain after the warning.
@@ -61,7 +76,7 @@ Configuration (`request-guard` row in `cordis.patch.yml`; `$DSH_HOME/request-gua
 - The bundled session-repair write paths still refuse live/attached sessions; plugin backups/audit live under `~/.dsh/session-repair/`.
 - Model-facing strings live in `messages.js`; snippets/messages are truncated and redacted as configured; no `system` channel.
 
-## Install and tests
+### Install and tests
 
 ```bash
 dsh plugin --profile desktop add @dinwlooc/dsh-request-guard
@@ -76,3 +91,8 @@ node test/auto-repair.mjs # RESULT auto-repair.mjs: pass=11 fail=0
 ```
 
 `run.mjs` covers existing R1–R5 repairs and layer A synthetic ids; `rollback.mjs` covers rollback span selection, bad-sample refusal, warning/two channels/redaction/truncation, config-driven behavior, consecutive rollback circuit breaker and goal blocking, failure escalation, pre-step counter reset, layer B `streamWithRegistration` wrapping, repair-before-rollback, bundled session-repair engine/endpoint registration, and enum validation. `auto-repair.mjs` covers session-level auto repair at `sessionPersistence.open`: orphan PTC dispatch removal outside an open turn, relocating a leading surface node before a protected-head `system/message`, seq reference remapping, header-only first Zstd frame encoding, backup-on-repair and restore-on-verification-failure.
+
+### Attribution and upstream
+
+- Integrates [dsh-session-repair](https://github.com/Zn-Dk/dsh-session-repair) 0.7.0 (Zn-Dk and contributors, MIT): `lib/session-repair/` is a bundled copy of its session diagnosis, deterministic repair, checkpoint/backup and audit engine, wired into automatic repair diagnostics and the `/request-guard/session-repair` endpoint; source and license details are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- The two-channel `developer/message` / `user/message` notice convention follows earlier in-repo precedents in `dsh-exploration-guard` and `budget-watch` (same author, first-party).

@@ -6,9 +6,28 @@
 
 [English](README.md) | **简体中文**
 
+## 面向用户
+
 ### 定位
 
 DeepSeek Harness 的插件安全官：以只读能力审计为基础，向操作员提供插件生态近况与宿主运行健康，并通过宿主插件管理器执行一键全量扫描、更新与统一检查（全面安全更新）。能力审计沿用并扩展 dsh-xray 的思路：扫描已安装插件的源码，标出网络、子进程/Shell、文件系统、环境变量与动态代码执行五类敏感触点；命中只是“源码里出现了该模式”的启发式证据，不是“插件恶意”的结论。本插件不执行被扫描代码，也不修改被扫描插件；版本查询与安装始终委托给宿主 `pluginManager` 服务。
+
+### 开箱即用
+
+- 安全官主页（会话标签与 Harness 级主栏面板）展示生态脉冲仪表、能力分布、宿主健康、全部插件清单、安全插件联动矩阵、加权风险分与能力发现，并提供刷新、扫描更新与全面安全更新动作。
+- 模型工具 `security_audit`、`security_officer_update`（`scan`/`update`/`check`/`full`）与 `security_officer_config` 提供只读能力发现与宿主状态、执行统一检查，并把版本查询/更新委托给宿主插件管理器；插件不执行被扫描代码，也不直接修改被扫描插件。
+
+### 与其他插件的相互作用
+
+- 扫描已安装插件（profile 依赖中带 `dsh` 字段的插件包，或显式路径），覆盖 `network`、`shell`、`fs`、`env`、`eval` 五类；命中只是启发式模式证据而非结论，注释、字符串与测试文件也可能命中。
+- 通过 provider 无关适配器联动安全插件：读取 `dsh-plugin-airlock` 报告（待确认决策提供重新扫描/确认并启用 RPC 动作，异常工况单列）、`dsh-score` 评分与 `dsh-cert-mcp` 认证库；不兼容适配器降级为接口不匹配。更新经宿主 `pluginManager` 执行，可能返回 `restart-required`；Git 组合包标记 `needs-spec` 不自动更新。同时发布 `POST /security-officer/api/read-model` 与 `officerPlatform` 服务；更新 POST 要求同源。
+
+### 自定义行为
+
+- 使用 `security_officer_config`（`list`/`get`/`set`）或编辑持久化文件 `$DSH_HOME/security-officer/config.json` 修改 `enabled`、扫描上限（`maxFiles`、`maxFileBytes`、`maxDepth`、`maxHitsPerCategory`）、`categories`、`scanExtensions`、`profile`、`includePrerelease`、自动检查 TTL、`riskWeights` 与 `watchedPlugins`；持久化值覆盖插件配置与默认表，profile 环境变量在扫描时读取。
+- 通过界面动作或 `POST /security-officer/api/update`（`{action}`，校验同源）执行 scan/update/check/full，`security_officer_update` 同理；`enabled=false` 时 `security_audit` 返回禁用结果且不扫描文件。这些控制在插件已安装时有效；版本更新仍取决于宿主插件管理器与重启/HMR 状态。
+
+## 面向开发者
 
 ### 功能与行为
 

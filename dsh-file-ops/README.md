@@ -6,11 +6,30 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-## Overview
+## For users
+
+### Overview
 
 Model-facing structured text operations, read/write shaping and tool-result compression for DeepSeek Harness: line edits over one file or a tree, block copy/move, whole-word bulk replace, conversation-to-file copy, plus `.md`/`.gd` read shaping, grep summaries and oversized-result compression on the same `tools/post-execute` layer. Text is moved by the host from selectors or line numbers instead of being retyped by the model.
 
-## Features and behavior
+### Out of the box
+
+- With default configuration you get nine model-facing tools (`replace_in_files`, `copy_block`, `move_block`, `replace_lines`, `insert_line`, `delete_lines`, `restore_tool_output`, `find_messages`, `copy_messages`); writes go through the host filesystem, return diff cards and refuse to overwrite a file changed since it was read.
+- Large `.md`/`.gd` reads become outlines, many grep hits become a per-file index, edit follow-up reads return the edit window, and oversized tool results are compressed reversibly with a content-hash id that `restore_tool_output` pages back. All shaping is never-worse: a shape is used only when smaller, and explicit `offset`/`limit` reads are never reshaped.
+
+### Interaction with other plugins
+
+- Read shaping and result compression run on `tools/post-execute`, so they can reshape outputs of other tools and plugins as well (repeated results become pointers); `read`, `restore_tool_output`, PTC nested values and log copies are exempt.
+- Writes participate in the host's `fs/observed` and version checks, and the line-drift guard applies inside each `run_code` program. If another plugin also post-processes tool results, both transformations can apply; disable compression via the settings section or `POST /api/file-ops/compression {enabled:false}` when it conflicts.
+
+### Customisation
+
+- Open the settings section `文件整形与压缩` or call `GET/POST /api/file-ops/compression` to switch compression on or off (`enabled`) or reset the stats snapshot; the bundle row `file-ops` in `cordis.patch.yml` sets `shaping.*` and `compression.*` defaults, and unknown or ill-typed values fall back to defaults without throwing.
+- Tool-level controls select behaviour per call: `replace_in_files` with `preview: true` writes nothing while reporting hits; `restore_tool_output` takes `offset`/`limit` for paging; `copy_messages` takes `mode` and `provenance`; line numbers are 1-based and inclusive, relative paths resolve against the session workspace, and mixed line endings in one file are refused. Changes apply while the plugin is installed and take effect on subsequent tool calls.
+
+## For developers
+
+### Features and behavior
 
 **Nine model-facing tools**: writes go through `ctx.fs` (sandbox, atomic write, version check) and return their own diff card; each file is observed through `ctx.fs` before mutation and emits `fs/observed`, and a file changed since the read is refused instead of overwritten.
 
@@ -43,9 +62,9 @@ Model-facing structured text operations, read/write shaping and tool-result comp
 - Reversibility is a precondition: the full original is written to spill storage first and a failed spill passes the result through; the result's first line carries an ordinal `⟦n⟧` (with a metadata disclaimer on the first few of a session), and the trailer carries the content-hash id and restore instruction; `restore_tool_output` pages it back.
 - Repeated results become pointers (`[same as ⟦k⟧ ...]`), and compressed results are never cited; `read` and `restore_tool_output` are never compressed, `restore_tool_output` and `find_messages` never become pointers, and PTC nested values and log copies are untouched.
 - The top-level `run_code` output gets an intra-output dedupe pass: consecutive repeated blocks collapse to one line plus a count and consecutive repeated lines collapse similarly; the raw output is spilled before rewriting.
-
 - Provenance: the compression primitives are ported from [dsh-plugin-save-token](https://github.com/vibe-any/dsh-plugin-save-token) v2.4.1 (MIT, commit `eb85c421758e56d6a1ae8c87dd10f0d38e621559`).
-## Interfaces and configuration
+
+### Interfaces and configuration
 
 - `GET /api/file-ops/compression`: returns the compression stats snapshot (adopted count, bytes saved, restores, per-tool table, recent adoptions and `lastError`); `POST` accepts `{enabled, reset}` for live switching and reset.
 - Settings section `文件整形与压缩` (`settings.section`, id `dsh-file-ops`, order 640).
@@ -66,12 +85,12 @@ compression.restoreWindow=8000, restoreWindowMax=64000, originalKeep=160, ordina
 
 Unknown or ill-typed config values fall back to defaults without throwing.
 
-## Storage and limits
+### Storage and limits
 
 - Line numbers are 1-based and inclusive; relative paths resolve against the session workspace and absolute paths are used as given; directory searches skip `.git`, `.godot`, `.import`, `.trash`, `.tmp`, `node_modules`, `__pycache__`.
 - Mixed line endings in one file are refused; CRLF files keep their endings. A cross-file move whose second commit fails restores the first commit, skipping the restore and reporting it when the file changed since this tool wrote it.
 
-## Install and tests
+### Install and tests
 
 ```bash
 dsh plugin --profile desktop add @dinwlooc/dsh-file-ops
