@@ -5,15 +5,25 @@ import { collectAirlock, collectAirlockSignals } from './airlock.js';
 import { collectScore } from './score.js';
 import { collectTrust, collectTrustSignals } from './trust.js';
 import { mergeTrustAudit } from './trust-merge.js';
+import { collectSentinel } from './sentinel.js';
+import { collectDimensionSources } from './dimension-sources.js';
+import { aggregateFiveDimensions, SCORE_DIMENSION_IDS } from './five-dimension.js';
 
 export { INTEGRATION_ADAPTERS };
-export { buildFiveDimensionSummary, SCORE_DIMENSION_IDS } from './five-dimension.js';
+export { SCORE_DIMENSION_IDS };
 export { mergeTrustAudit } from './trust-merge.js';
+export { buildTargetCatalog } from './target-catalog.js';
+
+/** Assemble adapter observations and run the pure five-dimension core. */
+export function buildFiveDimensionSummary(integrations = [], capturedAt = null, targetCatalog = []) {
+    return aggregateFiveDimensions({ observations: collectDimensionSources(integrations), targetCatalog, capturedAt });
+}
 
 const COLLECTORS = Object.freeze({
     airlock: ({ profileDir }) => collectAirlock(profileDir),
     score: ({ env }) => collectScore(env),
     trust: ({ env, profileDir }) => collectTrust(env, profileDir),
+    sentinel: ({ env, service }) => collectSentinel({ env, service }),
 });
 
 const SIGNAL_COLLECTORS = Object.freeze({
@@ -22,11 +32,11 @@ const SIGNAL_COLLECTORS = Object.freeze({
 });
 
 export function collectIntegrationData(name, context = {}) {
-    const { env = process.env, profileDir = null, probe = null } = context;
+    const { env = process.env, profileDir = null, probe = null, service = undefined } = context;
     try {
         const descriptor = Object.prototype.hasOwnProperty.call(INTEGRATION_ADAPTERS, name) ? INTEGRATION_ADAPTERS[name] : null;
         const collector = descriptor && typeof descriptor.collector === 'string' ? COLLECTORS[descriptor.collector] : null;
-        return typeof collector === 'function' ? collector({ env, profileDir, probe }) : null;
+        return typeof collector === 'function' ? collector({ env, profileDir, probe, service }) : null;
     } catch {
         return { available: false };
     }
@@ -70,7 +80,11 @@ export function describeIntegration({ name, bundle, runtime, serviceProbe, env, 
     else if (runtimeStateValue === 'waiting' || runtimeStateValue === 'unknown') compatibility = 'unverified';
     else if (runtimeStateValue === 'unhealthy') compatibility = 'unhealthy';
     else compatibility = 'unverified';
-    const data = installed ? collectIntegrationData(name, { env, profileDir, probe }) : null;
+    let service;
+    if (installed && enabled && descriptor && descriptor.service && typeof serviceProbe === 'function') {
+        try { service = serviceProbe(descriptor.service.name); } catch { service = undefined; }
+    }
+    const data = installed ? collectIntegrationData(name, { env, profileDir, probe, service }) : null;
     if (installed && enabled && data && data.incompatible === true) compatibility = 'mismatch';
     const item = {
         name,

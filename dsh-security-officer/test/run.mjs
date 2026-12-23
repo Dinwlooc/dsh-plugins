@@ -7,7 +7,6 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { auditPackage, collectAudit, CATEGORIES, scanPrivacy } from '../audit.js';
 import { createDashboardActions, mountRoutes, OFFICER_VERSION } from '../routes.js';
 import { collectRuntimeHealth, createTransitionTracker } from '../runtime.js';
 import { scanUpdates, applyUpdates, unifiedChecks, runSecurityUpdate } from '../update.js';
@@ -17,11 +16,14 @@ import { MESSAGES, render } from '../messages.js';
 import { integrationCliIssue, anomalyIssue } from '../issues.js';
 import { mergeTrustAudit } from '../integrations/trust-merge.js';
 import { collectTrust, collectTrustSignals } from '../integrations/trust.js';
-const SK_SECRET = 'sk-1234567890abcdefghij'; // privacy-test
-import { computeRisk, riskLevelForCategory, validateRiskWeights, DEFAULT_RISK_WEIGHTS } from '../risk.js';
 import { buildReleaseNotes, compareVersions } from '../release-notes.js';
 import { getOfficerPlatformService, readOfficerSection, registerOfficerPlatform, createOfficerReadModel, createSection, collectOfficerPatches, normalizeOfficerPatch, serializeOfficerPatch, hashPatchText, saveOfficerPatch, enableOfficerPatch, disableOfficerPatch, rollbackOfficerPatch, createOfficerPatchesSection, readOfficerChangelogFile, normalizeAdapterDescriptor } from '../lib/officer-kit/index.js';
 import { INTEGRATION_ADAPTERS } from '../integrations/descriptors.js';
+import { buildFiveDimensionSummary, buildTargetCatalog } from '../integrations/index.js';
+import { aggregateFiveDimensions } from '../integrations/five-dimension.js';
+import { collectSentinel } from '../integrations/sentinel.js';
+import { createSentinelLink, discoverInstalledPluginDirs, SENTINEL_SERVICE_NAME } from '../sentinel-link.js';
+import { buildBackfillPlan, evaluateBackfill } from '../backfill.js';
 
 const REMOTE_HOST_URL = 'https://' + 'remote-service.example';
 const HIDDEN_HOST_URL = 'https://' + 'hidden.example';
@@ -83,97 +85,7 @@ try {
     pkg(path.join(profileDir, 'node_modules', '@test', 'no-dsh'), '@test/no-dsh', "fetch('x');\n");
     pkg(path.join(profileDir, 'node_modules', 'dsh-score'), 'dsh-score', 'export const score = 1;\n', { author: { name: 'Score Author' } });
 
-    // Anchor: dsh-xray audit categories include network, shell, fs, env and eval.
-    await test('audit categories cover the five dsh-xray categories', () => {
-        assert.deepEqual(CATEGORIES.map((category) => category.id), ['network', 'shell', 'fs', 'env', 'eval']);
-    });
-
-    await test('good sample has no capability hits', () => {
-        const result = auditPackage(good, DEFAULTS);
-        assert.equal(result.scannedFiles, 1);
-        assert.deepEqual(result.categories, []);
-        assert.equal(result.truncated, false);
-    });
-
-    await test('bad sample reports all five categories with the offending file', () => {
-        const result = auditPackage(bad, DEFAULTS);
-        const ids = result.categories.map((category) => category.id).sort();
-        assert.deepEqual(ids, ['env', 'eval', 'fs', 'network', 'shell']);
-        for (const category of result.categories) {
-            assert.deepEqual(category.files, ['index.js']);
-            assert.equal(typeof category.label, 'string');
-        }
-    });
-
-    await test('node_modules and dot entries are excluded', () => {
-        const result = auditPackage(bad, DEFAULTS);
-        const network = result.categories.find((category) => category.id === 'network');
-        assert.deepEqual(network.files, ['index.js']);
-        assert.equal(result.scannedFiles, 1);
-    });
-
-    await test('category filter changes the reported categories', () => {
-        const result = auditPackage(bad, { ...DEFAULTS, categories: ['fs'] });
-        assert.deepEqual(result.categories.map((category) => category.id), ['fs']);
-    });
-
-    await test('maxHitsPerCategory bounds the evidence files', () => {
-        const result = auditPackage(many, { ...DEFAULTS, maxHitsPerCategory: 2 });
-        assert.equal(result.categories[0].files.length, 2);
-    });
-
-    await test('maxFiles bounds scanned files and flags truncation', () => {
-        const result = auditPackage(many, { ...DEFAULTS, maxFiles: 2 });
-        assert.equal(result.scannedFiles, 2);
-        assert.equal(result.truncated, true);
-    });
-
-    await test('maxFileBytes skips an oversized source file', () => {
-        const result = auditPackage(big, { ...DEFAULTS, maxFileBytes: 256 });
-        assert.deepEqual(result.categories, []);
-        const broad = auditPackage(big, DEFAULTS);
-        assert.deepEqual(broad.categories.map((category) => category.id), ['network']);
-    });
-
-    await test('explicit paths scope returns stable JSON-safe audit', () => {
-        const result = collectAudit({ paths: [good, bad], config: DEFAULTS, env: {} , now: new Date('2026-01-02T03:04:05.000Z') });
-        assert.equal(result.ok, true);
-        assert.equal(result.schema, 'dsh-security-officer/audit@1');
-        assert.equal(result.capturedAt, '2026-01-02T03:04:05.000Z');
-        assert.equal(result.plugins.length, 2);
-        assert.equal(result.plugins[0].name, 'good-plugin');
-        assert.equal(result.plugins[1].name, 'bad-plugin');
-        assert.deepEqual(JSON.parse(JSON.stringify(result)), result);
-    });
-
-    await test('profile scope scans dependencies carrying a dsh field', () => {
-        const saved = { home: process.env.DSH_HOME, dir: process.env.DSH_PROFILE_DIR, profile: process.env.DSH_PROFILE };
-        try {
-            process.env.DSH_HOME = home;
-            delete process.env.DSH_PROFILE_DIR;
-            delete process.env.DSH_PROFILE;
-            const result = collectAudit({ config: { ...DEFAULTS, profile: 'testp' }, env: process.env });
-            assert.equal(result.scope.kind, 'profile');
-            assert.equal(result.scope.profile, 'testp');
-            assert.equal(result.scope.source, 'config.profile');
-            assert.deepEqual(result.plugins.map((plugin) => plugin.name).sort(), ['@test/bad', '@test/good']);
-            assert.ok(result.warnings.includes('dependency not installed: @test/missing'));
-        } finally {
-            if (saved.home === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = saved.home;
-            if (saved.dir === undefined) delete process.env.DSH_PROFILE_DIR; else process.env.DSH_PROFILE_DIR = saved.dir;
-            if (saved.profile === undefined) delete process.env.DSH_PROFILE; else process.env.DSH_PROFILE = saved.profile;
-        }
-    });
-
-    await test('DSH_PROFILE_DIR env beats configured profile', () => {
-        const otherDir = path.join(home, 'profiles', 'other');
-        write(path.join(otherDir, 'package.json'), JSON.stringify({ name: 'other', dependencies: {} }));
-        const result = collectAudit({ config: { ...DEFAULTS, profile: 'testp' }, env: { DSH_HOME: home, DSH_PROFILE_DIR: otherDir } });
-        assert.equal(result.scope.profile, 'other');
-        assert.equal(result.scope.source, 'env:DSH_PROFILE_DIR');
-    });
-
-    await test('security_audit and security_officer_config register and audit works', async () => {
+    await test('apply registers config, update and patch tools without security_audit', async () => {
         process.env.DSH_HOME = path.join(tmp, 'tool-home');
         delete process.env.DSH_PROFILE_DIR;
         delete process.env.DSH_PROFILE;
@@ -183,17 +95,12 @@ try {
             effect(fn) { fn(); },
         };
         apply(fakeCtx, {});
-        assert.deepEqual(registered.map((tool) => tool.name).sort(), ['security_audit', 'security_officer_config', 'security_officer_patch', 'security_officer_update']);
-        const audit = registered.find((tool) => tool.name === 'security_audit');
-        const result = await audit.execute({ paths: [good, bad] });
-        assert.equal(result.ok, true);
-        assert.deepEqual(result.plugins.map((plugin) => plugin.name), ['good-plugin', 'bad-plugin']);
-        assert.deepEqual(result.plugins[1].categories.map((category) => category.id).sort(), ['env', 'eval', 'fs', 'network', 'shell']);
-        const rendered = audit.output.render({}, result);
-        assert.equal(JSON.parse(rendered[0].text).schema, 'dsh-security-officer/audit@1');
+        const names = registered.map((tool) => tool.name).sort();
+        assert.deepEqual(names, ['security_officer_config', 'security_officer_patch', 'security_officer_update']);
+        assert.equal(names.includes('security_audit'), false);
     });
 
-    await test('config list/set changes audit behaviour and writes persisted config', async () => {
+    await test('config list/set rejects removed audit/risk keys and toggles enabled/sentinel keys', async () => {
         process.env.DSH_HOME = path.join(tmp, 'config-home');
         const state = createConfigState({}, process.env);
         const registered = [];
@@ -203,28 +110,32 @@ try {
         };
         apply(fakeCtx, {});
         const configTool = registered.find((tool) => tool.name === 'security_officer_config');
-        const audit = registered.find((tool) => tool.name === 'security_audit');
+        const updateTool = registered.find((tool) => tool.name === 'security_officer_update');
         const listed = await configTool.execute({ action: 'list' });
         assert.equal(listed.ok, true);
         const enabledField = listed.keys.find((field) => field.key === 'enabled');
         assert.equal(enabledField.value, true);
         assert.equal(enabledField.source, 'default');
-        const setHits = await configTool.execute({ action: 'set', key: 'maxHitsPerCategory', value: 1 });
-        assert.equal(setHits.ok, true);
-        assert.equal(setHits.source, 'persisted');
+        for (const removedKey of ['maxFiles', 'categories', 'riskWeights']) {
+            assert.equal(listed.keys.some((field) => field.key === removedKey), false, removedKey);
+            const rejected = await configTool.execute({ action: 'set', key: removedKey, value: removedKey === 'maxFiles' ? 10 : [] });
+            assert.equal(rejected.ok, false, removedKey);
+        }
+        const setIdle = await configTool.execute({ action: 'set', key: 'sentinelRefreshOnIdle', value: false });
+        assert.equal(setIdle.ok, true);
+        assert.equal(setIdle.source, 'persisted');
         assert.ok(fs.existsSync(path.join(tmp, 'config-home', 'security-officer', 'config.json')));
-        const limited = await audit.execute({ paths: [many] });
-        assert.equal(limited.plugins[0].categories[0].files.length, 1);
-        const badRange = await configTool.execute({ action: 'set', key: 'maxHitsPerCategory', value: 101 });
+        const badRange = await configTool.execute({ action: 'set', key: 'updateCheckTtlSeconds', value: 86401 });
         assert.equal(badRange.ok, false);
         const unknown = await configTool.execute({ action: 'set', key: 'nope', value: 1 });
         assert.equal(unknown.ok, false);
         assert.equal(state.config.enabled, true);
         const off = await configTool.execute({ action: 'set', key: 'enabled', value: false });
         assert.equal(off.ok, true);
-        const disabled = await audit.execute({ paths: [bad] });
+        const disabled = await updateTool.execute({ action: 'scan' });
         assert.equal(disabled.ok, false);
         assert.equal(disabled.disabled, true);
+        assert.equal(disabled.error, MESSAGES.disabled);
         const backOn = await configTool.execute({ action: 'set', key: 'enabled', value: true });
         assert.equal(backOn.ok, true);
         const get = await configTool.execute({ action: 'get', key: 'enabled' });
@@ -236,14 +147,15 @@ try {
         process.env.DSH_HOME = path.join(tmp, 'arg-home');
         const registered = [];
         apply({ tools: { register(definition) { registered.push(definition); return () => {}; } }, effect(fn) { fn(); } }, {});
-        const audit = registered.find((tool) => tool.name === 'security_audit');
-        const badCategories = await audit.execute({ paths: [good], categories: ['nope'] });
-        assert.equal(badCategories.ok, false);
-        assert.equal(badCategories.error, MESSAGES.invalidCategories);
-        const badPaths = await audit.execute({ paths: 'not-an-array' });
-        assert.equal(badPaths.ok, false);
-        const badMax = await audit.execute({ paths: [good], maxFiles: 0 });
-        assert.equal(badMax.ok, false);
+        const configTool = registered.find((tool) => tool.name === 'security_officer_config');
+        const updateTool = registered.find((tool) => tool.name === 'security_officer_update');
+        const badAction = await configTool.execute({ action: 'nope' });
+        assert.equal(badAction.ok, false);
+        const badKey = await configTool.execute({ action: 'get', key: 'nope' });
+        assert.equal(badKey.ok, false);
+        const badUpdate = await updateTool.execute({ action: 'nope' });
+        assert.equal(badUpdate.ok, false);
+        assert.equal(badUpdate.error, render(MESSAGES.invalidUpdateAction, { action: 'nope' }));
         assert.equal(render('x {a} {b}', { a: 1 }), 'x 1 {b}');
     });
 
@@ -308,21 +220,58 @@ try {
         assert.equal(JSON.stringify(applied).includes('undefined'), false);
     });
 
-    await test('full update runs scan, host update and unified checks with integration status', async () => {
+    await test('full update runs scan, host update and unified checks with sentinel capabilities and risk mapping', async () => {
         const manager = fakeManager();
+        const sentinelManager = {
+            async listBundles() {
+                return [
+                    ...(await manager.listBundles()),
+                    { name: '@dinwlooc/dsh-open-source-sentinel', version: '0.1.0', enabled: true, installed: true, availability: 'profile', source: '@dinwlooc/dsh-open-source-sentinel@0.1.0' },
+                ];
+            },
+            listVersions: manager.listVersions,
+            updateBundle: manager.updateBundle,
+        };
         const runtimeSample = { schema: 'dsh-security-officer/runtime-health@1', capturedAt: '2026-01-02T03:04:05.000Z', healthy: ['a'], waiting: [], unhealthy: [], stopped: [], summary: { plugins: 1, fibers: 1, healthy: 1, waiting: 0, unhealthy: 0, stopped: 0 } };
+        const fakeSentinel = {
+            getCache() {
+                return {
+                    schema: 'dsh-open-source-sentinel/cache@1',
+                    ts: '2026-01-02T03:04:05.000Z',
+                    paths: ['/plugins/demo'],
+                    entries: {
+                        '/plugins/demo': {
+                            ts: '2026-01-02T03:04:05.000Z',
+                            report: {
+                                ok: false,
+                                root: '/plugins/demo',
+                                repositoryType: 'single-plugin',
+                                summary: { plugins: 1, ready: 0, errors: 1, warnings: 1, truncated: false },
+                                findings: [
+                                    { ruleId: 'admission-cors-wildcard', severity: 'warn', message: 'cors wildcard', file: 'routes.js', package: '@test/bad', line: 3, audience: 'user', tone: 'yellow' },
+                                    { ruleId: 'release-missing-license', severity: 'error', message: 'missing license', file: 'package.json', package: '@test/bad', audience: 'developer', tone: 'purple' },
+                                    { ruleId: 'local-test-string', severity: 'warn', message: 'test substring', file: 'test/sample.js', package: '@test/bad', line: 1, audience: 'developer', tone: 'blue' },
+                                ],
+                            },
+                        },
+                    },
+                };
+            },
+        };
+        const serviceProbe = (name) => (name === SENTINEL_SERVICE_NAME ? fakeSentinel : undefined);
         const checks = await unifiedChecks({
-            pluginManager: manager,
-            config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-score', 'dsh-defend'] },
+            pluginManager: sentinelManager,
+            config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-score', 'dsh-defend', '@dinwlooc/dsh-open-source-sentinel'] },
             env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
             runtimeProvider: () => runtimeSample,
+            serviceProbe,
         });
         assert.equal(checks.runtime.summary.healthy, 1);
         assert.equal(checks.ok, true);
-        assert.equal(checks.host.summary.bundles, 4);
+        assert.equal(checks.host.summary.bundles, 5);
         assert.equal(checks.integrations.find((item) => item.name === 'dsh-score').installed, true);
         assert.equal(checks.integrations.find((item) => item.name === 'dsh-defend').installed, false);
-        assert.equal(checks.inventory.length, 4);
+        assert.equal(checks.inventory.length, 5);
         assert.equal(checks.inventory.find((item) => item.name === 'upd').update, 'registry');
         assert.equal(checks.inventory.find((item) => item.name === 'dsh-score').installed, true);
         assert.equal(checks.inventory.find((item) => item.name === 'dsh-score').sourceKind, 'npm');
@@ -332,11 +281,53 @@ try {
         assert.ok(checks.capabilities.findings.some((finding) => finding.name === '@test/bad'));
         const badFinding = checks.capabilities.findings.find((finding) => finding.name === '@test/bad');
         const riskById = Object.fromEntries(badFinding.categories.map((category) => [category.id, category.risk]));
-        assert.equal(riskById.network, 'high');
-        assert.equal(riskById.fs, 'low');
-        assert.equal(riskLevelForCategory({ id: 'shell', files: [] }, '', DEFAULTS.riskWeights), 'high');
-        assert.equal(riskLevelForCategory({ id: 'eval', files: [] }, '', DEFAULTS.riskWeights), 'high');
-        assert.equal(riskLevelForCategory({ id: 'env', files: [] }, '', DEFAULTS.riskWeights), 'low');
+        assert.equal(riskById.admission, 'low');
+        assert.equal(riskById.release, 'high');
+        const releaseCategory = badFinding.categories.find((category) => category.id === 'release');
+        assert.equal(releaseCategory.tone, 'purple');
+        assert.equal(releaseCategory.audience, 'developer');
+        const admissionCategory = badFinding.categories.find((category) => category.id === 'admission');
+        assert.equal(admissionCategory.tone, 'yellow');
+        assert.equal(admissionCategory.audience, 'user');
+        assert.equal(checks.risk.source, 'open-source-sentinel');
+        assert.equal(checks.risk.scope, 'total');
+        assert.equal(checks.risk.low.score, 2);
+        assert.equal(checks.risk.high.score, 4);
+        assert.equal(checks.risk.developerAdvice, 2);
+        assert.deepEqual(checks.risk.scopes.external, { low: 1, high: 0, total: 1, lowCategories: 1, highCategories: 0, hostErrors: 0, categories: { admission: 1 } });
+        assert.deepEqual(checks.risk.scopes.local, { low: 1, high: 4, total: 5, lowCategories: 1, highCategories: 1, hostErrors: 0, categories: { release: 1, 'local-test': 1 } });
+        assert.deepEqual(checks.risk.scopes.total, { low: 2, high: 4, total: 6, lowCategories: 2, highCategories: 1, hostErrors: 0, categories: { admission: 1, release: 1, 'local-test': 1 } });
+        const localTestCategory = badFinding.categories.find((category) => category.id === 'local-test');
+        assert.ok(localTestCategory);
+        assert.equal(localTestCategory.tone, 'blue');
+        assert.equal(localTestCategory.audience, 'developer');
+        assert.equal(checks.risk.total, 6);
+        assert.deepEqual(checks.privacy.signals, []);
+        assert.deepEqual(checks.privacy.testUnverifiedSignals, []);
+        assert.deepEqual(checks.privacy.testSignals, []);
+
+        const managerWithError = {
+            async listBundles() {
+                return [
+                    { name: '@dinwlooc/dsh-open-source-sentinel', version: '0.1.0', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'broken-bundle', version: '0.0.1', enabled: false, installed: false, availability: 'profile', error: { code: 'E_LOAD' } },
+                ];
+            },
+        };
+        const errorChecks = await unifiedChecks({
+            pluginManager: managerWithError,
+            config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['@dinwlooc/dsh-open-source-sentinel'] },
+            env: { DSH_HOME: home, DSH_PROFILE: 'testp' },
+            serviceProbe,
+        });
+        assert.equal(errorChecks.risk.hostErrors, 1);
+        assert.equal(errorChecks.risk.low.score, 2);
+        assert.equal(errorChecks.risk.high.score, 12);
+        assert.equal(errorChecks.risk.total, 14);
+        assert.equal(errorChecks.risk.scopes.external.total, 9);
+        assert.equal(errorChecks.risk.scopes.local.total, 5);
+        assert.equal(errorChecks.risk.scopes.total.total, 14);
+
         const full = await runSecurityUpdate({
             action: 'full', pluginManager: manager,
             config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['dsh-score'] },
@@ -349,7 +340,7 @@ try {
         assert.equal(JSON.stringify(full).includes('undefined'), false);
     });
 
-    await test('security_officer_update handles missing host service and invalid actions', async () => {
+    await test('security_officer_update handles disabled state, missing host service and invalid actions', async () => {
         const registered = [];
         const fakeCtx = {
             tools: { register(definition) { registered.push(definition); return () => {}; } },
@@ -363,6 +354,15 @@ try {
         const invalid = await updateTool.execute({ action: 'nope' });
         assert.equal(invalid.ok, false);
         assert.equal(invalid.error, MESSAGES.invalidUpdateAction.replace('{action}', 'nope'));
+
+        const disabledTools = [];
+        apply({ tools: { register(definition) { disabledTools.push(definition); return () => {}; } }, effect(fn) { fn(); } }, { enabled: false });
+        const disabledUpdate = disabledTools.find((tool) => tool.name === 'security_officer_update');
+        const disabledRes = await disabledUpdate.execute({ action: 'scan' });
+        assert.equal(disabledRes.ok, false);
+        assert.equal(disabledRes.disabled, true);
+        assert.equal(disabledRes.error, MESSAGES.disabled);
+
         const manager = fakeManager();
         const withService = [];
         apply({ tools: { register(definition) { withService.push(definition); return () => {}; } }, effect(fn) { fn(); }, get(name) { return name === 'pluginManager' ? manager : undefined; } }, {});
@@ -485,15 +485,16 @@ try {
                 capabilities: {
                     summary: { plugins: 1, scannedFiles: 1, categories: {} },
                     scannedPlugins: ['p'],
-                    findings: [{ name: 'p', version: '1', dir: '.', categories: [{ id: 'network', risk: 'high', files: ['a.js'], matches: [{ file: 'a.js', line: 3, column: 1, snippet: 'fetch(\'x\')' }] }] }],
+                    findings: [{ name: 'p', version: '1', dir: '.', categories: [{ id: 'admission', risk: 'low', files: ['a.js'], matches: [{ file: 'a.js', line: 3, column: 1, snippet: 'cors' }] }, { id: 'release', risk: 'high', files: ['package.json'], matches: [{ file: 'package.json', line: null, column: null, snippet: 'missing license' }] }] }],
                 },
                 host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
                 integrations: [{ name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.1', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'airlock', collector: 'airlock', surface: 'service+slots', rpc: ['scanInstalled', 'trust'], actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }, { id: 'trust', rpc: 'airlock.trust', primary: true }] }, data: { available: true, reports: [{ packageName: 'demo-plugin', version: '1.0.0', score: 91, level: 'pass', checkedAt: '2026-01-02T03:00:00Z', reasons: [] }] } }, { name: 'dsh-dashcam', installed: true, enabled: true, version: '2.2.0', compatibility: 'compatible', mode: 'suggested', adapter: { capability: 'ledger', surface: 'routes+overlay' } }, { name: 'dsh-score', installed: true, enabled: true, version: '0.2.39', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools' }, data: { available: true, count: 1, latest: { target: 'demo-pkg', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } }] } }],
                 inventory: [{ name: 'demo-plugin', version: '1.0.0', installed: true, enabled: true, sourceKind: 'local', availability: 'profile' }, { name: 'broken-plugin', version: '0.1.0', installed: true, enabled: false, error: { code: 'failed' }, sourceKind: 'local', availability: 'profile' }],
+                fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@2', dimensionIds: ['install', 'maintenance', 'documentation', 'security', 'compliance'], targets: [{ targetId: 'pkg:demo-plugin', target: 'demo-plugin', aliases: ['demo-plugin'], dimensionIds: ['install', 'maintenance', 'documentation', 'security', 'compliance'], dimensions: {install:{status:'single-source',verdict:'pass',score:90,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:90}],crossCheck:{status:'single-source',providers:['dsh-score']}}, maintenance:{status:'single-source',verdict:'pass',score:80,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:80}],crossCheck:{status:'single-source',providers:['dsh-score']}}, documentation:{status:'single-source',verdict:'pass',score:85,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:85}],crossCheck:{status:'single-source',providers:['dsh-score']}}, security:{status:'single-source',verdict:'pass',score:92,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:92}],crossCheck:{status:'single-source',providers:['dsh-score']}}, compliance:{status:'single-source',verdict:'pass',score:88,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:88}],crossCheck:{status:'single-source',providers:['dsh-score']}}}, crossCheck: { status: 'single-source', dimensions: { install: 'single-source', maintenance: 'single-source', documentation: 'single-source', security: 'single-source', compliance: 'single-source' } } }] },
                 runtime: null,
-                risk: { schema: 'dsh-security-officer/risk@1', low: { score: 2, counts: {} }, high: { score: 18, counts: {} }, total: 20, counts: { network: { local: 0, intranet: 1, common: 2, update: 0, remote: 4, unknown: 1 } } },
+                risk: { schema: 'dsh-security-officer/risk@1', low: { score: 1, counts: {} }, high: { score: 4, counts: {} }, total: 5, source: 'open-source-sentinel' },
                 decisions: [{ packageName: 'demo-pkg', version: '1.2.3', score: 72, level: 'review', reasons: ['scanner missing'], enabled: false, provider: 'dsh-plugin-airlock', actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }, { id: 'trust', rpc: 'airlock.trust', primary: true }] }],
-                anomalies: [{ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', reasons: ['scanner missing'], enabled: true, provider: 'dsh-plugin-airlock', actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }] }, { packageName: 'demo-plugin', version: '1.0.0', level: 'privacy', reasons: ['隐私密钥 API secret key (index.js:1)'], enabled: true, privacy: true, matches: [{ file: 'index.js', line: 1, column: 10, label: 'API secret key', snippet: 'const key = "<redacted>";' }] }],
+                anomalies: [{ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', reasons: ['scanner missing'], enabled: true, provider: 'dsh-plugin-airlock', actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }] }],
             },
             lastUpdate: null,
             versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
@@ -532,6 +533,9 @@ try {
         assert.ok(serialized.includes('status.refreshing'));
         assert.ok(serialized.includes('pulse.lowRisk'));
         assert.ok(serialized.includes('pulse.highRisk'));
+        assert.ok(serialized.includes('pulse.scope.total'));
+        assert.ok(serialized.includes('pulse.scope.external'));
+        assert.ok(serialized.includes('pulse.scope.local'));
         assert.ok(serialized.includes('so-gauge-num'));
         assert.ok(serialized.includes('so-panel-main'));
         assert.ok(serialized.includes('integrations.role.ledger'));
@@ -540,7 +544,8 @@ try {
         assert.ok(serialized.includes('integrations.data.score'));
         assert.ok(serialized.includes('so-dim-chart'));
         assert.ok(serialized.includes('score.dim.install'));
-        assert.ok(serialized.includes('pulse.networkBreakdown'));
+        assert.ok(serialized.includes('pulse.admission'));
+        assert.ok(serialized.includes('pulse.release'));
         assert.ok(serialized.includes('inventory.stats'));
         assert.ok(serialized.includes('so-legend'));
         assert.ok(serialized.includes('inventory.legend.ok'));
@@ -548,7 +553,7 @@ try {
         assert.ok(serialized.includes('inventory.legend.off'));
         assert.ok(serialized.includes('inventory.group.stats'));
         assert.ok(serialized.includes('inventory.legend.err'));
-        assert.ok(serialized.includes('inventory.airlock.badge'));
+        assert.equal(serialized.includes('inventory.airlock.badge'), false);
         assert.ok(serialized.includes('so-inv-head'));
         assert.ok(serialized.includes('so-inv-details'));
         assert.ok(serialized.includes('"so-dot err"'));
@@ -563,9 +568,9 @@ try {
         assert.ok(serialized.includes('findings.matches'));
         assert.ok(serialized.includes('a.js:3:1'));
         assert.ok(serialized.includes('findings.risk.high'));
-        assert.ok(serialized.includes('so-privacy'));
-        assert.ok(serialized.includes('anomalies.privacyBadge'));
-        assert.ok(serialized.includes('inventory.privacy'));
+        assert.equal(serialized.includes('privacy.title'), false);
+        assert.equal(serialized.includes('privacyReview.title'), false);
+        assert.equal(serialized.includes('privacyTest.title'), false);
         assert.ok(serialized.includes('so-int-capsule is-open'));
         assert.ok(serialized.includes('integrations.role.defend'));
         assert.ok(serialized.includes('so-decision-actions'));
@@ -596,12 +601,13 @@ try {
         client3.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls3.push({ meta, component }); } } });
         const serialized3 = JSON.stringify(slotCalls3.find((call) => call.meta.name === 'main').component({ t: (key) => (key === 'decisions.fallback' ? 'decisions.fallback {state}' : key) }));
         assert.equal(serialized3.includes('decisions.fallback'), false);
-        assert.equal(serialized3.includes('anomalies.privacyBadge'), true);
     });
 
     await test('client renders score five-dimension chart on inventory row and CLI repair hint', () => {
         const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
         const scoreDims = { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } };
+        const fiveDimDims = Object.fromEntries(Object.entries(scoreDims).map(([id, dim]) => [id, { status: 'single-source', verdict: dim.status, score: dim.score, sources: [{ provider: 'dsh-score', status: dim.status, verdict: dim.status, score: dim.score }], crossCheck: { status: 'single-source', providers: ['dsh-score'] } }]));
+        fiveDimDims.install = { status: 'agree', verdict: 'pass', score: 93, sources: [{ provider: 'dsh-score', status: 'pass', verdict: 'pass', score: 90 }, { provider: 'dsh-plugin-airlock', status: 'pass', verdict: 'pass', score: 95 }], crossCheck: { status: 'agree', providers: ['dsh-score', 'dsh-plugin-airlock'] } };
         const cachedBody = {
             ok: true, schema: 'dsh-security-officer/overview@1', capturedAt: '2026-01-02T03:04:05.000Z',
             checks: {
@@ -609,9 +615,10 @@ try {
                 host: { ok: true, summary: { bundles: 2, enabled: 2, missing: 0, errors: 0 }, errors: [] },
                 integrations: [
                     { name: 'dsh-score', installed: true, enabled: true, version: '0.2.41', compatibility: 'compatible', runtimeState: 'healthy', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools', tools: ['score', 'score_report', 'score_badge'] }, data: { available: true, count: 1, latest: { target: 'demo-plugin', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: scoreDims }], cli: { ok: false, missing: ['gh'], invalid: [], tools: { gh: { status: 'missing' }, npm: { status: 'ok' } } } } },
+                    { name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.0', compatibility: 'compatible', runtimeState: 'healthy', mode: 'matrix', adapter: { capability: 'airlock', surface: 'service+slots', slots: ['plugins.install.gate'], rpc: ['scanInstalled', 'trust'] }, data: { available: true, reports: [{ packageName: 'demo-plugin', version: '1.0.0', score: 95, level: 'pass', checkedAt: '2026-01-02T02:00:00Z', reasons: [] }] } },
                     { name: '@toryn899/dsh-plugin-trust', installed: true, enabled: true, version: '0.9.2', compatibility: 'compatible', runtimeState: 'healthy', mode: 'matrix', adapter: { capability: 'trust', surface: 'service+routes', service: { name: 'pluginTrust', methods: ['declare', 'get', 'list', 'isReviewed'] } }, data: { available: true, summary: { total: 1, high: 1, medium: 0, undeclared: 1, pendingReview: 1, contract: 0 }, audit: { enabled: false, wrapped: 0, calls: 0 }, plugins: [{ name: 'demo-plugin', version: '1.0.0', risk: 'high', reviewed: false, reviewStale: false, findings: [{ id: 'exec', severity: 'high', count: 2, declared: false, files: [{ file: 'index.js', line: 1 }] }] }] } },
                 ],
-                fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@1', targets: [{ target: 'demo-plugin', score: { target: 'demo-plugin', total: 88, grade: 'A', dimensions: scoreDims }, supplement: null, crossCheck: { status: 'single-source', sources: ['score'], grade: { score: 'A', supplement: null }, compared: ['grade'], scoreEvidence: 5, supplementEvidence: 0 } }] },
+                fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@2', dimensionIds: ['install', 'maintenance', 'documentation', 'security', 'compliance'], targets: [{ target: 'demo-plugin', dimensionIds: ['install', 'maintenance', 'documentation', 'security', 'compliance'], dimensions: fiveDimDims, crossCheck: { status: 'agree', dimensions: { install: 'agree', maintenance: 'single-source', documentation: 'single-source', security: 'single-source', compliance: 'single-source' } } }] },
                 inventory: [{ name: 'demo-plugin', version: '1.0.0', installed: true, enabled: true, sourceKind: 'npm', availability: 'profile' }], runtime: null, risk: null, decisions: [], anomalies: [], privacy: { signals: [], testUnverifiedSignals: [], testSignals: [] },
             },
             lastUpdate: null, versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
@@ -651,9 +658,18 @@ try {
         assert.ok(serialized.includes('stat.trust'));
         assert.ok(serialized.includes('score.dim.install'));
         assert.ok(serialized.includes('fiveDim.scoreDims'));
+        assert.ok(serialized.includes('dsh-score 90'));
+        assert.ok(serialized.includes('dsh-plugin-airlock 95'));
+        assert.equal((serialized.match(/so-dim-chart/g) || []).length, 1);
+        assert.ok(serialized.includes('93'));
+        assert.equal(serialized.includes('fiveDim.cross.'), false);
         assert.ok(serialized.includes('so-inv-item has-chart'));
+        assert.ok(code.includes('.so-inv-item > .so-int-data{flex:0 0 auto;width:100%;'));
+        assert.ok(code.includes('.so-dim-chart{flex:0 0 auto;width:100%;max-width:100%;'));
         assert.equal(serialized.includes('cert'), false);
         assert.equal(serialized.includes('fiveDim.cross.conflict'), false);
+        assert.equal(code.includes('scoreByTarget'), false);
+        assert.equal(code.includes("split('/').pop()"), false);
         assert.ok(serialized.includes('so-dim-fill bad') === false);
     });
 
@@ -734,105 +750,6 @@ try {
         const overview = await actions.overview();
         assert.equal(listed, 0);
         assert.equal(overview.checks.inventory.find((item) => item.name === 'upd').updateAvailable, false);
-    });
-
-    await test('weighted risk splits low and high scores and weights host errors separately', () => {
-        const findings = [{
-            name: 'bad-plugin',
-            dir: bad,
-            categories: [
-                { id: 'network', files: ['index.js'] },
-                { id: 'shell', files: ['index.js'] },
-                { id: 'fs', files: ['index.js'] },
-                { id: 'env', files: ['index.js'] },
-                { id: 'eval', files: ['index.js'] },
-            ],
-        }];
-        const risk = computeRisk({ findings, errors: [] });
-        assert.equal(risk.schema, 'dsh-security-officer/risk@1');
-        assert.equal(risk.counts.fs, 1);
-        assert.equal(risk.counts.env, 1);
-        assert.equal(risk.counts.shell, 1);
-        assert.equal(risk.counts.eval, 1);
-        assert.equal(risk.counts.network.remote, 1);
-        assert.equal(risk.low.score, 1 + 1);
-        assert.equal(risk.high.score, 6 + 8 + 4);
-        assert.equal(risk.total, 20);
-        const withErrors = computeRisk({ findings, errors: [{ name: 'x', error: {} }, { name: 'y', error: {} }] });
-        assert.equal(withErrors.hostErrors, 2);
-        assert.equal(withErrors.low.score, 2);
-        assert.equal(withErrors.high.score, 18 + 2 * 8);
-        const light = computeRisk({ findings: [{ name: 'fs-only', dir: good, categories: [{ id: 'fs', files: ['index.js'] }] }], errors: [] });
-        assert.equal(light.low.score, 1);
-        assert.equal(light.high.score, 0);
-    });
-
-    await test('network findings are classified by purpose and weighted separately', () => {
-        const netDir = path.join(tmp, 'net-purpose');
-        write(path.join(netDir, 'local.js'), "fetch('http://localhost:3000/data');\n");
-        write(path.join(netDir, 'intranet.js'), "fetch('http://192.168.1.10/api');\n");
-        write(path.join(netDir, 'common.js'), "fetch('https://api.openai.com/v1/models');\n");
-        write(path.join(netDir, 'example.js'), "fetch('https://example.com/docs');\n");
-        write(path.join(netDir, 'update.js'), "fetch('https://registry.npmjs.org/pkg');\n");
-        write(path.join(netDir, 'remote.js'), "fetch('" + REMOTE_HOST_URL + "/api');\n");
-        write(path.join(netDir, 'unknown.js'), "fetch(endpoint);\n");
-        const findings = [
-            { name: 'local-net', dir: netDir, categories: [{ id: 'network', files: ['local.js'] }] },
-            { name: 'intranet-net', dir: netDir, categories: [{ id: 'network', files: ['intranet.js'] }] },
-            { name: 'common-net', dir: netDir, categories: [{ id: 'network', files: ['common.js'] }] },
-            { name: 'example-net', dir: netDir, categories: [{ id: 'network', files: ['example.js'] }] },
-            { name: 'update-net', dir: netDir, categories: [{ id: 'network', files: ['update.js'] }] },
-            { name: 'remote-net', dir: netDir, categories: [{ id: 'network', files: ['remote.js'] }] },
-            { name: 'unknown-net', dir: netDir, categories: [{ id: 'network', files: ['unknown.js'] }] },
-        ];
-        const risk = computeRisk({ findings, errors: [] });
-        assert.deepEqual(risk.counts.network, { local: 1, intranet: 1, common: 2, update: 1, remote: 1, unknown: 1 });
-        assert.equal(risk.low.score, 1 + 1 + 2 + 2 + 2);
-        assert.equal(risk.high.score, 4 + 3);
-        assert.equal(risk.total, 15);
-        assert.equal(riskLevelForCategory({ id: 'network', files: ['example.js'] }, netDir), 'low');
-    });
-
-    await test('relative same-origin network calls are classified as local while unknown stays high risk', () => {
-        const relDir = path.join(tmp, 'net-relative');
-        write(path.join(relDir, 'literal.js'), "export const load = () => fetch('/api/demo/config');\n");
-        write(path.join(relDir, 'constant.js'), "const API = \"/api/demo/config\";\nexport const load = () => fetch(API, { method: 'POST' });\n");
-        write(path.join(relDir, 'query.js'), "export const load = () => fetch(PANEL + (id ? '?id=' + id : ''));\nconst PANEL = '/api/demo/panel';\n");
-        write(path.join(relDir, 'import-only.js'), "import helper from './helper.js';\nexport const load = () => fetch(endpoint);\n");
-        write(path.join(relDir, 'unknown.js'), "export const load = () => fetch(endpoint);\n");
-        const findings = [
-            { name: 'literal', dir: relDir, categories: [{ id: 'network', files: ['literal.js'] }] },
-            { name: 'constant', dir: relDir, categories: [{ id: 'network', files: ['constant.js'] }] },
-            { name: 'query', dir: relDir, categories: [{ id: 'network', files: ['query.js'] }] },
-            { name: 'import-only', dir: relDir, categories: [{ id: 'network', files: ['import-only.js'] }] },
-            { name: 'unknown', dir: relDir, categories: [{ id: 'network', files: ['unknown.js'] }] },
-        ];
-        const risk = computeRisk({ findings, errors: [] });
-        assert.deepEqual(risk.counts.network, { local: 3, intranet: 0, common: 0, update: 0, remote: 0, unknown: 2 });
-        assert.equal(risk.low.score, 3);
-        assert.equal(risk.high.score, 6);
-        assert.equal(riskLevelForCategory({ id: 'network', files: ['literal.js'] }, relDir), 'low');
-        assert.equal(riskLevelForCategory({ id: 'network', files: ['unknown.js'] }, relDir), 'high');
-    });
-
-    await test('riskWeights is configurable, validated and reflected in unified checks', async () => {
-        const state = createConfigState({ profile: 'testp', watchedPlugins: [] }, { DSH_HOME: home });
-        assert.equal(state.config.riskWeights.fs, DEFAULT_RISK_WEIGHTS.fs);
-        const set = state.set('riskWeights', { fs: 0, shell: 10, network: { local: 0 } });
-        assert.equal(set.ok, true);
-        assert.equal(state.config.riskWeights.fs, 0);
-        assert.equal(state.config.riskWeights.shell, 10);
-        assert.equal(state.config.riskWeights.network.local, 0);
-        assert.equal(state.config.riskWeights.network.remote, DEFAULT_RISK_WEIGHTS.network.remote);
-        assert.equal(state.set('riskWeights', { network: { remote: 101 } }).ok, false);
-        assert.equal(state.set('riskWeights', { nope: 1 }).ok, false);
-        assert.equal(state.set('riskWeights', 5).ok, false);
-        assert.equal(validateRiskWeights({ eval: 12 }).value.eval, 12);
-        const checks = await unifiedChecks({ pluginManager: fakeManager(), config: state.config, env: { DSH_HOME: home, DSH_PROFILE: 'testp' } });
-        assert.equal(checks.risk.schema, 'dsh-security-officer/risk@1');
-        assert.deepEqual(checks.risk, computeRisk({ findings: checks.capabilities.findings, errors: checks.host.errors, weights: state.config.riskWeights }));
-        assert.ok(checks.risk.total > 0);
-        assert.equal(JSON.stringify(checks).includes('undefined'), false);
     });
 
     await test('integration compatibility reports mismatch when linked tools or data contracts change', async () => {
@@ -960,6 +877,27 @@ try {
         assert.equal(byName['dsh-score'].data.scores[0].dimensions.compliance.status, 'pass');
         assert.equal(byName['dsh-unknown'].compatibility, 'missing');
         assert.equal(byName['dsh-unknown'].mode, 'suggested');
+        const fdDemo = checks.fiveDimensions.targets.find((entry) => entry.target === 'demo-pkg');
+        assert.ok(fdDemo);
+        assert.equal(fdDemo.dimensions.install.status, 'conflict');
+        assert.equal(fdDemo.dimensions.install.verdict, 'mixed');
+        assert.equal(fdDemo.dimensions.install.score, 81);
+        assert.equal(fdDemo.dimensions.install.sources.length, 2);
+        assert.deepEqual(fdDemo.dimensions.install.sources.map((source) => source.provider), ['dsh-plugin-airlock', 'dsh-score']);
+        assert.deepEqual(fdDemo.dimensions.install.sources.map((source) => source.verdict), ['warn', 'pass']);
+        assert.deepEqual(fdDemo.dimensions.install.sources.map((source) => source.score), [72, 90]);
+        assert.equal(fdDemo.dimensions.install.crossCheck.status, 'conflict');
+        assert.equal(fdDemo.dimensions.maintenance.status, 'single-source');
+        assert.equal(fdDemo.dimensions.maintenance.sources.length, 1);
+        assert.equal(fdDemo.dimensions.maintenance.sources[0].provider, 'dsh-score');
+        assert.equal(fdDemo.crossCheck.status, 'conflict');
+        const fdAirlockOnly = checks.fiveDimensions.targets.find((entry) => entry.target === 'dsh-defend');
+        assert.ok(fdAirlockOnly);
+        assert.equal(fdAirlockOnly.dimensions.install.status, 'single-source');
+        assert.equal(fdAirlockOnly.dimensions.install.sources[0].provider, 'dsh-plugin-airlock');
+        assert.equal(fdAirlockOnly.dimensions.install.sources[0].score, 80);
+        assert.equal(fdAirlockOnly.dimensions.maintenance.status, 'no-evidence');
+        assert.equal(checks.fiveDimensions.sources.some((source) => source.name === 'dsh-plugin-airlock' && source.dimensions.includes('install')), true);
         assert.equal(checks.decisions.length, 1);
         assert.equal(checks.decisions[0].packageName, 'demo-pkg');
         assert.equal(checks.decisions[0].level, 'review');
@@ -980,6 +918,81 @@ try {
         assert.equal(mismatch.integrations[0].compatibility, 'mismatch');
         assert.deepEqual(mismatch.integrations[0].probe.missingMethods, ['registerScanner']);
         assert.equal(JSON.stringify(checks).includes('undefined'), false);
+    });
+
+    await test('five-dimension summary cross-checks multiple sources per dimension and accepts generic adapter items', () => {
+        const summary = buildFiveDimensionSummary([
+            { name: 'sandbox-a', adapter: { capability: 'sandbox', collector: 'generic-a' }, data: { items: [{ name: 'pkg-x', grade: 'B', dimensions: { install: { status: 'pass', score: 100 }, security: { status: 'warn', score: 60 } } }] } },
+            { name: 'sandbox-b', adapter: { capability: 'sandbox', collector: 'generic-b' }, data: { items: [{ name: 'pkg-x', grade: 'B', dimensions: { install: { status: 'pass', score: 90 }, security: { status: 'fail', score: 20 } } }] } },
+        ], '2026-01-02T03:04:05.000Z');
+        assert.equal(summary.schema, 'dsh-security-officer/five-dimension-summary@2');
+        const target = summary.targets.find((entry) => entry.target === 'pkg-x');
+        assert.ok(target);
+        assert.equal(target.dimensions.install.status, 'agree');
+        assert.equal(target.dimensions.install.verdict, 'pass');
+        assert.equal(target.dimensions.install.score, 95);
+        assert.deepEqual(target.dimensions.install.crossCheck.providers, ['sandbox-a', 'sandbox-b']);
+        assert.equal(target.dimensions.security.status, 'conflict');
+        assert.equal(target.dimensions.security.verdict, 'mixed');
+        assert.equal(target.dimensions.security.score, 40);
+        assert.equal(target.dimensions.maintenance.status, 'no-evidence');
+        assert.equal(target.dimensions.maintenance.score, null);
+        assert.equal(target.crossCheck.status, 'conflict');
+        assert.equal(summary.dimensionIds.includes('install'), true);
+        assert.equal(summary.sources.length, 2);
+        assert.equal(JSON.stringify(summary).includes('undefined'), false);
+    });
+
+    await test('five-dimension summary resolves target aliases deterministically and keeps ambiguous aliases apart', () => {
+        const catalog = [
+            { targetId: 'pkg:dsh-mobile', target: 'dsh-mobile', aliases: ['dsh-mobile', 'saya-ch/dsh-mobile'] },
+            { targetId: 'pkg:@a/foo', target: '@a/foo', aliases: ['@a/foo'] },
+            { targetId: 'pkg:@b/foo', target: '@b/foo', aliases: ['@b/foo'] },
+            { targetId: 'pkg:mono-a', target: 'mono-a', aliases: ['mono-a', 'owner/mono'] },
+            { targetId: 'pkg:mono-b', target: 'mono-b', aliases: ['mono-b', 'owner/mono'] },
+        ];
+        const observations = [
+            { provider: 'dsh-score', capability: 'quality', target: 'saya-ch/dsh-mobile', targetHints: { repo: 'saya-ch/dsh-mobile' }, dimension: 'install', status: 'pass', score: 90, observedAt: '2026-01-01T00:00:00Z' },
+            { provider: 'dsh-score', capability: 'quality', target: 'saya-ch/dsh-mobile', targetHints: { repo: 'saya-ch/dsh-mobile' }, dimension: 'maintenance', status: 'warn', score: 60, observedAt: '2026-01-01T00:00:00Z' },
+            { provider: 'dsh-plugin-airlock', capability: 'airlock', target: 'dsh-mobile', targetHints: { packageName: 'dsh-mobile' }, dimension: 'install', status: 'warn', score: 75, observedAt: '2026-01-02T00:00:00Z' },
+            { provider: 'dsh-plugin-airlock', capability: 'airlock', target: 'dsh-mobile', targetHints: { packageName: 'dsh-mobile' }, dimension: 'maintenance', status: 'no-evidence', score: 0, observedAt: '2026-01-03T00:00:00Z' },
+            { provider: 'a', capability: 'sandbox', target: 'owner/mono', dimension: 'install', status: 'pass', score: 100, observedAt: '2026-01-01T00:00:00Z' },
+        ];
+        const summary = aggregateFiveDimensions({ observations, targetCatalog: catalog, capturedAt: '2026-01-04T00:00:00Z' });
+        const mobile = summary.targets.find((entry) => entry.targetId === 'pkg:dsh-mobile');
+        assert.ok(mobile);
+        assert.equal(mobile.target, 'dsh-mobile');
+        assert.equal(mobile.dimensions.install.status, 'conflict');
+        assert.equal(mobile.dimensions.install.score, 83);
+        assert.deepEqual(mobile.dimensions.install.sources.map((source) => source.provider), ['dsh-plugin-airlock', 'dsh-score']);
+        assert.equal(mobile.dimensions.maintenance.status, 'single-source');
+        assert.equal(mobile.dimensions.maintenance.score, 60);
+        assert.ok(mobile.aliases.includes('dsh-mobile'));
+        assert.ok(mobile.aliases.includes('saya-ch/dsh-mobile'));
+        const mono = summary.targets.find((entry) => entry.target === 'owner/mono');
+        assert.ok(mono);
+        assert.notEqual(mono.targetId, 'pkg:mono-a');
+        assert.notEqual(mono.targetId, 'pkg:mono-b');
+        const reversed = aggregateFiveDimensions({ observations: [...observations].reverse(), targetCatalog: [...catalog].reverse(), capturedAt: '2026-01-04T00:00:00Z' });
+        assert.deepEqual(reversed, summary);
+        assert.equal(summary.targets.some((entry) => entry.targetId === 'pkg:@a/foo' || entry.targetId === 'pkg:@b/foo'), false);
+    });
+
+    await test('target catalog keeps package names and drops shared monorepo aliases', () => {
+        const catHome = path.join(tmp, 'catalog-home');
+        const catProfile = path.join(catHome, 'profiles', 'catp');
+        write(path.join(catProfile, 'node_modules', 'demo-pkg', 'package.json'), JSON.stringify({ name: 'demo-pkg', repository: { type: 'git', url: 'git+https://github.com/Owner/Demo.git' } }));
+        write(path.join(catProfile, 'node_modules', 'mono-a', 'package.json'), JSON.stringify({ name: 'mono-a', repository: { type: 'git', url: 'https://github.com/Owner/Mono.git' } }));
+        write(path.join(catProfile, 'node_modules', 'mono-b', 'package.json'), JSON.stringify({ name: 'mono-b', repository: { type: 'git', url: 'https://github.com/Owner/Mono.git' } }));
+        write(path.join(catProfile, 'node_modules', '@a/foo', 'package.json'), JSON.stringify({ name: '@a/foo', repository: { type: 'git', url: 'https://github.com/Owner/Foo.git', directory: 'packages/foo' } }));
+        const catalog = buildTargetCatalog({ inventory: [{ name: 'demo-pkg' }, { name: 'mono-a' }, { name: 'mono-b' }, { name: '@a/foo' }], profileDir: catProfile, home: catHome });
+        const byId = Object.fromEntries(catalog.map((entry) => [entry.targetId, entry]));
+        assert.deepEqual(byId['pkg:demo-pkg'].aliases, ['demo-pkg', 'owner/demo']);
+        assert.equal(byId['pkg:mono-a'].aliases.includes('owner/mono'), false);
+        assert.equal(byId['pkg:mono-b'].aliases.includes('owner/mono'), false);
+        assert.deepEqual(byId['pkg:mono-a'].aliases, ['mono-a']);
+        assert.deepEqual(byId['pkg:@a/foo'].aliases, ['@a/foo']);
+        assert.equal(byId['pkg:demo-pkg'].target, 'demo-pkg');
     });
 
     await test('score adapter surfaces CLI repair hints and cert-mcp is not a supported linkage', async () => {
@@ -1018,11 +1031,18 @@ try {
         });
         assert.equal(DEFAULTS.watchedPlugins.includes('dsh-cert-mcp'), false);
         assert.equal(checks.integrations.some((item) => item.name === 'dsh-cert-mcp'), false);
-        assert.equal(checks.fiveDimensions.schema, 'dsh-security-officer/five-dimension-summary@1');
+        assert.equal(checks.fiveDimensions.schema, 'dsh-security-officer/five-dimension-summary@2');
         const fdTarget = checks.fiveDimensions.targets.find((entry) => entry.target === 'github:PerryLink/dsh-auto-review');
         assert.ok(fdTarget);
-        assert.equal(fdTarget.score.grade, 'A');
+        assert.equal(fdTarget.dimensions.compliance.status, 'single-source');
+        assert.equal(fdTarget.dimensions.compliance.verdict, 'pass');
+        assert.equal(fdTarget.dimensions.compliance.score, 88);
+        assert.equal(fdTarget.dimensions.compliance.sources.length, 1);
+        assert.equal(fdTarget.dimensions.compliance.sources[0].provider, 'dsh-score');
+        assert.equal(fdTarget.dimensions.compliance.sources[0].grade, 'A');
         assert.equal(fdTarget.crossCheck.status, 'single-source');
+        assert.equal(fdTarget.crossCheck.dimensions.compliance, 'single-source');
+        assert.equal(checks.fiveDimensions.sources.find((source) => source.name === 'dsh-score').dimensions.length, 5);
         const score = checks.integrations.find((item) => item.name === 'dsh-score');
         assert.equal(score.data.cli.ok, true);
         assert.deepEqual(score.data.cli.missing, []);
@@ -1296,43 +1316,6 @@ try {
     });
 
 
-    await test('audit matches record field location and snippet', () => {
-        const result = auditPackage(bad, DEFAULTS);
-        const network = result.categories.find((category) => category.id === 'network');
-        assert.ok(network.matches.length >= 1);
-        assert.equal(network.matches[0].file, 'index.js');
-        assert.equal(typeof network.matches[0].line, 'number');
-        assert.equal(typeof network.matches[0].column, 'number');
-        assert.ok(network.matches[0].snippet.includes('fetch'));
-    });
-
-    await test('scanPrivacy detects hardcoded keys and clean plugin stays empty', () => {
-        const secret = path.join(tmp, 'secret');
-        write(path.join(secret, 'index.js'), "const key = '" + SK_SECRET + "';\nconst ok = 1;\n");
-        const scan = scanPrivacy(secret, DEFAULTS);
-        assert.ok(scan.findings.some((hit) => hit.type === 'api-key' && hit.file === 'index.js' && hit.line === 1));
-        assert.deepEqual(scanPrivacy(good, DEFAULTS).findings, []);
-    });
-
-    await test('local plugin privacy secrets stay separate from Airlock anomalies and are redacted', async () => {
-        const local = path.join(tmp, 'local-secret');
-        pkg(local, 'local-secret-plugin', "const token = '" + SK_SECRET + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
-        const manager = {
-            async listBundles() { return [{ name: 'local-secret-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:' + local, rows: [] }]; },
-            async listVersions() { return { status: 'refused' }; },
-        };
-        const checks = await unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'testp', watchedPlugins: [] }, env: { DSH_HOME: home, DSH_PROFILE: 'testp' } });
-        assert.equal(checks.anomalies.some((item) => item.packageName === 'local-secret-plugin'), false);
-        const signal = checks.privacy.signals.find((item) => item.packageName === 'local-secret-plugin');
-        assert.ok(signal);
-        assert.ok(signal.findings.some((hit) => hit.file === 'index.js' && hit.line === 1));
-        assert.ok(signal.findings.every((hit) => !String(hit.snippet).includes(SK_SECRET)));
-        const issue = checks.issues.find((item) => item.code === 'E_PRIVACY_SECRET_FOUND' && item.llm.facts.packageName === 'local-secret-plugin');
-        assert.ok(issue);
-        assert.equal(issue.redacted, true);
-        assert.equal(JSON.stringify(checks).includes(SK_SECRET), false);
-        assert.equal(checks.inventory.find((item) => item.name === 'local-secret-plugin').sourceKind, 'local');
-    });
     await test('cross-origin POST to update is rejected with 403 while same-origin succeeds', async () => {
         const manager = fakeManager();
         const state = createConfigState({ profile: 'testp', watchedPlugins: [] }, { DSH_HOME: home });
@@ -1366,7 +1349,8 @@ try {
         const model = JSON.parse(readRes.body);
         assert.equal(model.schema, 'dsh-officer-platform/read-model@1');
         assert.equal(model.officerId, 'security-officer');
-        for (const sectionId of ['security.checks', 'security.host', 'security.integrations', 'security.inventory', 'security.risks', 'security.privacy']) {
+        assert.equal(model.sections['security.privacy'], undefined);
+        for (const sectionId of ['security.checks', 'security.host', 'security.integrations', 'security.inventory', 'security.risks']) {
             const section = model.sections[sectionId];
             assert.ok(section, sectionId);
             assert.equal(section.schema, 'dsh-security-officer/' + sectionId + '@1');
@@ -1410,146 +1394,15 @@ try {
         assert.equal(unknown.body.issues[0].schema, 'dsh-officer-kit/diagnostic-issue@1');
     });
 
-    await test('privacy scan snippets are redacted and truncated before output', () => {
-        const secretDir = path.join(tmp, 'privacy-redact');
-        const rawSecret = SK_SECRET;
-        write(path.join(secretDir, 'index.js'), "const key = '" + rawSecret + "';\n" + 'const pad = ' + JSON.stringify('x'.repeat(300)) + ';\n');
-        const scan = scanPrivacy(secretDir, DEFAULTS);
-        const hit = scan.findings.find((item) => item.type === 'api-key');
-        assert.ok(hit);
-        assert.equal(String(hit.snippet).includes(rawSecret), false);
-        assert.ok(String(hit.snippet).includes('[REDACTED]'));
-        assert.ok(String(hit.snippet).length <= 160);
-        const longDir = path.join(tmp, 'privacy-long');
-        write(path.join(longDir, 'index.js'), "// " + 'y'.repeat(300) + " " + SK_SECRET + "\n");
-        const longScan = scanPrivacy(longDir, DEFAULTS);
-        assert.ok(longScan.findings.length > 0);
-        assert.ok(longScan.findings.every((item) => String(item.snippet).length <= 160 && !String(item.snippet).includes(SK_SECRET)));
-    });
-
-    await test('privacy test-string classification keeps confirmed test strings out of red alerts and redacts them', () => {
-        const dir = path.join(tmp, 'privacy-classify');
-        write(path.join(dir, 'test', 'annotated.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // privacy-test\n');
-        write(path.join(dir, 'src', 'aws-example.js'), 'const aws = "AKIAIOSFODNN7EXAMPLE";\n');
-        write(path.join(dir, 'src', 'stripe-test.js'), 'const stripe = "sk_test_1234567890abcdefghij";\n');
-        const scan = scanPrivacy(dir, DEFAULTS);
-        assert.equal(scan.findings.length, 0);
-        assert.equal(scan.testUnverifiedFindings.length, 0);
-        assert.ok(scan.testFindings.some((hit) => hit.file === 'test/annotated.js' && hit.type === 'api-key'));
-        assert.ok(scan.testFindings.some((hit) => hit.file === 'src/aws-example.js' && hit.type === 'aws-key'));
-        assert.ok(scan.testFindings.some((hit) => hit.file === 'src/stripe-test.js' && hit.type === 'api-key'));
-        assert.ok(scan.testFindings.every((hit) => !String(hit.snippet).includes(SK_SECRET)));
-        assert.ok(scan.testFindings.some((hit) => String(hit.snippet).includes('[REDACTED]')));
-        assert.ok(scan.testFindings.every((hit) => !String(hit.snippet).includes('sk_test_1234567890abcdefghij')));
-    });
-
-    await test('privacy test-string classification rejects evasion bad samples', () => {
-        const dir = path.join(tmp, 'privacy-bad');
-        write(path.join(dir, 'test', 'real.js'), 'const key = ' + JSON.stringify(SK_SECRET) + ';\n');
-        write(path.join(dir, 'src', 'bypass.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // privacy-test\n');
-        write(path.join(dir, 'src', 'net.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // https://example.com localhost\n');
-        write(path.join(dir, 'src', 'fake-name.js'), 'const fakeKey = ' + JSON.stringify(SK_SECRET) + ';\n');
-        const scan = scanPrivacy(dir, DEFAULTS);
-        const redFiles = scan.findings.map((hit) => hit.file);
-        for (const expected of ['src/bypass.js', 'src/net.js', 'src/fake-name.js']) {
-            assert.ok(redFiles.includes(expected), expected);
-        }
-        assert.equal(redFiles.includes('test/real.js'), false);
-        assert.ok(scan.testUnverifiedFindings.some((hit) => hit.file === 'test/real.js' && hit.type === 'api-key'));
-        assert.equal(scan.testFindings.length, 0);
-    });
-
-    await test('test string findings do not crowd out production privacy findings', () => {
-        const dir = path.join(tmp, 'privacy-quota');
-        const manyTests = Array.from({ length: 120 }, (_, index) => 'const k' + index + ' = ' + JSON.stringify(SK_SECRET) + '; // privacy-test').join('\n') + '\n';
-        write(path.join(dir, 'a', 'test', 'crowd.js'), manyTests);
-        write(path.join(dir, 'z', 'live.js'), 'const key = ' + JSON.stringify(SK_SECRET) + ';\n');
-        const scan = scanPrivacy(dir, DEFAULTS);
-        assert.equal(scan.testFindings.length, 20);
-        assert.ok(scan.findings.some((hit) => hit.file === 'z/live.js'));
-        assert.ok(scan.testFindings.every((hit) => !String(hit.snippet).includes(SK_SECRET)));
-    });
-
-    await test('privacy test path configuration changes classification', () => {
-        const dir = path.join(tmp, 'privacy-config');
-        write(path.join(dir, 'custom-tests', 'x.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // privacy-test\n');
-        const defaultScan = scanPrivacy(dir, DEFAULTS);
-        assert.ok(defaultScan.findings.some((hit) => hit.file === 'custom-tests/x.js'));
-        assert.equal(defaultScan.testFindings.length, 0);
-        const configured = scanPrivacy(dir, { ...DEFAULTS, privacyTestPaths: ['custom-tests'] });
-        assert.equal(configured.findings.length, 0);
-        assert.ok(configured.testFindings.some((hit) => hit.file === 'custom-tests/x.js'));
-        const state = createConfigState({ privacyTestPaths: ['custom-tests'], privacyTestMarker: 'test-string' }, { DSH_HOME: path.join(tmp, 'privacy-config-home') });
-        assert.deepEqual(state.config.privacyTestPaths, ['custom-tests']);
-        assert.equal(state.config.privacyTestMarker, 'test-string');
-    });
-
-    await test('unified checks and read model bucket confirmed test strings outside red privacy findings', async () => {
-        const local = path.join(tmp, 'local-test-string');
-        write(path.join(local, 'package.json'), JSON.stringify({ name: 'local-test-string-plugin', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }, null, 2));
-        write(path.join(local, 'test', 'sample.js'), 'const key = ' + JSON.stringify(SK_SECRET) + '; // privacy-test\n');
-        const manager = {
-            async listBundles() { return [{ name: 'local-test-string-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:' + local, rows: [] }]; },
-            async listVersions() { return { status: 'refused' }; },
-        };
-        const state = createConfigState({ profile: 'testp', watchedPlugins: [], updateCheckTtlSeconds: 0 }, { DSH_HOME: home });
-        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
-        const model = await actions.readModel();
-        const section = model.sections['security.privacy'];
-        assert.equal(section.status, 'ok');
-        assert.equal(section.summary.packages, 0);
-        assert.equal(section.summary.findings, 0);
-        assert.equal(section.summary.testUnverifiedPackages, 0);
-        assert.equal(section.summary.testUnverifiedFindings, 0);
-        assert.equal(section.summary.testPackages, 1);
-        assert.ok(section.summary.testFindings >= 1);
-        assert.equal(section.data.signals.length, 0);
-        assert.ok(section.data.testSignals.some((signal) => signal.packageName === 'local-test-string-plugin'));
-        assert.equal(section.issues.some((issue) => issue.code === 'E_PRIVACY_SECRET_FOUND'), false);
-        assert.equal(JSON.stringify(model).includes(SK_SECRET), false);
-    });
-
-    await test('unified checks and read model emit independent review alert for unverified test-directory secrets', async () => {
-        const local = path.join(tmp, 'local-test-unverified');
-        write(path.join(local, 'package.json'), JSON.stringify({ name: 'local-test-unverified-plugin', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }, null, 2));
-        write(path.join(local, 'test', 'real.js'), 'const key = ' + JSON.stringify(SK_SECRET) + ';\n');
-        const manager = {
-            async listBundles() { return [{ name: 'local-test-unverified-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:' + local, rows: [] }]; },
-            async listVersions() { return { status: 'refused' }; },
-        };
-        const state = createConfigState({ profile: 'testp', watchedPlugins: [], updateCheckTtlSeconds: 0 }, { DSH_HOME: home });
-        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 } });
-        const model = await actions.readModel();
-        const section = model.sections['security.privacy'];
-        assert.equal(section.status, 'degraded');
-        assert.equal(section.summary.packages, 0);
-        assert.equal(section.summary.findings, 0);
-        assert.equal(section.summary.testUnverifiedPackages, 1);
-        assert.ok(section.summary.testUnverifiedFindings >= 1);
-        assert.equal(section.data.signals.length, 0);
-        assert.equal(section.data.testSignals.length, 0);
-        assert.ok(section.data.testUnverifiedSignals.some((signal) => signal.packageName === 'local-test-unverified-plugin'));
-        const codes = new Set(section.issues.map((issue) => issue.code));
-        assert.equal(codes.has('E_PRIVACY_SECRET_FOUND'), false);
-        assert.equal(codes.has('E_PRIVACY_TEST_UNVERIFIED'), true);
-        const issue = section.issues.find((item) => item.code === 'E_PRIVACY_TEST_UNVERIFIED');
-        assert.equal(issue.severity, 'warn');
-        assert.equal(issue.redacted, true);
-        assert.equal(JSON.stringify(model).includes(SK_SECRET), false);
-    });
-
-    await test('Airlock anomalies, privacy signals, host errors and integration mismatches yield unified tri-party issues', async () => {
+    await test('Airlock anomalies, host errors and integration mismatches yield unified tri-party issues with empty privacy signals', async () => {
         const sepHome = path.join(tmp, 'sep-home');
         const sepProfile = path.join(sepHome, 'profiles', 'sep');
         write(path.join(sepProfile, 'package.json'), JSON.stringify({ name: 'sep-profile', version: '1.0.0' }));
-        const local = path.join(tmp, 'sep-secret');
-        pkg(local, 'sep-local-secret', "const token = '" + SK_SECRET + "';\n", { dsh: { bundle: { patch: './cordis.patch.yml' } } });
         write(path.join(sepProfile, '.airlock', 'ledger.json'), JSON.stringify({ version: 1, approved: {} }));
         write(path.join(sepProfile, '.airlock', 'reports', 'a.json'), JSON.stringify({ packageName: 'airlock-anomaly-plugin', version: '1.0.0', score: 40, level: 'review', checkedAt: '2026-01-02T00:00:00Z', reasons: [{ en: 'scanner missing' }], checks: [] }));
         const manager = {
             async listBundles() {
                 return [
-                    { name: 'sep-local-secret', version: '1.0.0', enabled: true, installed: true, availability: 'profile', source: 'link:' + local, rows: [] },
                     { name: 'airlock-anomaly-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', rows: [] },
                     { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile', rows: [] },
                     { name: 'dsh-score', version: '0.2.40', enabled: true, installed: true, availability: 'profile', rows: [] },
@@ -1566,8 +1419,9 @@ try {
         });
         const anomaly = checks.anomalies.find((item) => item.packageName === 'airlock-anomaly-plugin');
         assert.ok(anomaly);
-        assert.equal(checks.anomalies.some((item) => item.packageName === 'sep-local-secret'), false);
-        assert.ok(checks.privacy.signals.some((item) => item.packageName === 'sep-local-secret'));
+        assert.deepEqual(checks.privacy.signals, []);
+        assert.deepEqual(checks.privacy.testUnverifiedSignals, []);
+        assert.deepEqual(checks.privacy.testSignals, []);
         const codes = new Set(checks.issues.map((item) => item.code));
         assert.ok(codes.has('E_INTEGRATION_ANOMALY'));
         const anomalyEntry = checks.issues.find((item) => item.code === 'E_INTEGRATION_ANOMALY');
@@ -1577,7 +1431,7 @@ try {
         assert.ok(fallbackIssue.developer.channels.integration);
         const trustIssue = anomalyIssue({ packageName: 'trust-pkg', level: 'warn', provider: '@toryn899/dsh-plugin-trust', reasons: [] }, '2026-01-01T00:00:00.000Z');
         assert.ok(trustIssue.developer.channels['@toryn899/dsh-plugin-trust']);
-        assert.ok(codes.has('E_PRIVACY_SECRET_FOUND'));
+        assert.equal(codes.has('E_PRIVACY_SECRET_FOUND'), false);
         assert.ok(codes.has('E_INTEGRATION_MISMATCH'));
         assert.ok(codes.has('E_HOST_BUNDLE_ERROR'));
         for (const issue of checks.issues) {
@@ -1587,7 +1441,6 @@ try {
             assert.equal(typeof issue.developer, 'object');
             assert.equal(typeof issue.llm, 'object');
             assert.equal(typeof issue.llm.summary, 'string');
-            assert.equal(JSON.stringify(issue).includes(SK_SECRET), false);
         }
         assert.ok(checks.issues.every((item) => item.schema === 'dsh-officer-kit/diagnostic-issue@1'));
     });
@@ -1598,16 +1451,15 @@ try {
         delete process.env.DSH_PROFILE;
         const registered = [];
         apply({ tools: { register(definition) { registered.push(definition); return () => {}; } }, effect(fn) { fn(); } }, {});
-        const audit = registered.find((tool) => tool.name === 'security_audit');
         const configTool = registered.find((tool) => tool.name === 'security_officer_config');
         const updateTool = registered.find((tool) => tool.name === 'security_officer_update');
+        const patchTool = registered.find((tool) => tool.name === MESSAGES.patchToolName);
         for (const result of [
-            await audit.execute({ paths: [good] }),
-            await audit.execute({ paths: 'bad' }),
             await configTool.execute({ action: 'list' }),
             await configTool.execute({ action: 'set', key: 'nope', value: 1 }),
             await updateTool.execute({ action: 'nope' }),
             await updateTool.execute({ action: 'scan' }),
+            await patchTool.execute({ action: 'list' }),
         ]) {
             assert.ok(Array.isArray(result.issues), JSON.stringify(result).slice(0, 200));
             for (const issue of result.issues) {
@@ -1678,40 +1530,49 @@ try {
             delete process.env.DSH_PROFILE_DIR;
             delete process.env.DSH_PROFILE;
             const first = createConfigState({}, process.env);
-            const set = first.set('maxDepth', 9);
+            const set = first.set('updateCheckTtlSeconds', 600);
             assert.equal(set.ok, true);
             assert.equal(set.source, 'persisted');
             const file = path.join(tmp, 'persist-home', 'security-officer', 'config.json');
             assert.ok(fs.existsSync(file));
-            assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).maxDepth, 9);
+            assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).updateCheckTtlSeconds, 600);
             const second = createConfigState({}, process.env);
-            assert.equal(second.config.maxDepth, 9);
-            assert.equal(second.sources.maxDepth, 'persisted');
+            assert.equal(second.config.updateCheckTtlSeconds, 600);
+            assert.equal(second.sources.updateCheckTtlSeconds, 'persisted');
             const fields = describeFields(second);
-            assert.equal(fields.find((field) => field.key === 'maxDepth').value, 9);
-            assert.equal(fields.find((field) => field.key === 'maxDepth').source, 'persisted');
+            assert.equal(fields.find((field) => field.key === 'updateCheckTtlSeconds').value, 600);
+            assert.equal(fields.find((field) => field.key === 'updateCheckTtlSeconds').source, 'persisted');
             assert.ok(Array.isArray(fields));
         } finally {
             if (savedHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = savedHome;
         }
     });
 
-    await test('client renders redacted privacy signals and issues from the new overview shape', () => {
+    await test('client renders sentinel capabilities, open-source linkage and issues without privacy cards', () => {
         const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
-        const rawSecret = SK_SECRET;
         const body = {
             ok: true,
             schema: 'dsh-security-officer/overview@1',
             capturedAt: '2026-01-02T03:04:05.000Z',
             checks: {
                 ok: true,
-                capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, findings: [] },
+                capabilities: {
+                    summary: { plugins: 2, scannedFiles: 1, categories: {} },
+                    findings: [{
+                        name: 'sentinel-demo',
+                        version: '1.0.0',
+                        dir: '/tmp/sentinel-demo',
+                        categories: [
+                            { id: 'admission', label: 'admission', risk: 'low', files: ['routes.js'], matches: [{ file: 'routes.js', line: 8, column: null, snippet: 'cors wildcard' }] },
+                            { id: 'release', label: 'release', risk: 'high', files: ['package.json'], matches: [{ file: 'package.json', line: null, column: null, snippet: 'missing license' }] },
+                        ],
+                    }],
+                },
                 host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
-                integrations: [], inventory: [], runtime: null, risk: null, decisions: [], anomalies: [],
-                privacy: { schema: 'dsh-security-officer/privacy@1', capturedAt: '2026-01-02T03:04:05.000Z', signals: [{ schema: 'dsh-security-officer/privacy-signal@1', packageName: 'local-x', version: '1.0.0', enabled: true, findings: [{ file: 'index.js', line: 1, column: 10, type: 'api-key', label: 'API secret key', snippet: "const key = '" + rawSecret + "';" }] }], testUnverifiedSignals: [{ schema: 'dsh-security-officer/privacy-signal@1', packageName: 'local-review', version: '1.0.0', enabled: true, findings: [{ file: 'test/real.js', line: 1, column: 10, type: 'api-key', label: 'API secret key', snippet: "const key = '" + rawSecret + "';" }] }], testSignals: [{ schema: 'dsh-security-officer/privacy-signal@1', packageName: 'local-test', version: '1.0.0', enabled: true, findings: [{ file: 'test/x.js', line: 1, column: 10, type: 'api-key', label: 'API secret key', snippet: "const key = '" + rawSecret + "'; // privacy-test" }] }] },
-                issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_PRIVACY_SECRET_FOUND', severity: 'warn', redacted: true, user: { title: { zh: '隐私发现', en: 'Privacy finding' }, summary: { zh: '发现疑似密钥', en: 'secret-like value found' }, nextSteps: [] }, developer: {}, llm: {} }],
+                integrations: [{ name: '@dinwlooc/dsh-open-source-sentinel', installed: false, enabled: false, version: '0.1.0', compatibility: 'missing', mode: 'matrix', adapter: { capability: 'open-source', surface: 'service+tools', testedVersion: '0.1.0', maturity: 'experimental', origin: 'builtin' }, data: { available: true, source: 'service', summary: { repositories: 2, plugins: 3, ready: 2, errors: 1, warnings: 4, findings: 5 } } }], inventory: [], runtime: null, risk: { schema: 'dsh-security-officer/risk@1', low: { score: 1, counts: {} }, high: { score: 4, counts: {} }, total: 5, source: 'open-source-sentinel' }, decisions: [], anomalies: [],
+                issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_TEST_ISSUE', severity: 'warn', redacted: true, user: { title: { zh: '测试问题', en: 'Test finding' }, summary: { zh: '哨兵检查告警', en: 'sentinel check warning' }, nextSteps: [] }, developer: {}, llm: {} }],
             },
-            issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_PRIVACY_SECRET_FOUND', severity: 'warn', redacted: true, user: { title: { zh: '隐私发现', en: 'Privacy finding' }, summary: { zh: '发现疑似密钥', en: 'secret-like value found' }, nextSteps: [] }, developer: {}, llm: {} }],
+            issues: [{ schema: 'dsh-officer-kit/diagnostic-issue@1', issueId: 'x', code: 'E_TEST_ISSUE', severity: 'warn', redacted: true, user: { title: { zh: '测试问题', en: 'Test finding' }, summary: { zh: '哨兵检查告警', en: 'sentinel check warning' }, nextSteps: [] }, developer: {}, llm: {} }],
             actions: [
                 { schema: 'dsh-officer-kit/action-descriptor@1', id: 'scan', availability: 'ready', tone: 'default', rpc: '/security-officer/api/action', label: { zh: '扫描更新', en: 'Scan updates' }, description: { zh: '扫描更新', en: 'Scan updates' } },
                 { schema: 'dsh-officer-kit/action-descriptor@1', id: 'check', availability: 'disabled', tone: 'default', rpc: '/security-officer/api/action', label: { zh: '本地检查', en: 'Run checks' }, description: { zh: '检查', en: 'Run checks' }, disabledIssue: { schema: 'dsh-officer-kit/diagnostic-issue@1', code: 'E_TEST_DISABLED', severity: 'warn', redacted: true, user: { title: { zh: '不可用', en: 'Unavailable' }, summary: { zh: '已停用', en: 'Disabled by test' }, nextSteps: [] }, developer: {}, llm: {} } },
@@ -1744,14 +1605,17 @@ try {
         client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
         const tree = slotCalls.find((call) => call.meta.name === 'main').component({ t: (key) => key });
         const serialized = JSON.stringify(tree);
-        assert.ok(serialized.includes('privacy.title'));
-        assert.ok(serialized.includes('privacy.sub'));
-        assert.ok(serialized.includes('privacyTest.title'));
-        assert.ok(serialized.includes('privacyTest.badge'));
-        assert.ok(serialized.includes('privacy-test-signal:local-test'));
-        assert.ok(serialized.includes('privacyReview.title'));
-        assert.ok(serialized.includes('privacyReview.badge'));
-        assert.ok(serialized.includes('privacy-review-signal:local-review'));
+        assert.ok(serialized.includes('integrations.capability.open-source'));
+        assert.ok(serialized.includes('integrations.role.open-source'));
+        assert.ok(serialized.includes('integrations.data.sentinel'));
+        assert.ok(serialized.includes('pulse.admission'));
+        assert.ok(serialized.includes('pulse.release'));
+        assert.ok(serialized.includes('findings.title'));
+        assert.ok(serialized.includes('sentinel-demo'));
+        assert.ok(serialized.includes('routes.js:8'));
+        assert.equal(serialized.includes('privacy.title'), false);
+        assert.equal(serialized.includes('privacyReview.title'), false);
+        assert.equal(serialized.includes('privacyTest.title'), false);
         assert.ok(serialized.includes('issues.title'));
         assert.ok(serialized.includes('issues.item'));
         assert.ok(serialized.includes('os-collapsible'));
@@ -1761,9 +1625,6 @@ try {
         assert.ok(serialized.includes('Disabled by test'));
         assert.ok(serialized.includes('"data-action-id":"scan"'));
         assert.ok(serialized.includes('"disabled":true'));
-        assert.ok(serialized.includes('local-x'));
-        assert.ok(serialized.includes('[REDACTED]'));
-        assert.equal(serialized.includes(rawSecret), false);
     });
 
     await test('client decisions keep provider-scoped state, distinct keys and guarded routes', async () => {
@@ -1865,8 +1726,8 @@ try {
         const fallbackNode = elementWithClass(tree, 'so-fallback-list');
         assert.ok(fallbackNode);
         const fallbackText = JSON.stringify(fallbackNode);
-        assert.ok(fallbackText.includes('provider-b'));
-        assert.ok(fallbackText.includes('decisions.airlockState.disabled'));
+        assert.equal(fallbackText.includes('provider-b'), false);
+        assert.equal(fallbackText.includes('decisions.airlockState.disabled'), false);
         assert.ok(fallbackText.includes('provider-c'));
         assert.ok(fallbackText.includes('decisions.airlockState.mismatch'));
         assert.equal(fallbackText.includes('provider-a'), false);
@@ -2266,6 +2127,348 @@ try {
         assert.ok(failedText.includes('action failure reason'));
     });
 
+
+    await test('sentinel collector reads service cache and disk cache with bounded findings', () => {
+        const home = path.join(tmp, 'sentinel-collect-home');
+        const findings = Array.from({ length: 60 }, (_, i) => ({ ruleId: 'admission-cors-wildcard', severity: 'warn', message: 'm' + i, file: 'index.js', package: 'dsh-x' }));
+        write(path.join(home, 'open-source-sentinel', 'cache.json'), JSON.stringify({
+            schema: 'dsh-open-source-sentinel/cache@1', ts: '2026-01-02T00:00:00.000Z', paths: ['/p'],
+            entries: { '/p': { ts: '2026-01-02T00:00:00.000Z', report: { ok: true, root: '/p', repositoryType: 'single-plugin', summary: { plugins: 1, ready: 1, errors: 0, warnings: 0 }, findings } } },
+        }));
+        const disk = collectSentinel({ env: { DSH_HOME: home } });
+        assert.equal(disk.available, true);
+        assert.equal(disk.source, 'cache');
+        assert.equal(disk.entries.length, 1);
+        assert.equal(disk.entries[0].findings.length, 50);
+        assert.equal(disk.entries[0].truncated, true);
+        assert.equal(disk.summary.repositories, 1);
+        const live = collectSentinel({ env: {}, service: { getCache() { return { schema: 'dsh-open-source-sentinel/cache@1', ts: 't', paths: [], entries: {} }; } } });
+        assert.equal(live.available, true);
+        assert.equal(live.source, 'service');
+        const customHome = path.join(tmp, 'sentinel-custom-home');
+        write(path.join(customHome, 'cache.json'), JSON.stringify({ schema: 'dsh-open-source-sentinel/cache@1', ts: 't', paths: [], entries: {} }));
+        const custom = collectSentinel({ env: { DSH_HOME: path.join(tmp, 'ignored-home'), OPEN_SOURCE_SENTINEL_HOME: customHome } });
+        assert.equal(custom.available, true);
+        assert.equal(custom.source, 'cache');
+        const missing = collectSentinel({ env: { DSH_HOME: path.join(tmp, 'no-such-sentinel-home') } });
+        assert.equal(missing.available, false);
+        assert.equal(missing.source, 'none');
+    });
+
+    await test('sentinel link discovers plugin dirs, throttles idle refresh and degrades safely', async () => {
+        const home = path.join(tmp, 'sentinel-link-home');
+        const prof = path.join(home, 'profiles', 'linkp');
+        write(path.join(prof, 'package.json'), JSON.stringify({ name: 'link-profile', dependencies: { 'dsh-a': '1.0.0', '@scope/dsh-b': '1.0.0', 'plain-dep': '1.0.0' } }));
+        write(path.join(prof, 'node_modules', 'dsh-a', 'package.json'), JSON.stringify({ name: 'dsh-a', dsh: {} }));
+        write(path.join(prof, 'node_modules', '@scope', 'dsh-b', 'package.json'), JSON.stringify({ name: '@scope/dsh-b', dsh: {} }));
+        write(path.join(prof, 'node_modules', 'plain-dep', 'package.json'), JSON.stringify({ name: 'plain-dep' }));
+        const dirs = discoverInstalledPluginDirs({ DSH_HOME: home, DSH_PROFILE_DIR: prof });
+        assert.equal(dirs.length, 2, JSON.stringify(dirs));
+        const multiHome = path.join(tmp, 'sentinel-multi-profile-home');
+        for (const profileName of ['linkp', 'otherp']) {
+            const profileDir = path.join(multiHome, 'profiles', profileName);
+            write(path.join(profileDir, 'package.json'), JSON.stringify({ name: profileName, dependencies: { 'dsh-a': '1.0.0' } }));
+            write(path.join(profileDir, 'node_modules', 'dsh-a', 'package.json'), JSON.stringify({ name: 'dsh-a', dsh: {} }));
+        }
+        assert.equal(discoverInstalledPluginDirs({ DSH_HOME: multiHome }).length, 0);
+        assert.equal(discoverInstalledPluginDirs({ DSH_HOME: multiHome }, { profile: 'linkp' }).length, 1);
+        const calls = [];
+        const service = {
+            async refresh(opts) { calls.push(opts); return { schema: 'dsh-open-source-sentinel/cache@1', ok: true, scanned: 2, changed: 1, errors: [], ts: 't' }; },
+            getCache() { return { schema: 'dsh-open-source-sentinel/cache@1', ts: 't', paths: [], entries: {} }; },
+        };
+        let cfg = { sentinelRefreshOnIdle: true, sentinelRefreshTtlSeconds: 1800 };
+        let clock = 1000;
+        const link = createSentinelLink({ serviceProbe: (name) => (name === SENTINEL_SERVICE_NAME ? service : undefined), envProvider: () => ({ DSH_HOME: home, DSH_PROFILE_DIR: prof }), getConfig: () => cfg, now: () => clock });
+        const first = await link.refresh({ reason: 'idle' });
+        assert.equal(first.ok, true);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].paths.length, 2);
+        const throttled = await link.refresh({ reason: 'idle' });
+        assert.equal(throttled.skipped, true);
+        assert.equal(throttled.reason, 'ttl');
+        clock += 1900000;
+        const second = await link.refresh({ reason: 'idle' });
+        assert.equal(second.ok, true);
+        assert.equal(calls.length, 2);
+        const forced = await link.refresh({ reason: 'manual', force: true });
+        assert.equal(forced.ok, true);
+        assert.equal(calls.length, 3);
+        cfg = { sentinelRefreshOnIdle: false, sentinelRefreshTtlSeconds: 1800 };
+        const disabled = await link.refresh({ reason: 'idle' });
+        assert.equal(disabled.skipped, true);
+        assert.equal(disabled.reason, 'disabled');
+        const missing = await createSentinelLink({ serviceProbe: () => undefined, envProvider: () => ({ DSH_HOME: home }), getConfig: () => ({ ...cfg, sentinelRefreshOnIdle: true }), now: () => clock }).refresh({ reason: 'idle', force: true });
+        assert.equal(missing.ok, false);
+        const noPlugins = await createSentinelLink({ serviceProbe: () => service, envProvider: () => ({ DSH_HOME: path.join(tmp, 'sentinel-empty-home') }), getConfig: () => ({ sentinelRefreshOnIdle: true, sentinelRefreshTtlSeconds: 0 }), now: () => clock }).refresh({ reason: 'idle' });
+        assert.equal(noPlugins.skipped, true);
+        assert.equal(noPlugins.reason, 'no-plugins');
+        let cooldownClock = 1000;
+        const failing = createSentinelLink({ serviceProbe: () => undefined, envProvider: () => ({ DSH_HOME: home }), getConfig: () => ({ sentinelRefreshOnIdle: true, sentinelRefreshTtlSeconds: 1800 }), now: () => cooldownClock });
+        const fail1 = await failing.refresh({ reason: 'idle' });
+        assert.equal(fail1.ok, false);
+        cooldownClock += 1000;
+        const fail2 = await failing.refresh({ reason: 'idle' });
+        assert.equal(fail2.skipped, true);
+        assert.equal(fail2.reason, 'ttl');
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        let activeCalls = 0;
+        const slow = { async refresh() { activeCalls += 1; await gate; return { ok: true }; } };
+        const single = createSentinelLink({ serviceProbe: () => slow, envProvider: () => ({ DSH_HOME: home }), getConfig: () => ({ sentinelRefreshOnIdle: true, sentinelRefreshTtlSeconds: 0 }), now: () => clock });
+        const p1 = single.refresh({ reason: 'idle', force: true });
+        const p2 = single.refresh({ reason: 'idle', force: true });
+        assert.equal(p1, p2);
+        release();
+        const [r1, r2] = await Promise.all([p1, p2]);
+        assert.equal(activeCalls, 1);
+        assert.deepEqual(r1, r2);
+    });
+
+    await test('sentinel integration appears in unified checks and idle event schedules refresh', async () => {
+        const savedHome = process.env.DSH_HOME;
+        const savedProfile = process.env.DSH_PROFILE;
+        const savedDir = process.env.DSH_PROFILE_DIR;
+        try {
+            const home = path.join(tmp, 'sentinel-checks-home');
+            const prof = path.join(home, 'profiles', 'testp');
+            process.env.DSH_HOME = home;
+            process.env.DSH_PROFILE = 'testp';
+            delete process.env.DSH_PROFILE_DIR;
+            write(path.join(prof, 'package.json'), JSON.stringify({ name: 'p', dependencies: { 'dsh-a': '1.0.0' } }));
+            write(path.join(prof, 'node_modules', 'dsh-a', 'package.json'), JSON.stringify({ name: 'dsh-a', dsh: {} }));
+            let refreshCalls = 0;
+            const sentinelService = {
+                async refresh() { refreshCalls += 1; return { schema: 'dsh-open-source-sentinel/cache@1', ok: true, scanned: 1, changed: 0, errors: [], ts: 't' }; },
+                getCache() { return { schema: 'dsh-open-source-sentinel/cache@1', ts: 't', paths: [], entries: {} }; },
+                scanRepository() {}, checkPackage() {}, describeConfig() {},
+            };
+            const toolMap = new Map([['sentinel_scan', {}], ['sentinel_publish_check', {}], ['sentinel_config', {}]]);
+            const serviceProbe = (name) => (name === SENTINEL_SERVICE_NAME ? sentinelService : (name === 'tools' ? { get: (toolName) => toolMap.get(toolName) } : undefined));
+            const manager = {
+                async listBundles() { return [{ name: '@dinwlooc/dsh-open-source-sentinel', version: '0.1.0', enabled: true, installed: true, availability: 'profile', rows: [] }]; },
+                async listVersions() { return []; },
+            };
+            const checks = await unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'testp', watchedPlugins: ['@dinwlooc/dsh-open-source-sentinel'], updateCheckTtlSeconds: 0 }, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, serviceProbe });
+            const item = checks.integrations.find((entry) => entry.name === '@dinwlooc/dsh-open-source-sentinel');
+            assert.ok(item, 'sentinel integration item present');
+            assert.equal(item.compatibility, 'compatible');
+            assert.equal(item.data.available, true);
+            assert.equal(item.data.source, 'service');
+
+            const listeners = new Map();
+            const ctx = {
+                tools: { register() { return () => {}; }, get: (toolName) => toolMap.get(toolName) },
+                effect(fn) { return fn(); },
+                on(event, fn) { listeners.set(event, fn); return () => {}; },
+                get(name) { if (name === 'pluginManager') return manager; if (name === SENTINEL_SERVICE_NAME) return sentinelService; return undefined; },
+                provide() {},
+            };
+            apply(ctx, { profile: 'testp', watchedPlugins: ['@dinwlooc/dsh-open-source-sentinel'], sentinelRefreshTtlSeconds: 0 });
+            const onStatus = listeners.get('agent/status');
+            assert.equal(typeof onStatus, 'function');
+            onStatus({ status: 'idle' });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            assert.ok(refreshCalls >= 1, 'idle event scheduled sentinel refresh');
+        } finally {
+            if (savedHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = savedHome;
+            if (savedProfile === undefined) delete process.env.DSH_PROFILE; else process.env.DSH_PROFILE = savedProfile;
+            if (savedDir === undefined) delete process.env.DSH_PROFILE_DIR; else process.env.DSH_PROFILE_DIR = savedDir;
+        }
+    });
+
+    await test('backfill plan selects installed gap targets with explicit repo and obeys config', () => {
+        const checks = {
+            capturedAt: '2026-01-01T00:00:00Z',
+            integrations: [{ name: 'dsh-score', installed: true, enabled: true, compatibility: 'compatible', adapter: { collector: 'score' }, toolProbe: { available: true, missingTools: [] } }],
+            inventory: [
+                { name: 'gap-full', installed: true },
+                { name: 'gap-none', installed: true },
+                { name: 'no-repo', installed: true },
+                { name: 'complete', installed: true },
+                { name: 'not-installed', installed: false },
+            ],
+            targetCatalog: [
+                { targetId: 'pkg:gap-full', target: 'gap-full', aliases: ['gap-full', 'owner/gap-full'], repo: 'owner/gap-full' },
+                { targetId: 'pkg:gap-none', target: 'gap-none', aliases: ['gap-none', 'owner/gap-none'], repo: 'owner/gap-none' },
+                { targetId: 'pkg:no-repo', target: 'no-repo', aliases: ['no-repo'], repo: null },
+                { targetId: 'pkg:complete', target: 'complete', aliases: ['complete', 'owner/complete'], repo: 'owner/complete' },
+                { targetId: 'pkg:not-installed', target: 'not-installed', aliases: ['not-installed', 'owner/not-installed'], repo: 'owner/not-installed' },
+            ],
+            fiveDimensions: { targets: [
+                { targetId: 'pkg:gap-full', target: 'gap-full', aliases: ['gap-full'], dimensions: { install: { status: 'single-source', verdict: 'pass' }, maintenance: { status: 'single-source', verdict: 'pass' }, documentation: { status: 'single-source', verdict: 'pass' }, security: { status: 'no-evidence', verdict: null }, compliance: { status: 'single-source', verdict: 'pass' } } },
+                { targetId: 'pkg:no-repo', target: 'no-repo', aliases: ['no-repo'], dimensions: { install: { status: 'no-evidence', verdict: null } } },
+                { targetId: 'pkg:complete', target: 'complete', aliases: ['complete'], dimensions: { install: { status: 'single-source', verdict: 'pass' }, maintenance: { status: 'single-source', verdict: 'pass' }, documentation: { status: 'single-source', verdict: 'pass' }, security: { status: 'single-source', verdict: 'pass' }, compliance: { status: 'single-source', verdict: 'pass' } } },
+            ] },
+        };
+        const evaluated = evaluateBackfill({ checks, config: { ...DEFAULTS, backfillEnabled: true, backfillMaxTargets: 10 }, managerReady: true });
+        assert.equal(evaluated.availability, 'ready');
+        assert.equal(evaluated.plan.schema, 'dsh-security-officer/backfill-plan@1');
+        assert.equal(evaluated.plan.totalGaps, 2);
+        assert.deepEqual(evaluated.plan.targets.map((target) => target.targetId), ['pkg:gap-full', 'pkg:gap-none']);
+        assert.deepEqual(evaluated.plan.targets[0].missingDimensions, ['security']);
+        assert.deepEqual(evaluated.plan.targets[1].missingDimensions, ['install', 'maintenance', 'documentation', 'security', 'compliance']);
+        assert.deepEqual(evaluated.plan.commands, ['/score owner/gap-full', '/score owner/gap-none']);
+
+        const limited = buildBackfillPlan({ checks, config: { ...DEFAULTS, backfillEnabled: true, backfillMaxTargets: 1 } });
+        assert.equal(limited.totalGaps, 2);
+        assert.equal(limited.targets.length, 1);
+        assert.deepEqual(limited.commands, ['/score owner/gap-full']);
+
+        const off = evaluateBackfill({ checks, config: { ...DEFAULTS, backfillEnabled: false }, managerReady: true });
+        assert.equal(off.availability, 'disabled');
+        assert.equal(off.disabledIssue.code, 'E_BACKFILL_DISABLED');
+        assert.deepEqual(off.plan.commands, []);
+
+        const noProvider = evaluateBackfill({ checks: { ...checks, integrations: [] }, config: { ...DEFAULTS, backfillEnabled: true }, managerReady: true });
+        assert.equal(noProvider.availability, 'disabled');
+        assert.equal(noProvider.disabledIssue.code, 'E_BACKFILL_PROVIDER_UNAVAILABLE');
+
+        const noGaps = evaluateBackfill({ checks: { ...checks, inventory: [{ name: 'complete', installed: true }] }, config: { ...DEFAULTS, backfillEnabled: true }, managerReady: true });
+        assert.equal(noGaps.availability, 'disabled');
+        assert.equal(noGaps.disabledIssue.code, 'E_BACKFILL_NO_TARGETS');
+    });
+
+    await test('target catalog exposes explicit repo only for unambiguous non-monorepo packages', () => {
+        const repoHome = path.join(tmp, 'repo-catalog-home');
+        const repoProfile = path.join(repoHome, 'profiles', 'repop');
+        write(path.join(repoProfile, 'node_modules', 'demo-pkg', 'package.json'), JSON.stringify({ name: 'demo-pkg', repository: { type: 'git', url: 'git+https://github.com/Owner/Demo.git' } }));
+        write(path.join(repoProfile, 'node_modules', 'homepage-pkg', 'package.json'), JSON.stringify({ name: 'homepage-pkg', homepage: 'https://github.com/Owner/Homepage' }));
+        write(path.join(repoProfile, 'node_modules', 'mono-a', 'package.json'), JSON.stringify({ name: 'mono-a', repository: { type: 'git', url: 'https://github.com/Owner/Mono.git' } }));
+        write(path.join(repoProfile, 'node_modules', 'mono-b', 'package.json'), JSON.stringify({ name: 'mono-b', repository: { type: 'git', url: 'https://github.com/Owner/Mono.git' } }));
+        write(path.join(repoProfile, 'node_modules', '@a/foo', 'package.json'), JSON.stringify({ name: '@a/foo', repository: { type: 'git', url: 'https://github.com/Owner/Foo.git', directory: 'packages/foo' } }));
+        const catalog = buildTargetCatalog({ inventory: [{ name: 'demo-pkg' }, { name: 'homepage-pkg' }, { name: 'mono-a' }, { name: 'mono-b' }, { name: '@a/foo' }], profileDir: repoProfile, home: repoHome });
+        const byId = Object.fromEntries(catalog.map((entry) => [entry.targetId, entry]));
+        assert.equal(byId['pkg:demo-pkg'].repo, 'owner/demo');
+        assert.equal(byId['pkg:homepage-pkg'].repo, null);
+        assert.equal(byId['pkg:mono-a'].repo, null);
+        assert.equal(byId['pkg:mono-b'].repo, null);
+        assert.equal(byId['pkg:@a/foo'].repo, null);
+    });
+
+    await test('backfill action returns fallback commands without executing any plugin tool', async () => {
+        const bfHome = path.join(tmp, 'backfill-home');
+        const bfProfile = path.join(bfHome, 'profiles', 'testp');
+        write(path.join(bfProfile, 'package.json'), JSON.stringify({ name: 'p', dependencies: { 'dsh-score': '0.2.41', 'demo-plugin': '1.0.0' } }));
+        write(path.join(bfProfile, 'node_modules', 'dsh-score', 'package.json'), JSON.stringify({ name: 'dsh-score', version: '0.2.41' }));
+        write(path.join(bfProfile, 'node_modules', 'demo-plugin', 'package.json'), JSON.stringify({ name: 'demo-plugin', version: '1.0.0', repository: { type: 'git', url: 'https://github.com/Owner/Demo.git' } }));
+        const manager = {
+            async listBundles() { return [
+                { name: 'dsh-score', version: '0.2.41', enabled: true, installed: true, availability: 'profile', rows: [] },
+                { name: 'demo-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', rows: [] },
+            ]; },
+            async listVersions() { return []; },
+        };
+        let scoreExecuteCalls = 0;
+        const scoreTools = new Map(['score', 'score_report', 'score_badge'].map((name) => [name, { execute: async () => { scoreExecuteCalls += 1; throw new Error('must not execute'); } }]));
+        const serviceProbe = (serviceName) => (serviceName === 'tools' ? { get: (toolName) => scoreTools.get(toolName) } : undefined);
+        const state = createConfigState({ profile: 'testp', watchedPlugins: ['dsh-score'], updateCheckTtlSeconds: 0 }, { DSH_HOME: bfHome });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: bfHome, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 }, serviceProbe });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const overviewRoute = registrations.find((entry) => entry.path === '/security-officer/api/overview');
+        const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+
+        const overviewRes = makeResponse();
+        await overviewRoute.handler({ method: 'GET' }, overviewRes);
+        const overview = JSON.parse(overviewRes.body);
+        const ids = overview.actions.map((action) => action.id);
+        assert.ok(ids.includes('backfill'));
+        assert.equal(ids.indexOf('backfill'), ids.indexOf('scan') + 1);
+        const descriptor = overview.actions.find((action) => action.id === 'backfill');
+        assert.deepEqual(descriptor.label, { zh: '补全安全信息', en: 'Backfill security info' });
+        assert.equal(descriptor.availability, 'ready');
+        assert.deepEqual(descriptor.fallbackCommands, ['/score owner/demo']);
+        assert.equal(descriptor.rpc, '/security-officer/api/action');
+        assert.equal(overview.checks.targetCatalog.find((entry) => entry.targetId === 'pkg:demo-plugin').repo, 'owner/demo');
+
+        const postRes = makeResponse();
+        const postReq = Readable.from([Buffer.from(JSON.stringify({ actionId: 'backfill' }))]);
+        postReq.method = 'POST';
+        await actionRoute.handler(postReq, postRes);
+        const body = JSON.parse(postRes.body);
+        assert.equal(postRes.statusCode, 200);
+        assert.equal(body.ok, true);
+        assert.equal(body.status, 'completed');
+        assert.equal(body.summary.kind, 'backfill');
+        assert.deepEqual(body.summary.commands, ['/score owner/demo']);
+        assert.equal(body.summary.targets[0].repo, 'owner/demo');
+        assert.deepEqual(body.summary.targets[0].missingDimensions, ['install', 'maintenance', 'documentation', 'security', 'compliance']);
+        assert.equal(scoreExecuteCalls, 0);
+
+        const offState = createConfigState({ profile: 'testp', watchedPlugins: ['dsh-score'], updateCheckTtlSeconds: 0, backfillEnabled: false }, { DSH_HOME: bfHome });
+        const offActions = createDashboardActions({ state: offState, getPluginManager: () => manager, env: { DSH_HOME: bfHome, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 }, serviceProbe });
+        const offOverview = await offActions.overview();
+        const offDescriptor = offOverview.actions.find((action) => action.id === 'backfill');
+        assert.equal(offDescriptor.availability, 'disabled');
+        assert.equal(offDescriptor.disabledIssue.code, 'E_BACKFILL_DISABLED');
+        assert.deepEqual(offDescriptor.fallbackCommands, []);
+        assert.equal(scoreExecuteCalls, 0);
+    });
+
+    await test('backfill action submits /score through the host command channel for a live session', async () => {
+        const bcHome = path.join(tmp, 'backfill-command-home');
+        const bcProfile = path.join(bcHome, 'profiles', 'testp');
+        write(path.join(bcProfile, 'package.json'), JSON.stringify({ name: 'p', dependencies: { 'dsh-score': '0.2.41', 'demo-plugin': '1.0.0' } }));
+        write(path.join(bcProfile, 'node_modules', 'dsh-score', 'package.json'), JSON.stringify({ name: 'dsh-score', version: '0.2.41' }));
+        write(path.join(bcProfile, 'node_modules', 'demo-plugin', 'package.json'), JSON.stringify({ name: 'demo-plugin', version: '1.0.0', repository: { type: 'git', url: 'https://github.com/Owner/Demo.git' } }));
+        const manager = {
+            async listBundles() { return [
+                { name: 'dsh-score', version: '0.2.41', enabled: true, installed: true, availability: 'profile', rows: [] },
+                { name: 'demo-plugin', version: '1.0.0', enabled: true, installed: true, availability: 'profile', rows: [] },
+            ]; },
+            async listVersions() { return []; },
+        };
+        let scoreExecuteCalls = 0;
+        const scoreTools = new Map(['score', 'score_report', 'score_badge'].map((name) => [name, { execute: async () => { scoreExecuteCalls += 1; throw new Error('must not execute'); } }]));
+        const serviceProbe = (serviceName) => (serviceName === 'tools' ? { get: (toolName) => scoreTools.get(toolName) } : undefined);
+        const agent = { id: 'sess-1', session: {} };
+        const calls = [];
+        const commands = {
+            find(targetAgent, name) { return targetAgent === agent && name === 'score' ? { name: 'score' } : undefined; },
+            async execute(targetAgent, line, attachments, signal) { calls.push({ agent: targetAgent, line, attachments, signal }); return { commandId: 'cmd-1', result: { kind: 'success', text: 'Started background scoring job job-1 for 1 target(s).' } }; },
+        };
+        const agents = new Map([['sess-1', agent]]);
+        const state = createConfigState({ profile: 'testp', watchedPlugins: ['dsh-score'], updateCheckTtlSeconds: 0 }, { DSH_HOME: bcHome });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: bcHome, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 }, serviceProbe, getAgents: () => agents, getCommands: () => commands });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const post = async (params) => {
+            const res = makeResponse();
+            const req = Readable.from([Buffer.from(JSON.stringify({ actionId: 'backfill', params }))]);
+            req.method = 'POST';
+            await actionRoute.handler(req, res);
+            return { status: res.statusCode, body: JSON.parse(res.body) };
+        };
+        const sent = await post({ sessionId: 'sess-1' });
+        assert.equal(sent.status, 200);
+        assert.equal(sent.body.ok, true);
+        assert.equal(sent.body.status, 'completed');
+        assert.equal(sent.body.summary.mode, 'command');
+        assert.equal(sent.body.summary.command, '/score owner/demo');
+        assert.equal(sent.body.summary.count, 1);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].agent, agent);
+        assert.equal(calls[0].line, '/score owner/demo');
+        assert.deepEqual(calls[0].attachments, []);
+        assert.ok(calls[0].signal);
+        assert.equal(scoreExecuteCalls, 0);
+
+        const missingSession = await post({ sessionId: 'missing' });
+        assert.equal(missingSession.body.ok, false);
+        assert.equal(missingSession.body.summary.mode, 'command');
+        assert.equal(missingSession.body.issues[0].code, 'E_BACKFILL_SESSION_UNAVAILABLE');
+        assert.equal(calls.length, 1);
+
+        const noCommandActions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: bcHome, DSH_PROFILE: 'testp' }, scanState: { scan: null, checkedAt: 0 }, serviceProbe, getAgents: () => agents, getCommands: () => ({ find: () => undefined, execute: commands.execute }) });
+        const noCommandResult = await noCommandActions.backfill({ sessionId: 'sess-1' });
+        assert.equal(noCommandResult.ok, false);
+        assert.equal(noCommandResult.issues[0].code, 'E_BACKFILL_COMMAND_MISSING');
+        assert.equal(scoreExecuteCalls, 0);
+    });
 
 } finally {
     for (const [key, value] of Object.entries(savedEnv)) {

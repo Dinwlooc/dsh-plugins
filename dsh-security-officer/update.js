@@ -3,11 +3,11 @@
 // scan -> update -> unified checks and never calls a package manager directly.
 import fs from 'node:fs';
 import path from 'node:path';
-import { collectAudit, resolveProfile, resolvePackageDir, scanPrivacy } from './audit.js';
+import { resolveProfile } from './profile-paths.js';
 import { MESSAGES } from './messages.js';
-import { computeRisk, riskLevelForCategory } from './risk.js';
 import { describeIntegration, collectIntegrationSignals, buildFiveDimensionSummary, mergeTrustAudit, INTEGRATION_ADAPTERS } from './integrations.js';
-import { redactSecrets, collectOfficerPatches, createOfficerPatchesSection } from './lib/officer-kit/index.js';
+import { buildTargetCatalog } from './integrations/target-catalog.js';
+import { collectOfficerPatches, createOfficerPatchesSection } from './lib/officer-kit/index.js';
 import { officerErrorIssue, hostUnavailableIssue, mergeIssues, collectChecksIssues } from './issues.js';
 
 export const UPDATE_TOOL_SCHEMA = 'dsh-security-officer/security-update@1';
@@ -137,19 +137,6 @@ function classifySource(bundle) {
 function managerOf(manager) {
     if (!manager || typeof manager !== 'object') return null;
     return manager;
-}
-
-function localPluginDir(bundle, item, resolvedProfile) {
-    const source = bundle && typeof bundle.source === 'string' ? bundle.source : '';
-    const match = source.match(/(?:^|[@:])(?:link|file|workspace):(.+)$/);
-    if (match) {
-        const candidate = path.resolve(match[1].trim());
-        if (fs.existsSync(candidate)) return candidate;
-    }
-    if (item && item.name && resolvedProfile && resolvedProfile.home && resolvedProfile.dir) {
-        return resolvePackageDir(resolvedProfile.home, resolvedProfile.dir, item.name);
-    }
-    return null;
 }
 
 export async function scanUpdates(pluginManager, options = {}) {
@@ -306,26 +293,168 @@ export async function applyUpdates(pluginManager, scan) {
     return { ...base, ok: true, updates, summary };
 }
 
+function sentinelCategoryId(ruleId) {
+    const id = String(ruleId || '');
+    if (id === 'local-test-string') return 'local-test';
+    if (id === 'local-secret-string') return 'local-secret';
+    const prefix = id.split('-')[0];
+    return ['admission', 'release', 'adaptation', 'license', 'local'].includes(prefix) ? prefix : 'sentinel';
+}
+
+/** Express linked open-source sentinel reports in the existing capability-findings shape. */
+function sentinelCapabilitiesFromIntegration(item) {
+    const data = item && item.data;
+    const entries = data && data.available && Array.isArray(data.entries) ? data.entries : [];
+    const groups = new Map();
+    for (const entry of entries) {
+        const root = entry && typeof entry.root === 'string' ? entry.root : '';
+        for (const finding of Array.isArray(entry && entry.findings) ? entry.findings : []) {
+            if (!finding || typeof finding !== 'object') continue;
+            const packageName = typeof finding.package === 'string' && finding.package !== ''
+                ? finding.package
+                : (root || 'unknown');
+            let group = groups.get(packageName);
+            if (!group) {
+                group = { name: packageName, version: null, dir: root, categories: new Map() };
+                groups.set(packageName, group);
+            }
+            const categoryId = sentinelCategoryId(finding.ruleId);
+            let category = group.categories.get(categoryId);
+            if (!category) {
+                category = { id: categoryId, label: categoryId, files: new Set(), matches: [], risk: 'low', tone: null, audience: null };
+                group.categories.set(categoryId, category);
+            }
+            if (finding.severity === 'error') category.risk = 'high';
+            if (typeof finding.tone === 'string') {
+                const rank = (tone) => (tone === 'red' || tone === 'purple' ? 2 : 1);
+                if (!category.tone || rank(finding.tone) > rank(category.tone)) category.tone = finding.tone;
+            }
+            if (typeof finding.audience === 'string') {
+                if (!category.audience || finding.audience === 'user') category.audience = finding.audience;
+            }
+            const file = typeof finding.file === 'string' && finding.file !== '' ? finding.file : packageName;
+            category.files.add(file);
+            category.matches.push({
+                file,
+                line: typeof finding.line === 'number' ? finding.line : null,
+                column: null,
+                snippet: typeof finding.message === 'string' ? finding.message : '',
+            });
+        }
+    }
+    const findings = [...groups.values()].map((group) => ({
+        name: group.name,
+        version: group.version,
+        dir: group.dir,
+        categories: [...group.categories.values()].map((category) => {
+            const localCategory = category.id.startsWith('local');
+            const developerCategory = localCategory || ['release', 'adaptation', 'license'].includes(category.id);
+            const fallbackTone = localCategory
+                ? (category.id === 'local-secret' ? 'purple' : 'blue')
+                : (developerCategory ? (category.risk === 'high' ? 'purple' : 'blue') : (category.risk === 'high' ? 'red' : 'yellow'));
+            return {
+                id: category.id,
+                label: category.label,
+                files: [...category.files],
+                matches: category.matches,
+                risk: category.risk,
+                tone: category.tone || fallbackTone,
+                audience: category.audience || (developerCategory ? 'developer' : 'user'),
+            };
+        }),
+    }));
+    const summary = {
+        plugins: data && data.summary && Number.isFinite(data.summary.plugins) ? data.summary.plugins : 0,
+        scannedFiles: entries.length,
+        categories: {},
+    };
+    return {
+        summary,
+        scannedPlugins: [...new Set(findings.map((finding) => finding.name))],
+        findings,
+        warnings: data && typeof data.reason === 'string' && data.reason !== '' ? [data.reason] : [],
+        sentinel: {
+            available: Boolean(data && data.available),
+            source: data && typeof data.source === 'string' ? data.source : 'none',
+            summary: data && data.summary ? data.summary : null,
+        },
+    };
+}
+
+function capabilityRiskWeight(category) {
+    if (category.id === 'shell') return 6;
+    if (category.id === 'eval') return 8;
+    if (category.risk === 'high') return 4;
+    if (category.risk === 'medium') return 2;
+    return 1;
+}
+
+function capabilityRiskBand(category) {
+    if (category.id === 'shell' || category.id === 'eval') return 'high';
+    return category.risk === 'high' || category.risk === 'medium' ? 'high' : 'low';
+}
+
+function sentinelRiskFromCapabilities(capabilities, hostErrors = []) {
+    const external = { low: 0, high: 0, lowCategories: 0, highCategories: 0, categories: {} };
+    const local = { low: 0, high: 0, lowCategories: 0, highCategories: 0, categories: {} };
+    let developerAdvice = 0;
+    for (const finding of Array.isArray(capabilities && capabilities.findings) ? capabilities.findings : []) {
+        for (const category of Array.isArray(finding.categories) ? finding.categories : []) {
+            if (!category || typeof category.id !== 'string') continue;
+            const developer = category.audience === 'developer';
+            if (developer) developerAdvice += 1;
+            const bucket = developer ? local : external;
+            const band = capabilityRiskBand(category);
+            const weight = capabilityRiskWeight(category);
+            bucket[band] += weight;
+            if (band === 'high') bucket.highCategories += 1;
+            else bucket.lowCategories += 1;
+            bucket.categories[category.id] = (bucket.categories[category.id] || 0) + 1;
+        }
+    }
+    const hostErrorCount = Array.isArray(hostErrors) ? hostErrors.length : 0;
+    const mergeCategories = (a, b) => {
+        const out = { ...a };
+        for (const [id, count] of Object.entries(b)) out[id] = (out[id] || 0) + count;
+        return out;
+    };
+    const scopeOf = (source, hostCount) => {
+        const high = source.high + hostCount * 8;
+        return {
+            low: source.low,
+            high,
+            total: source.low + high,
+            lowCategories: source.lowCategories,
+            highCategories: source.highCategories,
+            hostErrors: hostCount,
+            categories: { ...source.categories },
+        };
+    };
+    const scopes = {
+        total: scopeOf({ low: external.low + local.low, high: external.high + local.high, lowCategories: external.lowCategories + local.lowCategories, highCategories: external.highCategories + local.highCategories, categories: mergeCategories(external.categories, local.categories) }, hostErrorCount),
+        external: scopeOf(external, hostErrorCount),
+        local: scopeOf(local, 0),
+    };
+    const lowScore = scopes.total.low;
+    const highScore = scopes.total.high;
+    const zeroNetwork = { local: 0, intranet: 0, common: 0, update: 0, remote: 0, unknown: 0 };
+    return {
+        schema: 'dsh-security-officer/risk@2',
+        scope: 'total',
+        low: { score: lowScore, counts: { fs: scopes.total.lowCategories, env: 0, network: { ...zeroNetwork } } },
+        high: { score: highScore, counts: { shell: 0, eval: 0, network: { remote: 0, unknown: 0 }, hostErrors: hostErrorCount } },
+        total: scopes.total.total,
+        scopes,
+        counts: { fs: scopes.total.lowCategories, env: 0, shell: 0, eval: 0, network: { ...zeroNetwork } },
+        developerAdvice,
+        hostErrors: hostErrorCount,
+        weights: null,
+        source: 'open-source-sentinel',
+    };
+}
+
 export async function unifiedChecks({ pluginManager, config = {}, env = process.env, now = new Date(), runtimeProvider, updateScan, serviceProbe } = {}) {
     const capturedAt = now.toISOString();
-    const audit = collectAudit({ config, env, now });
-    const findings = audit.plugins
-        .filter((plugin) => plugin.categories.length > 0)
-        .map((plugin) => ({
-            name: plugin.name,
-            version: plugin.version,
-            dir: plugin.dir,
-            categories: plugin.categories.map((category) => ({
-                ...category,
-                risk: riskLevelForCategory(category, plugin.dir, config.riskWeights),
-            })),
-        }));
-    const capabilities = {
-        summary: audit.summary,
-        scannedPlugins: audit.plugins.map((plugin) => plugin.name),
-        findings,
-        warnings: audit.warnings,
-    };
     const updateAvailability = new Map();
     if (updateScan && Array.isArray(updateScan.bundles)) {
         for (const row of updateScan.bundles) {
@@ -424,63 +553,29 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
         integrations.push(buildPatchIntegrationItem(adapter, record, inventory));
     }
     const signals = collectIntegrationSignals({ integrations, inventory, capturedAt });
-    const fiveDimensions = buildFiveDimensionSummary(integrations, capturedAt);
+    const targetCatalog = buildTargetCatalog({ inventory, profileDir: resolvedProfile ? resolvedProfile.dir : null, home: resolvedProfile ? resolvedProfile.home : null });
+    const fiveDimensions = buildFiveDimensionSummary(integrations, capturedAt, targetCatalog);
+    const sentinelIntegration = integrations.find((item) => item && item.adapter && item.adapter.capability === 'open-source');
+    const capabilities = sentinelCapabilitiesFromIntegration(sentinelIntegration);
+    const findings = capabilities.findings;
     const trustIntegration = integrations.find((item) => item && item.adapter && item.adapter.capability === 'trust' && item.data);
     const trustAudit = mergeTrustAudit(findings, trustIntegration ? trustIntegration.data : null);
     const capabilitiesOut = { ...capabilities, trustAudit };
     const decisions = signals.decisions;
     const anomalies = signals.anomalies;
-    // Local privacy findings stay independent from Airlock's anomalies signal: they are
-    // normalized into their own redacted privacy signals and DiagnosticIssues. Confirmed
-    // test strings go to testSignals, and unconfirmed secrets in test directories go to
-    // testUnverifiedSignals so they get an independent review alert.
-    const privacySignals = [];
-    const privacyTestUnverifiedSignals = [];
-    const privacyTestSignals = [];
-    for (const item of inventory) {
-        if (item.sourceKind !== 'local' || item.installed !== true) continue;
-        const bundle = bundleList.find((entry) => entry && entry.name === item.name);
-        const dir = localPluginDir(bundle, item, resolvedProfile);
-        if (!dir) continue;
-        let scan;
-        try { scan = scanPrivacy(dir, config); } catch { continue; }
-        if (!scan || ((!Array.isArray(scan.findings) || scan.findings.length === 0) && (!Array.isArray(scan.testUnverifiedFindings) || scan.testUnverifiedFindings.length === 0) && (!Array.isArray(scan.testFindings) || scan.testFindings.length === 0))) continue;
-        const normalizeFinding = (hit) => ({
-            file: hit.file,
-            line: hit.line,
-            column: hit.column,
-            type: hit.type,
-            label: hit.label,
-            snippet: redactSecrets(hit.snippet, 160),
-        });
-        const findingsSafe = Array.isArray(scan.findings) ? scan.findings.slice(0, 24).map(normalizeFinding) : [];
-        const testUnverifiedFindingsSafe = Array.isArray(scan.testUnverifiedFindings) ? scan.testUnverifiedFindings.slice(0, 24).map(normalizeFinding) : [];
-        const testFindingsSafe = Array.isArray(scan.testFindings) ? scan.testFindings.slice(0, 24).map(normalizeFinding) : [];
-        const baseSignal = {
-            schema: 'dsh-security-officer/privacy-signal@1',
-            packageName: item.name,
-            version: item.version || null,
-            enabled: item.enabled === true,
-            detectedAt: capturedAt,
-            truncated: scan.truncated === true,
-        };
-        if (findingsSafe.length > 0) privacySignals.push({ ...baseSignal, findings: findingsSafe });
-        if (testUnverifiedFindingsSafe.length > 0) privacyTestUnverifiedSignals.push({ ...baseSignal, findings: testUnverifiedFindingsSafe });
-        if (testFindingsSafe.length > 0) privacyTestSignals.push({ ...baseSignal, findings: testFindingsSafe });
-    }
     const privacy = {
         schema: 'dsh-security-officer/privacy@1',
         capturedAt,
-        signals: privacySignals,
-        testUnverifiedSignals: privacyTestUnverifiedSignals,
-        testSignals: privacyTestSignals,
+        signals: [],
+        testUnverifiedSignals: [],
+        testSignals: [],
     };
-    const ok = audit.ok === true && host.ok === true;
-    const risk = computeRisk({ findings, errors: host.errors, weights: config.riskWeights });
-    const baseIssues = collectChecksIssues({ audit, host, integrations, anomalies, runtime, privacy: privacySignals, privacyTestUnverified: privacyTestUnverifiedSignals, capturedAt });
+    const ok = host.ok === true;
+    const risk = sentinelRiskFromCapabilities({ ...capabilitiesOut, findings: trustAudit.findings || findings }, host.errors);
+    const baseIssues = collectChecksIssues({ host, integrations, anomalies, runtime, capturedAt });
     const patchIssues = Array.isArray(patchCollection.issues) ? patchCollection.issues : [];
     const issues = mergeIssues(baseIssues, patchIssues);
-    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities: capabilitiesOut, host, integrations, fiveDimensions, inventory, runtime, risk, decisions, anomalies, privacy, patches: patchCollection, patchSection, issues };
+    return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities: capabilitiesOut, host, integrations, fiveDimensions, inventory, targetCatalog, runtime, risk, decisions, anomalies, privacy, patches: patchCollection, patchSection, issues };
 }
 
 export async function runSecurityUpdate({ action = 'scan', pluginManager, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe } = {}) {

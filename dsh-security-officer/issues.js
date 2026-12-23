@@ -153,52 +153,6 @@ export function anomalyIssue(anomaly, capturedAt) {
     });
 }
 
-/** Local hardcoded secret finding; snippet is already redacted by scanPrivacy, never raw text. */
-export function privacyIssue(signal, finding, capturedAt) {
-    const packageName = signal && typeof signal.packageName === 'string' ? signal.packageName : 'unknown';
-    const file = finding && typeof finding.file === 'string' ? finding.file : '';
-    const line = finding && Number.isFinite(finding.line) ? finding.line : 0;
-    const type = finding && typeof finding.type === 'string' ? finding.type : 'secret';
-    const label = finding && typeof finding.label === 'string' ? finding.label : type;
-    const snippet = safeText(finding && finding.snippet ? finding.snippet : '', 160);
-    return issue({
-        code: 'E_PRIVACY_SECRET_FOUND',
-        severity: 'warn',
-        layer: 'officer',
-        capturedAt,
-        user: {
-            title: { zh: '本地隐私密钥发现', en: 'Local privacy secret finding' },
-            summary: { zh: '本地插件 ' + packageName + ' 的源码中检出疑似硬编码密钥（' + label + '，' + file + ':' + line + '）。', en: 'A hardcoded secret-like value (' + label + ') was found in local plugin ' + packageName + ' at ' + file + ':' + line + '.' },
-            nextSteps: [],
-        },
-        developer: { channels: { privacy: file + ':' + line + ':' + String(finding && finding.column || 0) }, observed: snippet },
-        llm: { summary: 'privacy secret (' + type + ') in ' + packageName + ' at ' + file + ':' + line, facts: { packageName, file, line, column: finding && finding.column || 0, type, label } },
-    });
-}
-
-/** Secret in a test directory that is not a confirmed test string; requires review. */
-export function privacyTestUnverifiedIssue(signal, finding, capturedAt) {
-    const packageName = signal && typeof signal.packageName === 'string' ? signal.packageName : 'unknown';
-    const file = finding && typeof finding.file === 'string' ? finding.file : '';
-    const line = finding && Number.isFinite(finding.line) ? finding.line : 0;
-    const type = finding && typeof finding.type === 'string' ? finding.type : 'secret';
-    const label = finding && typeof finding.label === 'string' ? finding.label : type;
-    const snippet = safeText(finding && finding.snippet ? finding.snippet : '', 160);
-    return issue({
-        code: 'E_PRIVACY_TEST_UNVERIFIED',
-        severity: 'warn',
-        layer: 'officer',
-        capturedAt,
-        user: {
-            title: { zh: '测试目录未确认密钥', en: 'Unverified secret in test directory' },
-            summary: { zh: '本地插件 ' + packageName + ' 的测试目录中发现疑似密钥（' + label + '，' + file + ':' + line + '），尚未确认为测试串；请复核，或在该行添加 // privacy-test 标注声明为测试串。', en: 'A secret-like value (' + label + ') was found in the test directory of local plugin ' + packageName + ' at ' + file + ':' + line + '; it is not confirmed as a test string. Review it or add a // privacy-test annotation on that line to declare it as a test string.' },
-            nextSteps: [],
-        },
-        developer: { channels: { privacyTest: file + ':' + line + ':' + String(finding && finding.column || 0) }, observed: snippet },
-        llm: { summary: 'unverified test-directory secret (' + type + ') in ' + packageName + ' at ' + file + ':' + line, facts: { packageName, file, line, column: finding && finding.column || 0, type, label, tier: 'test-unverified' } },
-    });
-}
-
 /** Host runtime fibers in FAILED/error state. */
 export function runtimeIssue(entry, capturedAt) {
     const name = entry && typeof entry.name === 'string' ? entry.name : 'plugin';
@@ -218,42 +172,8 @@ export function runtimeIssue(entry, capturedAt) {
     });
 }
 
-/** Audit warnings, truncation and per-plugin truncation as info/warn issues. */
-export function auditIssues(audit, capturedAt) {
-    const out = [];
-    if (!audit || typeof audit !== 'object') return out;
-    const at = capturedAt || audit.capturedAt;
-    for (const warning of Array.isArray(audit.warnings) ? audit.warnings : []) {
-        const text = safeText(warning);
-        out.push(issue({
-            code: 'E_AUDIT_WARNING',
-            severity: 'info',
-            layer: 'officer',
-            capturedAt: at,
-            user: { title: { zh: '能力审计提示', en: 'Capability audit notice' }, summary: { zh: text, en: text }, nextSteps: [] },
-            developer: { channels: { audit: text }, observed: text },
-            llm: { summary: 'audit warning: ' + text },
-        }));
-    }
-    for (const plugin of Array.isArray(audit.plugins) ? audit.plugins : []) {
-        if (!plugin || plugin.truncated !== true) continue;
-        const name = String(plugin.name || 'unknown');
-        const text = 'audit truncated for ' + name;
-        out.push(issue({
-            code: 'E_AUDIT_TRUNCATED',
-            severity: 'info',
-            layer: 'officer',
-            capturedAt: at,
-            user: { title: { zh: '审计范围已截断', en: 'Audit truncated' }, summary: { zh: '插件 ' + name + ' 的源码扫描达到上限，结果可能不完整。', en: 'Source scanning for ' + name + ' hit a limit; results may be incomplete.' }, nextSteps: [] },
-            developer: { channels: { audit: text }, observed: text },
-            llm: { summary: text, facts: { name } },
-        }));
-    }
-    return out;
-}
-
 /** Aggregate issues for unified checks / overview / read model. */
-export function collectChecksIssues({ audit, host, integrations = [], anomalies = [], runtime, privacy = [], privacyTestUnverified = [], capturedAt } = {}) {
+export function collectChecksIssues({ host, integrations = [], anomalies = [], runtime, capturedAt } = {}) {
     const out = [];
     if (host && host.ok !== true && host.error) out.push(hostUnavailableIssue(host.error, capturedAt));
     for (const entry of host && Array.isArray(host.errors) ? host.errors : []) out.push(hostErrorIssue(entry, capturedAt));
@@ -270,13 +190,6 @@ export function collectChecksIssues({ audit, host, integrations = [], anomalies 
     if (runtime && Array.isArray(runtime.unhealthy)) {
         for (const entry of runtime.unhealthy) out.push(runtimeIssue(entry, capturedAt));
     }
-    for (const signal of privacy) {
-        for (const finding of signal && Array.isArray(signal.findings) ? signal.findings : []) out.push(privacyIssue(signal, finding, capturedAt));
-    }
-    for (const signal of privacyTestUnverified) {
-        for (const finding of signal && Array.isArray(signal.findings) ? signal.findings : []) out.push(privacyTestUnverifiedIssue(signal, finding, capturedAt));
-    }
-    if (audit) out.push(...auditIssues(audit, capturedAt));
     return normalizeIssues(out);
 }
 

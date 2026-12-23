@@ -17,9 +17,10 @@
 2.2 npm 版本徽章格式为 `[![npm](https://img.shields.io/npm/v/<package>.svg)](https://www.npmjs.com/package/<package>)`，仅用于已发布的 npm 包；`<package>` 取本包 `package.json` 的 `name`，不得引用其他仓库或包的链接。
 2.3 许可证徽章链接到本包适用的 `LICENSE` 文件：已发布包用 `[![license](https://img.shields.io/npm/l/<package>.svg)](<相对路径>)`，内部私有包与非 npm 文档用 `[![license](https://img.shields.io/github/license/<owner>/<repo>.svg)](<相对路径>)`。
 2.4 所有包 README（含内部包）必填仓库徽章，紧接许可证徽章之后；链接指向本仓库 `https://github.com/Dinwlooc/dsh-plugins`，格式为 `[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)`，不得引用其他仓库或写成空链接。
-2.5 仅当本仓库存在对应工作流文件时方可添加 CI 或发布流程徽章，其链接须指向本仓库的实际工作流路径。
-2.6 语言切换行：英文文件写 `**English** | [简体中文](README.zh-CN.md)`；中文文件写 `[English](README.md) | **简体中文**`。
-2.7 示例中的 `<owner>`、`<repo>`、`<package>` 为占位符，不得照抄其他项目的仓库或包链接。
+2.5 所有插件包、工具与根 README（含内部包）必填 DSH 插件主题徽章，紧接仓库徽章之后；链接指向 `https://github.com/topics/dsh-plugin`，格式为 `[![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue.svg)](https://github.com/topics/dsh-plugin)`，不得写成空链接或指向其他主题。
+2.6 仅当本仓库存在对应工作流文件时方可添加 CI 或发布流程徽章，其链接须指向本仓库的实际工作流路径。
+2.7 语言切换行：英文文件写 `**English** | [简体中文](README.zh-CN.md)`；中文文件写 `[English](README.md) | **简体中文**`。
+2.8 示例中的 `<owner>`、`<repo>`、`<package>` 为占位符，不得照抄其他项目的仓库或包链接。
 
 ## 3 事实口径
 
@@ -59,7 +60,7 @@ e 归属与上游：涉及上游代码、技能或模板时给出归属与许可
 
 ## 7 验收
 
-7.1 每个 README 含 `README.md` 与 `README.zh-CN.md` 两个文件，标题、徽章（npm 版本、许可证、仓库徽章按各自适用）与语言切换行符合第 2 章，正文不含 `## 中文` 或 `## English` 包装标题。
+7.1 每个 README 含 `README.md` 与 `README.zh-CN.md` 两个文件，标题、徽章（npm 版本、许可证、仓库徽章、DSH 插件主题徽章按各自适用）与语言切换行符合第 2 章，正文不含 `## 中文` 或 `## English` 包装标题。
 7.2 每个包 README 正文按第 5 章分为「面向用户」与「面向开发者」上下两章，所含必备节及顺序符合第 5 章；根 README 符合第 6 章。
 7.3 草稿中任一侧不得残留版本沿革、日期署名、已删除/已退役条目及无关插件名称。
 7.4 发布包 `package.json` 的 `files` 同时包含 `README.md` 与 `README.zh-CN.md`。

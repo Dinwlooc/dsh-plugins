@@ -79,6 +79,30 @@ export function collectAirlock(profileDir) {
     };
 }
 
+/** Contribute the install-dimension source for each scanned package report. */
+export function collectAirlockDimensionSources(item) {
+    const data = item && item.data;
+    const reports = data && Array.isArray(data.reports) ? data.reports : [];
+    const out = [];
+    for (const report of reports) {
+        if (!report || typeof report.packageName !== 'string' || report.packageName === '') continue;
+        const level = typeof report.level === 'string' ? report.level : 'unknown';
+        const status = level === 'pass' ? 'pass' : (level === 'block' ? 'fail' : (level === 'review' ? 'warn' : 'unknown'));
+        out.push({
+            provider: item.name,
+            capability: item.adapter && typeof item.adapter.capability === 'string' ? item.adapter.capability : 'airlock',
+            target: report.packageName,
+            targetHints: { packageName: report.packageName },
+            dimension: 'install',
+            status,
+            score: typeof report.score === 'number' ? report.score : null,
+            grade: level,
+            observedAt: typeof report.checkedAt === 'string' ? report.checkedAt : null,
+        });
+    }
+    return out;
+}
+
 /** Normalize Airlock reports into provider-neutral decision/anomaly entries. */
 export function collectAirlockSignals(item, context = {}) {
     const decisions = [];

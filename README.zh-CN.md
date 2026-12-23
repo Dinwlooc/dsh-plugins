@@ -2,6 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
+[![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue.svg)](https://github.com/topics/dsh-plugin)
 
 [English](README.md) | **简体中文**
 
@@ -104,6 +105,10 @@ node test/version-declarations.test.mjs     # RESULT version-declarations: pass=
 ### 发布
 
 见 [docs/publishing.md](docs/publishing.md)。
+
+### 社区与参与
+
+本项目由业余维护者利用不固定的时间维护，不保证 Issue 或 PR 立即得到处理，也不设固定响应时限或路线图，但仍欢迎提交 Issue 与 Pull Request。参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)，求助与支持见 [SUPPORT.md](SUPPORT.md)，行为准则见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)，安全报告见 [SECURITY.md](SECURITY.md)。
 
 ### 许可证
 

@@ -1,5 +1,6 @@
 // Web routes for the Security Officer conversation-view panel and the open read-only data channel.
 import { unifiedChecks, runSecurityUpdate, scanUpdates } from './update.js';
+import { evaluateBackfill } from './backfill.js';
 import { INTEGRATION_ADAPTERS } from './integrations.js';
 import { buildReleaseNotes } from './release-notes.js';
 import {
@@ -26,7 +27,7 @@ import { MESSAGES } from './messages.js';
 export const OFFICER_ID = 'security-officer';
 export const OFFICER_PACKAGE_NAME = '@dinwlooc/dsh-security-officer';
 const CHANGELOG_FILE = new URL('./changelog.json', import.meta.url);
-export const OFFICER_VERSION = '0.3.0';
+export const OFFICER_VERSION = '0.4.0';
 export const OFFICER_DISPLAY_NAME = 'Security Officer';
 export const OFFICER_CAPABILITIES = Object.freeze([
     'security.checks',
@@ -34,14 +35,14 @@ export const OFFICER_CAPABILITIES = Object.freeze([
     'security.integrations',
     'security.inventory',
     'security.risks',
-    'security.privacy',
     'officer.changelog',
     'officer.patches',
 ]);
 
-function buildDashboardActions({ manager, capturedAt }) {
+function buildDashboardActions({ manager, capturedAt, checks, config }) {
     const managerReady = Boolean(manager && typeof manager.listBundles === 'function');
     const disabledIssue = managerReady ? undefined : hostUnavailableIssue(MESSAGES.pluginManagerUnavailable, capturedAt);
+    const backfill = evaluateBackfill({ checks, config, managerReady, capturedAt });
     return [
         createActionDescriptor({
             id: 'refresh', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default', availability: 'ready',
@@ -55,6 +56,14 @@ function buildDashboardActions({ manager, capturedAt }) {
             availability: managerReady ? 'ready' : 'disabled', disabledIssue,
             label: { zh: '扫描更新', en: 'Scan updates' },
             description: { zh: '经宿主插件管理器列出可更新的兼容版本', en: 'List newer compatible versions through the host plugin manager' },
+        }),
+        createActionDescriptor({
+            id: 'backfill', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default',
+            rpc: '/security-officer/api/action',
+            availability: backfill.availability, disabledIssue: backfill.disabledIssue,
+            label: { zh: '补全安全信息', en: 'Backfill security info' },
+            description: { zh: '只读筛选缺少五维信息的已安装插件；在会话视图中经宿主命令通道发送 /score 命令，主面板仅给出回退命令，不直接调用插件工具', en: 'Read-only: list installed plugins with five-dimension gaps; in a conversation view submits /score through the host command channel, while the main panel only offers fallback commands; never invokes plugin tools directly' },
+            fallbackCommands: backfill.plan.commands,
         }),
         createActionDescriptor({
             id: 'check', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'default', availability: 'ready',
@@ -86,13 +95,6 @@ function buildReadModel(current) {
     const allIssues = mergeIssues(Array.isArray(current.issues) ? current.issues : [], changelog.issues);
     const hostIssues = allIssues.filter((item) => item.layer === 'host');
     const integrationIssues = allIssues.filter((item) => item.code === 'E_INTEGRATION_MISMATCH' || item.code === 'E_INTEGRATION_ANOMALY' || item.code === 'E_INTEGRATION_CLI_MISSING');
-    const privacyIssues = allIssues.filter((item) => item.code === 'E_PRIVACY_SECRET_FOUND' || item.code === 'E_PRIVACY_TEST_UNVERIFIED');
-    const privacySignals = checks.privacy && Array.isArray(checks.privacy.signals) ? checks.privacy.signals : [];
-    const privacyTestUnverifiedSignals = checks.privacy && Array.isArray(checks.privacy.testUnverifiedSignals) ? checks.privacy.testUnverifiedSignals : [];
-    const privacyTestSignals = checks.privacy && Array.isArray(checks.privacy.testSignals) ? checks.privacy.testSignals : [];
-    const privacyFindingCount = privacySignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
-    const privacyTestUnverifiedFindingCount = privacyTestUnverifiedSignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
-    const privacyTestFindingCount = privacyTestSignals.reduce((sum, signal) => sum + (Array.isArray(signal.findings) ? signal.findings.length : 0), 0);
     const observedAt = typeof checks.capturedAt === 'string' ? checks.capturedAt : current.capturedAt;
     const source = 'security-officer';
     const patchSection = checks.patchSection && typeof checks.patchSection === 'object'
@@ -141,14 +143,6 @@ function buildReadModel(current) {
             summary: checks.risk ? { total: checks.risk.total, low: checks.risk.low ? checks.risk.low.score : 0, high: checks.risk.high ? checks.risk.high.score : 0 } : null,
             issues: [],
         }),
-        'security.privacy': createSection({
-            schema: 'dsh-security-officer/security.privacy@1',
-            status: privacyFindingCount === 0 && privacyTestUnverifiedFindingCount === 0 ? 'ok' : 'degraded',
-            observedAt, stale: false, source,
-            data: checks.privacy || { schema: 'dsh-security-officer/privacy@1', capturedAt: observedAt, signals: [] },
-            summary: { packages: privacySignals.length, findings: privacyFindingCount, testUnverifiedPackages: privacyTestUnverifiedSignals.length, testUnverifiedFindings: privacyTestUnverifiedFindingCount, testPackages: privacyTestSignals.length, testFindings: privacyTestFindingCount },
-            issues: privacyIssues,
-        }),
         'officer.changelog': changelog.section,
         'officer.patches': patchSection,
     };
@@ -165,7 +159,7 @@ function buildReadModel(current) {
     });
 }
 
-export function createDashboardActions({ state, getPluginManager, runtimeProvider, env = process.env, envProvider, scanState, serviceProbe }) {
+export function createDashboardActions({ state, getPluginManager, runtimeProvider, env = process.env, envProvider, scanState, serviceProbe, getAgents, getCommands }) {
     const resolveEnv = () => (typeof envProvider === 'function' ? envProvider() : env);
     let lastUpdate = null;
     const hub = createSseHub({ eventName: 'overview' });
@@ -202,7 +196,7 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
         kickVersionScan(manager);
         const checks = await unifiedChecks({ pluginManager: manager, config: state.config, env: resolveEnv(), runtimeProvider, updateScan: scanState ? scanState.scan : undefined, serviceProbe });
         const capturedAt = new Date().toISOString();
-        const actions = buildDashboardActions({ manager, capturedAt });
+        const actions = buildDashboardActions({ manager, capturedAt, checks, config: state.config });
         const issues = mergeIssues(checks.issues);
         return {
             ok: checks.ok,
@@ -243,6 +237,53 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
         broadcast();
         return result;
     }
+    async function backfill(params = {}) {
+        const manager = getPluginManager();
+        const checks = await unifiedChecks({ pluginManager: manager, config: state.config, env: resolveEnv(), runtimeProvider, updateScan: scanState ? scanState.scan : undefined, serviceProbe });
+        const managerReady = Boolean(manager && typeof manager.listBundles === 'function');
+        const evaluated = evaluateBackfill({ checks, config: state.config, managerReady, capturedAt: checks.capturedAt });
+        const plan = evaluated.plan;
+        const base = { schema: plan.schema, capturedAt: plan.capturedAt, enabled: plan.enabled, providerReady: plan.providerReady, maxTargets: plan.maxTargets, totalGaps: plan.totalGaps, targets: plan.targets, commands: plan.commands };
+        if (evaluated.availability !== 'ready') {
+            return { ok: false, ...base, mode: 'fallback', message: { zh: '当前无法生成补全命令。', en: 'Backfill commands are not available right now.' }, issues: evaluated.issues };
+        }
+        const sessionId = params && typeof params.sessionId === 'string' && params.sessionId.trim() !== '' ? params.sessionId.trim() : '';
+        if (!sessionId) {
+            return { ok: true, ...base, mode: 'fallback', message: { zh: '已生成 ' + plan.targets.length + ' 条 /score 补全命令（共 ' + plan.totalGaps + ' 个缺口目标）。请在命令通道中逐条运行。', en: 'Generated ' + plan.targets.length + ' /score backfill command(s) for ' + plan.totalGaps + ' gap target(s). Run them in the command channel.' }, issues: [] };
+        }
+        const issueFor = (code, message, title, summary, nextSteps = []) => officerErrorIssue(message, { code, severity: 'warn', capturedAt: plan.capturedAt, user: { title, summary, nextSteps } });
+        const agents = typeof getAgents === 'function' ? getAgents() : undefined;
+        const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined;
+        if (!agent) {
+            const failure = { zh: '找不到该会话的活跃代理，未发送命令。', en: 'No live agent was found for this session; no command was sent.' };
+            return { ok: false, ...base, mode: 'command', message: failure, issues: [issueFor('E_BACKFILL_SESSION_UNAVAILABLE', MESSAGES.backfillSessionUnavailable, { zh: '会话不可用', en: 'Session unavailable' }, failure, [{ zh: '请刷新页面或从会话视图重试。', en: 'Refresh the page or retry from the conversation view.' }])] };
+        }
+        const commands = typeof getCommands === 'function' ? getCommands() : undefined;
+        if (!commands || typeof commands.execute !== 'function') {
+            const failure = { zh: '宿主命令通道不可用，未发送命令。', en: 'The host command channel is unavailable; no command was sent.' };
+            return { ok: false, ...base, mode: 'command', message: failure, issues: [issueFor('E_BACKFILL_COMMAND_UNAVAILABLE', MESSAGES.backfillCommandUnavailable, { zh: '命令通道不可用', en: 'Command channel unavailable' }, failure)] };
+        }
+        if (typeof commands.find === 'function' && commands.find(agent, 'score') === undefined) {
+            const failure = { zh: '当前会话未注册 score 命令，未发送命令。', en: 'The score command is not registered for this session; no command was sent.' };
+            return { ok: false, ...base, mode: 'command', message: failure, issues: [issueFor('E_BACKFILL_COMMAND_MISSING', MESSAGES.backfillCommandMissing, { zh: '缺少 score 命令', en: 'Score command missing' }, failure)] };
+        }
+        const line = '/score ' + plan.targets.map((target) => target.repo).join(' ');
+        try {
+            const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(15000) : undefined;
+            const execution = await commands.execute(agent, line, [], signal);
+            const result = execution && execution.result ? execution.result : null;
+            if (!result || result.kind !== 'success') {
+                const detail = result && typeof result.text === 'string' ? result.text : 'no result';
+                const text = render(MESSAGES.backfillSendFailed, { detail: String(detail).slice(0, 400) });
+                return { ok: false, ...base, mode: 'command', command: line, execution: execution ? { commandId: execution.commandId, result } : null, message: { zh: text, en: text }, issues: [issueFor('E_BACKFILL_SEND_FAILED', text, { zh: '命令发送失败', en: 'Command send failed' }, { zh: text, en: text })] };
+            }
+            return { ok: true, ...base, mode: 'command', command: line, execution: { commandId: execution.commandId, result }, message: { zh: '已通过命令通道提交：' + line + '，后台评分已启动。', en: 'Submitted through the command channel: ' + line + '; background scoring started.' }, issues: [] };
+        } catch (error) {
+            const detail = error && error.message ? error.message : String(error);
+            const text = render(MESSAGES.backfillSendFailed, { detail: String(detail).slice(0, 400) });
+            return { ok: false, ...base, mode: 'command', command: line, message: { zh: text, en: text }, issues: [issueFor('E_BACKFILL_SEND_FAILED', text, { zh: '命令发送失败', en: 'Command send failed' }, { zh: text, en: text })] };
+        }
+    }
     async function releaseNotes(options = {}) {
         return buildReleaseNotes({
             force: options.force === true,
@@ -279,7 +320,7 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
         if (result && result.ok === true) broadcast();
         return result;
     }
-    return { overview, readModel, perform, releaseNotes, changelog, patchAction, attachEventClient, closeEventClients, invalidate, broadcast };
+    return { overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, attachEventClient, closeEventClients, invalidate, broadcast };
 }
 
 export function mountRoutes(webServer, actions) {
@@ -363,7 +404,7 @@ export function mountRoutes(webServer, actions) {
         }
         const actionId = typeof body.actionId === 'string' ? body.actionId : '';
         const patchActions = ['patch-enable', 'patch-disable', 'patch-rollback'];
-        if (!['refresh', 'scan', 'check', 'full', ...patchActions].includes(actionId)) {
+        if (!['refresh', 'scan', 'check', 'full', 'backfill', ...patchActions].includes(actionId)) {
             const message = 'unknown action: ' + String(actionId);
             sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_UNKNOWN_ACTION', facts: { actionId: String(actionId) } })] });
             return;
@@ -371,6 +412,23 @@ export function mountRoutes(webServer, actions) {
         try {
             if (actionId === 'refresh') {
                 sendJson(response, 200, createActionResult({ ok: true, actionId, status: 'completed', refresh: true, summary: null, issues: [] }));
+                return;
+            }
+            if (actionId === 'backfill') {
+                const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+                const result = await actions.backfill(params);
+                const ok = Boolean(result && result.ok === true);
+                const summary = {
+                    kind: 'backfill',
+                    mode: result && typeof result.mode === 'string' ? result.mode : 'fallback',
+                    count: Array.isArray(result.targets) ? result.targets.length : 0,
+                    totalGaps: Number(result.totalGaps) || 0,
+                    targets: Array.isArray(result.targets) ? result.targets : [],
+                    commands: Array.isArray(result.commands) ? result.commands : [],
+                    command: result && typeof result.command === 'string' ? result.command : null,
+                    message: result.message || null,
+                };
+                sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary, issues: Array.isArray(result.issues) ? result.issues : [], data: result }));
                 return;
             }
             if (patchActions.includes(actionId)) {

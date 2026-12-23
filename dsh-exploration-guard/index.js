@@ -178,6 +178,7 @@ export function apply(ctx, config = {}) {
                     state.ultimatumSent = false;
                     state.ptcCalls = 0;
                     state.ptcRunBlocked = false;
+                    state.ptcBatchFirst = false;
                     state.hardReached = false;
                     state.hardAbortSent = false;
                     state.hardStep = 0;
@@ -206,6 +207,7 @@ export function apply(ctx, config = {}) {
             state.ultimatumSent = false;
             state.ptcCalls = 0;
             state.ptcRunBlocked = false;
+            state.ptcBatchFirst = false;
             state.hardReached = false;
             state.hardAbortSent = false;
             state.hardStep = 0;
@@ -286,8 +288,11 @@ export function apply(ctx, config = {}) {
                     }
                     // 一次 run_code 内统一裁决：被拦截工具全部失败或全部执行；allowAlways 永不拦截。
                     state.ptcRunBlocked = overSoft;
+                    state.ptcBatchFirst = true;
                     return undefined;
                 }
+                const firstInBatch = state.ptcBatchFirst;
+                state.ptcBatchFirst = false;
                 const advanced = isProgress(state, toolName, exec?.arguments, cfg);
                 if (state.ptcRunBlocked && !cfg.allowAlways.includes(toolName) && !advanced) {
                     state.denied += 1;
@@ -300,6 +305,8 @@ export function apply(ctx, config = {}) {
                     });
                 }
                 if (advanced) {
+                    // 只有批量首项是进度工具时才立即解锁本段；中途解锁不改变本段裁决。
+                    if (firstInBatch) state.ptcRunBlocked = false;
                     state.lastProgress = state.steps;
                     state.lastProgressCall = state.calls;
                     state.ptcCalls = 0;
@@ -477,7 +484,7 @@ function stateFor(states, agent) {
         state = {
             sessionId: undefined, steps: 0, lastProgress: 0, calls: 0, lastProgressCall: 0, completed: -1,
             completedKeys: new Set(), hasTaskList: false, denied: 0, edits: new Map(), ultimatumSent: false,
-            ptcCalls: 0, ptcRunBlocked: false, hardReached: false, hardAbortSent: false,
+            ptcCalls: 0, ptcRunBlocked: false, ptcBatchFirst: false, hardReached: false, hardAbortSent: false,
             hardStep: 0, loopSteps: 0, hardRetries: 0,
         };
         states.set(agent, state);

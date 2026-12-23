@@ -1,131 +1,209 @@
-// Provider-neutral five-dimension summary and optional cross-check framework.
-// Primary source is the quality scorer (dsh-score); any future adapter exposing
-// data.items[].dimensions can act as a supplementary verification source without
-// changing this module or the UI.
+// Pure five-dimension aggregation core: adapters supply standard observations plus an optional
+// target catalog; this module never imports an adapter or knows plugin-specific names.
 export const SCORE_DIMENSION_IDS = Object.freeze(['install', 'maintenance', 'documentation', 'security', 'compliance']);
+const DIMENSION_ID_SET = new Set(SCORE_DIMENSION_IDS);
 
 function normalizeTargetKey(value) {
     return String(value || '')
         .trim()
         .toLowerCase()
+        .replace(/^npm:/, '')
         .replace(/^github:/, '')
-        .replace(/^git\+https?:\/\//, '')
-        .replace(/^https?:\/\/github\.com\//, '')
+        .replace(/^git\+/, '')
+        .replace(/^git@github\.com:/, '')
+        .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//, '')
         .replace(/\.git$/, '')
         .replace(/^\/+|\/+$/g, '');
 }
 
-function normalizeScoreDimensions(dimensions) {
-    const out = {};
-    for (const id of SCORE_DIMENSION_IDS) {
-        const item = dimensions && typeof dimensions === 'object' ? dimensions[id] : null;
-        out[id] = item && typeof item === 'object'
-            ? { status: typeof item.status === 'string' ? item.status : 'unknown', score: typeof item.score === 'number' ? item.score : null }
-            : { status: 'no-evidence', score: null };
-    }
-    return out;
+function normalizeVerdict(status) {
+    const text = String(status || '').trim().toLowerCase();
+    if (text === 'pass' || text === 'ok' || text === 'clean') return 'pass';
+    if (text === 'warn' || text === 'warning' || text === 'partial' || text === 'review') return 'warn';
+    if (text === 'fail' || text === 'failed' || text === 'error' || text === 'block' || text === 'blocked' || text === 'fail-fast' || text === 'install-fail') return 'fail';
+    return null;
 }
 
-function normalizeGenericDimensions(dimensions) {
-    const out = {};
-    if (!dimensions || typeof dimensions !== 'object') return out;
-    for (const [id, item] of Object.entries(dimensions)) {
-        if (!item || typeof item !== 'object') continue;
-        const status = typeof item.status === 'string' ? item.status : (typeof item.result === 'string' ? item.result : 'unknown');
-        out[id] = {
-            status,
-            result: typeof item.result === 'string' ? item.result : status,
-            score: typeof item.score === 'number' ? item.score : null,
-        };
-    }
-    return out;
+function orderedDimensionIds(ids) {
+    const standard = SCORE_DIMENSION_IDS.filter((id) => ids.includes(id));
+    const extra = ids.filter((id) => !DIMENSION_ID_SET.has(id)).sort((a, b) => a.localeCompare(b));
+    return [...standard, ...extra];
 }
 
-function scoreEvidenceCount(dimensions) {
-    return SCORE_DIMENSION_IDS.filter((id) => dimensions[id] && dimensions[id].status !== 'no-evidence').length;
-}
-
-function genericEvidenceCount(dimensions) {
-    return Object.values(dimensions).filter((item) => item && item.status !== 'no-evidence').length;
-}
-
-export function buildFiveDimensionSummary(integrations = [], capturedAt = null) {
-    const list = Array.isArray(integrations) ? integrations : [];
-    const quality = list.find((item) => item && item.adapter && item.adapter.capability === 'quality') || null;
-    const scoreRecords = quality && quality.data && Array.isArray(quality.data.scores) ? quality.data.scores : [];
-    const supplementarySources = list.filter((item) => item && item.adapter && item.adapter.capability !== 'quality' && item.data && Array.isArray(item.data.items) && item.data.items.length > 0);
-    const entries = new Map();
-    const ensure = (key, label) => {
-        if (!key) return null;
-        if (!entries.has(key)) entries.set(key, { target: label || key, score: null, supplement: null });
-        return entries.get(key);
+function normalizeSource(observation) {
+    const verdict = normalizeVerdict(observation.status);
+    if (verdict === null) return null;
+    return {
+        provider: typeof observation.provider === 'string' && observation.provider !== '' ? observation.provider : 'unknown',
+        capability: typeof observation.capability === 'string' && observation.capability !== '' ? observation.capability : null,
+        target: typeof observation.target === 'string' ? observation.target : '',
+        status: typeof observation.status === 'string' && observation.status !== '' ? observation.status : 'unknown',
+        verdict,
+        score: typeof observation.score === 'number' && Number.isFinite(observation.score) ? observation.score : null,
+        grade: typeof observation.grade === 'string' && observation.grade !== '' ? observation.grade : null,
+        observedAt: typeof observation.observedAt === 'string' && observation.observedAt !== '' ? observation.observedAt : null,
     };
-    for (const record of scoreRecords.slice(0, 50)) {
-        if (!record || typeof record !== 'object') continue;
-        const target = record.target && typeof record.target === 'object' && record.target.spec ? record.target.spec : String(record.target || '');
-        const key = normalizeTargetKey(target);
-        const entry = ensure(key, target);
-        if (!entry) continue;
-        entry.score = {
-            target,
-            total: typeof record.total === 'number' ? record.total : null,
-            grade: typeof record.grade === 'string' ? record.grade : null,
-            scoredAt: typeof record.scoredAt === 'string' ? record.scoredAt : null,
-            dimensions: normalizeScoreDimensions(record.dimensions),
-        };
-    }
-    for (const integration of supplementarySources) {
-        const capability = integration.adapter.capability;
-        for (const item of integration.data.items.slice(0, 50)) {
-            if (!item || typeof item !== 'object') continue;
-            const label = item.repo || item.target || item.name || '';
-            const key = normalizeTargetKey(label);
-            const entry = ensure(key, label);
-            if (!entry) continue;
-            entry.supplement = {
-                provider: integration.name,
-                capability,
-                target: label,
-                grade: typeof item.grade === 'string' ? item.grade : null,
-                snapshot: typeof item.snapshot === 'string' ? item.snapshot : null,
-                dimensions: normalizeGenericDimensions(item.dimensions),
-            };
+}
+
+function newerObservation(current, candidate) {
+    if (!current) return true;
+    if (!candidate.observedAt) return false;
+    if (!current.observedAt) return true;
+    return candidate.observedAt > current.observedAt;
+}
+
+function observationTokens(observation) {
+    const tokens = [];
+    const push = (value) => {
+        if (typeof value !== 'string') return;
+        const token = normalizeTargetKey(value);
+        if (token && !tokens.includes(token)) tokens.push(token);
+    };
+    push(observation.target);
+    const hints = observation.targetHints && typeof observation.targetHints === 'object' ? observation.targetHints : {};
+    push(hints.repo);
+    push(hints.packageName);
+    push(hints.name);
+    return tokens;
+}
+
+function buildAliasIndex(targetCatalog) {
+    const aliasMap = new Map();
+    const ambiguous = new Set();
+    const entries = new Map();
+    for (const entry of Array.isArray(targetCatalog) ? targetCatalog : []) {
+        if (!entry || typeof entry !== 'object') continue;
+        const targetId = typeof entry.targetId === 'string' && entry.targetId.trim() !== '' ? entry.targetId.trim() : '';
+        if (!targetId) continue;
+        const label = typeof entry.target === 'string' && entry.target.trim() !== '' ? entry.target.trim() : targetId;
+        const rawAliases = [entry.target, ...(Array.isArray(entry.aliases) ? entry.aliases : [])].filter((value) => typeof value === 'string' && value.trim() !== '');
+        entries.set(targetId, { targetId, target: label, aliases: new Set(rawAliases) });
+        for (const raw of rawAliases) {
+            const token = normalizeTargetKey(raw);
+            if (!token || ambiguous.has(token)) continue;
+            const existing = aliasMap.get(token);
+            if (existing && existing.targetId !== targetId) { ambiguous.add(token); aliasMap.delete(token); continue; }
+            if (!existing) aliasMap.set(token, { targetId, target: label });
         }
     }
+    return { aliasMap, entries };
+}
+
+function resolveIdentity(observation, aliasMap) {
+    for (const token of observationTokens(observation)) {
+        const hit = aliasMap.get(token);
+        if (hit) return { targetId: hit.targetId, target: hit.target };
+    }
+    const key = normalizeTargetKey(observation.target);
+    return { targetId: key, target: null };
+}
+
+export function aggregateFiveDimensions({ observations = [], targetCatalog = [], capturedAt = null } = {}) {
+    const { aliasMap, entries: catalogEntries } = buildAliasIndex(targetCatalog);
+    const entries = new Map();
+    const providers = new Map();
+    for (const observation of Array.isArray(observations) ? observations : []) {
+        if (!observation || typeof observation !== 'object') continue;
+        const dimension = typeof observation.dimension === 'string' ? observation.dimension.trim() : '';
+        if (!dimension) continue;
+        const source = normalizeSource(observation);
+        if (!source) continue;
+        const identity = resolveIdentity(observation, aliasMap);
+        if (!identity.targetId) continue;
+        let entry = entries.get(identity.targetId);
+        if (!entry) {
+            entry = { targetId: identity.targetId, target: identity.target, labels: new Set(), aliases: new Set(), dimensions: new Map() };
+            entries.set(identity.targetId, entry);
+        }
+        if (typeof observation.target === 'string' && observation.target.trim() !== '') entry.labels.add(observation.target.trim());
+        const hints = observation.targetHints && typeof observation.targetHints === 'object' ? observation.targetHints : {};
+        for (const hint of [hints.repo, hints.packageName, hints.name]) if (typeof hint === 'string' && hint.trim() !== '') entry.aliases.add(hint.trim());
+        let byProvider = entry.dimensions.get(dimension);
+        if (!byProvider) { byProvider = new Map(); entry.dimensions.set(dimension, byProvider); }
+        if (newerObservation(byProvider.get(source.provider), source)) byProvider.set(source.provider, source);
+        let provider = providers.get(source.provider);
+        if (!provider) { provider = { name: source.provider, capability: source.capability, dimensions: new Set(), targets: new Set() }; providers.set(source.provider, provider); }
+        if (!provider.capability && source.capability) provider.capability = source.capability;
+        provider.dimensions.add(dimension);
+        provider.targets.add(identity.targetId);
+    }
+    for (const [targetId, entry] of entries) {
+        const catalog = catalogEntries.get(targetId);
+        if (catalog) {
+            if (!entry.target) entry.target = catalog.target;
+            for (const alias of catalog.aliases) entry.aliases.add(alias);
+        }
+        if (!entry.target) entry.target = [...entry.labels].sort((a, b) => a.localeCompare(b))[0] || targetId;
+    }
+    const allDimensionIds = new Set(SCORE_DIMENSION_IDS);
+    for (const entry of entries.values()) for (const dimension of entry.dimensions.keys()) allDimensionIds.add(dimension);
+    const dimensionIds = orderedDimensionIds([...allDimensionIds]);
     const targets = [];
     for (const entry of entries.values()) {
-        const scoreGrade = entry.score && entry.score.grade ? String(entry.score.grade).toUpperCase() : null;
-        const supplementGrade = entry.supplement && entry.supplement.grade ? String(entry.supplement.grade).toUpperCase() : null;
-        const sources = [];
-        if (entry.score) sources.push('score');
-        if (entry.supplement) sources.push('supplement');
-        let status;
-        if (sources.length === 0) status = 'no-data';
-        else if (sources.length === 1) status = 'single-source';
-        else if (!scoreGrade || scoreGrade === 'N/A') status = 'no-score-evidence';
-        else status = scoreGrade === supplementGrade ? 'agree' : 'conflict';
-        targets.push({
-            target: entry.target,
-            score: entry.score,
-            supplement: entry.supplement,
-            crossCheck: {
+        const presentIds = orderedDimensionIds([...entry.dimensions.keys()]);
+        const dimensions = {};
+        for (const dimensionId of dimensionIds) {
+            const byProvider = entry.dimensions.get(dimensionId);
+            const sources = byProvider ? [...byProvider.values()].sort((a, b) => a.provider.localeCompare(b.provider)) : [];
+            let status;
+            let verdict;
+            let score;
+            if (sources.length === 0) {
+                status = 'no-evidence';
+                verdict = null;
+                score = null;
+            } else if (sources.length === 1) {
+                status = 'single-source';
+                verdict = sources[0].verdict;
+                score = sources[0].score;
+            } else {
+                const verdicts = new Set(sources.map((source) => source.verdict));
+                const agree = verdicts.size === 1;
+                status = agree ? 'agree' : 'conflict';
+                verdict = agree ? sources[0].verdict : 'mixed';
+                const scores = sources.map((source) => source.score).filter((value) => typeof value === 'number');
+                score = scores.length > 0 ? Math.round(scores.reduce((sum, value) => sum + value, 0) / scores.length) : null;
+            }
+            dimensions[dimensionId] = {
                 status,
+                verdict,
+                score,
                 sources,
-                grade: { score: scoreGrade, supplement: supplementGrade },
-                compared: ['grade'],
-                scoreEvidence: entry.score ? scoreEvidenceCount(entry.score.dimensions) : 0,
-                supplementEvidence: entry.supplement ? genericEvidenceCount(entry.supplement.dimensions) : 0,
+                crossCheck: {
+                    status,
+                    providers: sources.map((source) => source.provider),
+                    results: sources.map((source) => ({ provider: source.provider, verdict: source.verdict, status: source.status, score: source.score })),
+                },
+            };
+        }
+        const states = presentIds.map((id) => dimensions[id].crossCheck.status);
+        const overall = states.includes('conflict') ? 'conflict' : states.includes('agree') ? 'agree' : states.includes('single-source') ? 'single-source' : 'no-evidence';
+        targets.push({
+            targetId: entry.targetId,
+            target: entry.target,
+            aliases: [...entry.aliases].sort((a, b) => a.localeCompare(b)),
+            dimensionIds: presentIds,
+            dimensions,
+            crossCheck: {
+                status: overall,
+                dimensions: Object.fromEntries(presentIds.map((id) => [id, dimensions[id].crossCheck.status])),
             },
         });
     }
-    targets.sort((a, b) => String(a.target).localeCompare(String(b.target)));
+    targets.sort((a, b) => String(a.targetId).localeCompare(String(b.targetId)));
+    const sources = [...providers.values()]
+        .map((provider) => ({
+            name: provider.name,
+            capability: provider.capability,
+            dimensions: orderedDimensionIds([...provider.dimensions]),
+            targetCount: provider.targets.size,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
     return {
-        schema: 'dsh-security-officer/five-dimension-summary@1',
+        schema: 'dsh-security-officer/five-dimension-summary@2',
         capturedAt,
-        sources: {
-            quality: quality ? { name: quality.name, available: Boolean(quality.data && quality.data.available), cli: quality.data && quality.data.cli ? quality.data.cli : null } : null,
-            supplementary: supplementarySources.map((item) => ({ name: item.name, capability: item.adapter.capability, available: Boolean(item.data && item.data.available) })),
-        },
+        dimensionIds,
+        sources,
         targets,
     };
 }

@@ -1,0 +1,70 @@
+{
+  "name": "@dinwlooc/dsh-open-source-sentinel",
+  "version": "0.1.0",
+  "description": "Open-source release and safety sentinel for DeepSeek Harness plugins: detects repository layout and per-plugin licenses, checks release metadata and DSH adaptation, and injects English static-safety notices after risky file writes.",
+  "author": "Dinwlooc",
+  "keywords": [
+    "dsh-plugin",
+    "open-source",
+    "license",
+    "repository",
+    "release-check",
+    "security",
+    "static-analysis",
+    "sentinel"
+  ],
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "config.js",
+    "messages.js",
+    "watch.js",
+    "lib/**/*.js",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dinwlooc/dsh-plugins.git",
+    "directory": "dsh-open-source-sentinel"
+  },
+  "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/dsh-open-source-sentinel#readme",
+  "bugs": {
+    "url": "https://github.com/Dinwlooc/dsh-plugins/issues"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "capabilities": {
+      "filesystem": [
+        "read:plugin-sources",
+        "read:workspace",
+        "write:$DSH_HOME/open-source-sentinel"
+      ],
+      "env": [
+        "DSH_HOME",
+        "OPEN_SOURCE_SENTINEL_*"
+      ],
+      "host": [
+        "tools.register",
+        "tools.guard",
+        "agent/request",
+        "provide",
+        "workingDirectory"
+      ]
+    }
+  }
+}

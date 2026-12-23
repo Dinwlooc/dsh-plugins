@@ -1,0 +1,5 @@
+# dsh-open-source-sentinel bundle patch — inserts the sentinel row into the profile tree.
+# Install: dsh plugin --profile desktop add link:<abs path of this directory>
+- insert:
+    - id: open-source-sentinel
+      name: '@dinwlooc/dsh-open-source-sentinel'

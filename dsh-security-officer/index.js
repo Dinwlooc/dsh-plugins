@@ -1,5 +1,4 @@
-import { createConfigState, describeFields, CATEGORY_IDS } from './config.js';
-import { collectAudit } from './audit.js';
+import { createConfigState, describeFields } from './config.js';
 import { runSecurityUpdate } from './update.js';
 import { createDashboardActions, mountRoutes, OFFICER_ID, OFFICER_VERSION, OFFICER_DISPLAY_NAME, OFFICER_CAPABILITIES } from './routes.js';
 import { collectRuntimeHealth, createTransitionTracker } from './runtime.js';
@@ -21,65 +20,10 @@ import {
 } from './lib/officer-kit/index.js';
 import { INTEGRATION_ADAPTERS } from './integrations.js';
 import { officerErrorIssue } from './issues.js';
+import { createSentinelLink } from './sentinel-link.js';
 
 export const name = 'security-officer';
 export const inject = ['tools'];
-
-function normalizeCategories(value) {
-    if (!Array.isArray(value) || value.length === 0) return null;
-    const out = [];
-    for (const item of value) {
-        if (typeof item !== 'string' || !CATEGORY_IDS.includes(item)) return null;
-        if (!out.includes(item)) out.push(item);
-    }
-    return out;
-}
-
-function createAuditTool(state, envProvider) {
-    return {
-        name: 'security_audit',
-        description: MESSAGES.auditDescription,
-        parameters: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-                paths: { type: 'array', items: { type: 'string' }, description: 'Optional package directories to scan; omit to scan the active profile dependencies.' },
-                categories: { type: 'array', items: { type: 'string', enum: [...CATEGORY_IDS] }, description: 'Optional subset of capability categories.' },
-                maxFiles: { type: 'integer', minimum: 1, maximum: 5000, description: 'Optional per-call override for the maximum source files read per package.' },
-            },
-        },
-        output: {
-            schema: { type: 'object', additionalProperties: true },
-            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
-        },
-        async execute(args = {}) {
-            if (state.config.enabled !== true) {
-                return { ok: false, disabled: true, schema: 'dsh-security-officer/audit@1', reason: MESSAGES.disabled, issues: [officerErrorIssue(MESSAGES.disabled, { code: 'E_SECURITY_DISABLED', severity: 'info', user: { title: { zh: '安全官已禁用', en: 'Security Officer disabled' }, summary: { zh: MESSAGES.disabled, en: MESSAGES.disabled }, nextSteps: [] } })] };
-            }
-            if (args.paths !== undefined && (!Array.isArray(args.paths) || args.paths.some((item) => typeof item !== 'string'))) {
-                return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidPaths, issues: [officerErrorIssue(MESSAGES.invalidPaths, { code: 'E_INVALID_PATHS', severity: 'warn' })] };
-            }
-            let categories = state.config.categories;
-            if (args.categories !== undefined) {
-                const parsed = normalizeCategories(args.categories);
-                if (parsed === null) return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidCategories, issues: [officerErrorIssue(MESSAGES.invalidCategories, { code: 'E_INVALID_CATEGORIES', severity: 'warn' })] };
-                categories = parsed;
-            }
-            let maxFiles = state.config.maxFiles;
-            if (args.maxFiles !== undefined) {
-                if (!Number.isInteger(args.maxFiles) || args.maxFiles < 1 || args.maxFiles > 5000) {
-                    return { ok: false, schema: 'dsh-security-officer/audit@1', error: MESSAGES.invalidMaxFiles, issues: [officerErrorIssue(MESSAGES.invalidMaxFiles, { code: 'E_INVALID_MAX_FILES', severity: 'warn' })] };
-                }
-                maxFiles = args.maxFiles;
-            }
-            return collectAudit({
-                paths: args.paths,
-                config: { ...state.config, categories, maxFiles },
-                env: envProvider ? envProvider() : process.env,
-            });
-        },
-    };
-}
 
 function createConfigTool(state) {
     const failed = (message, code) => ({ ok: false, error: message, issues: [officerErrorIssue(message, { code, severity: 'warn' })] });
@@ -142,6 +86,9 @@ function createUpdateTool(ctx, state, runtimeProvider, envProvider, scanState, s
         },
         async execute(args = {}) {
             const action = args.action || 'scan';
+            if (state.config.enabled === false) {
+                return { ok: false, disabled: true, schema: 'dsh-security-officer/security-update@1', action, error: MESSAGES.disabled, issues: [officerErrorIssue(MESSAGES.disabled, { code: 'E_SECURITY_DISABLED', severity: 'info', user: { title: { zh: '安全官已禁用', en: 'Security Officer disabled' }, summary: { zh: MESSAGES.disabled, en: MESSAGES.disabled }, nextSteps: [] } })] };
+            }
             if (!['scan', 'update', 'check', 'full'].includes(action)) {
                 const message = render(MESSAGES.invalidUpdateAction, { action: String(action) });
                 return { ok: false, schema: 'dsh-security-officer/security-update@1', action, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_ACTION', facts: { action: String(action) } })] };
@@ -236,13 +183,19 @@ export function apply(ctx, rawConfig = {}) {
     }
     const runtimeProvider = () => collectRuntimeHealth(ctx, tracker.transitions);
     const serviceProbe = serviceProbeOf(ctx, typeof ctx.tools === 'object' && ctx.tools !== null ? { tools: ctx.tools } : {});
-    registerOwnedTool(ctx, createAuditTool(state, runtimeEnv), 'dsh-security-officer: security_audit');
+    const sentinelLink = createSentinelLink({ serviceProbe, envProvider: runtimeEnv, getConfig: () => state.config });
     registerOwnedTool(ctx, createConfigTool(state), 'dsh-security-officer: security_officer_config');
     registerOwnedTool(ctx, createUpdateTool(ctx, state, runtimeProvider, runtimeEnv, scanState, serviceProbe), 'dsh-security-officer: security_officer_update');
     registerOwnedTool(ctx, createPatchTool(state, runtimeEnv, serviceProbe), 'dsh-security-officer: security_officer_patch');
     const getPluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined);
-    const actions = createDashboardActions({ state, getPluginManager, runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe });
+    const actions = createDashboardActions({ state, getPluginManager, runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe, getAgents: () => (typeof ctx.get === 'function' ? ctx.get('agents') : undefined), getCommands: () => (typeof ctx.get === 'function' ? ctx.get('commands') : undefined) });
     if (typeof ctx.on === 'function') {
+        ctx.effect(() => {
+            const off = ctx.on('agent/status', (payload) => {
+                try { if (payload && payload.status === 'idle') sentinelLink.schedule('idle'); } catch { /* non-fatal */ }
+            });
+            return () => { try { if (typeof off === 'function') off(); } catch { /* already disposed */ } };
+        }, 'dsh-security-officer: sentinel idle refresh');
         ctx.effect(() => {
             const off = ctx.on('plugin-manager/changed', () => {
                 try { actions.invalidate(); } catch { /* keep host event handling non-fatal */ }

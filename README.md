@@ -2,6 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
+[![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue.svg)](https://github.com/topics/dsh-plugin)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -104,6 +105,10 @@ node test/version-declarations.test.mjs     # RESULT version-declarations: pass=
 ### Publishing
 
 See [docs/publishing.md](docs/publishing.md).
+
+### Community
+
+This project is maintained by an amateur maintainer with an irregular schedule. Issues and pull requests are not guaranteed to receive an immediate response, and there is no fixed response time or roadmap; issues and pull requests are still welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for participation, [SUPPORT.md](SUPPORT.md) for help, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations, and [SECURITY.md](SECURITY.md) for security reports.
 
 ### License
 

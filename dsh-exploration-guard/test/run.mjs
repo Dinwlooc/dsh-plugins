@@ -429,7 +429,26 @@ const tick = async (h, n, agent = A) => {
     assert.equal(h.call('run_code', { code: '2' }, ag), undefined, 'next program sees the reset count');
     assert.equal(h.call('read', { p: 3 }, ag, { parent: {} }), undefined, 'next program executes below soft');
 }
+// 22) PTC 解锁只在批量首项生效：首项为进度工具立即解锁本段后续工具；中途进度不解锁本段
+{
+    const h = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 2, ptcHardSteps: 5 }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc-first-unlock');
+    assert.equal(h.call('run_code', { code: '0' }, ag), undefined);
+    assert.equal(h.call('run_code', { code: '1' }, ag), undefined, 'second run_code reaches soft');
+    assert.equal(h.call('todo_write', { todos: [{ content: 'first-done', status: 'completed' }] }, ag, { parent: {} }), undefined, 'first nested progress passes');
+    assert.equal(h.call('read', { p: 1 }, ag, { parent: {} }), undefined, 'first-item progress unlocks later tools in the same batch');
+    assert.equal(h.call('grep', { q: 'x' }, ag, { parent: {} }), undefined, 'unlocked batch has no interception');
 
+    const h2 = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 2, ptcHardSteps: 5 }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag2 = mkAgent('ptc-mid-unlock');
+    assert.equal(h2.call('run_code', { code: '0' }, ag2), undefined);
+    assert.equal(h2.call('run_code', { code: '1' }, ag2), undefined, 'second run_code reaches soft');
+    assert.equal(typeof h2.call('read', { p: 1 }, ag2, { parent: {} }), 'string', 'first item is non-progress and gets blocked');
+    assert.equal(h2.call('todo_write', { todos: [{ content: 'mid-done', status: 'completed' }] }, ag2, { parent: {} }), undefined, 'mid-batch progress tool still passes');
+    assert.equal(typeof h2.call('read', { p: 2 }, ag2, { parent: {} }), 'string', 'mid-batch unlock does not unlock the rest of the batch');
+    assert.equal(h2.call('run_code', { code: '2' }, ag2), undefined, 'next run_code sees the reset count');
+    assert.equal(h2.call('read', { p: 3 }, ag2, { parent: {} }), undefined, 'next batch executes below soft');
+}
 // 20) 异常保护：父模型硬阈值后推进到下一步即强制中止；子代理不受硬阈值与中止影响
 {
     let canceled = null;
@@ -617,5 +636,5 @@ const fakeResult = (rel, lines) => ({
 // 收尾链（check/checks.py --op plugins）读末行 RESULT 判绿，缺行即判红——本文件必须自报计数。
 // read/grep 整形（.md 大纲、.gd 成员表、编辑后验窗、grep 索引）已迁至 dsh-file-ops：
 // 本插件只剩熔断，整形用例与开关都在那边的夹具里。
-console.log('PASS dsh-exploration-guard: 23 guard fixtures');
-console.log('RESULT run.mjs: pass=23 fail=0');
+console.log('PASS dsh-exploration-guard: 24 guard fixtures');
+console.log('RESULT run.mjs: pass=24 fail=0');

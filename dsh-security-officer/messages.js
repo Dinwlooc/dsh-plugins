@@ -1,16 +1,11 @@
 // 模型面文案集中处：工具描述、禁用与错误回执以此为唯一来源。
 export const MESSAGES = Object.freeze({
-    auditDescription:
-        'Read-only static capability audit of installed DSH plugins. '
-        + 'Scans plugin source files for network, subprocess/shell, filesystem, environment-variable and dynamic-code touchpoints. '
-        + 'Heuristic: a hit means the pattern appears in shipped source, never that the plugin is malicious. '
-        + 'Omit paths to scan the active profile dependencies; pass paths to scan explicit package directories.',
     updateDescription:
         'Comprehensive security update for the active DSH profile. ' 
         + 'action=scan asks the host plugin manager for newer compatible versions of updatable bundles; ' 
         + 'action=update scans and then applies those updates through the host plugin manager; ' 
         + 'action=check runs unified local checks without network access; ' 
-        + 'action=full (one-call comprehensive security update) scans, updates, then runs unified checks: capability audit, watched security-plugin integration status and host bundle health. ' 
+        + 'action=full (one-call comprehensive security update) scans, updates, then runs unified checks: linked open-source sentinel findings, watched security-plugin integration status and host bundle health. ' 
         + 'Version lookup and installation stay with the host plugin manager; this tool never calls package managers directly.',
     pluginManagerUnavailable: 'Host pluginManager service is unavailable; version listing and updates are delegated to the host and cannot run.',
     invalidUpdateAction: 'Unsupported update action: {action}. Expected scan, update, check or full.',
@@ -20,12 +15,16 @@ export const MESSAGES = Object.freeze({
         + 'action=set writes one key to the plugin config file and applies it in memory. '
         + 'Only this plugin own configuration keys are writable.',
     disabled: 'security-officer is disabled; enable it with security_officer_config action=set key=enabled value=true.',
-    invalidCategories: 'Invalid categories argument; expected a non-empty subset of network, shell, fs, env, eval.',
-    invalidPaths: 'paths must be an array of directory paths.',
-    invalidMaxFiles: 'maxFiles must be an integer between 1 and 5000.',
     unknownKey: 'Unknown configuration key: {key}.',
     invalidValue: 'Invalid value for {key}: {reason}',
     readOnlyDenied: 'Configuration write rejected: {reason}',
+    backfillDisabled: 'Security backfill is disabled (backfillEnabled=false).',
+    backfillProviderUnavailable: 'No compatible five-dimension scoring linkage is available; /score backfill commands cannot be offered.',
+    backfillNoTargets: 'No installed plugin with a repository mapping has five-dimension gaps.',
+    backfillSessionUnavailable: 'No live agent is available for the requested session; no /score command was sent.',
+    backfillCommandUnavailable: 'Host command channel service is unavailable; no /score command was sent.',
+    backfillCommandMissing: 'The score command is not registered for this session; no /score command was sent.',
+    backfillSendFailed: 'The command channel did not accept the /score command: {detail}',
     patchToolName: 'security_officer_patch',
     patchInvalidAction: 'Unsupported patch action: {action}. Expected list, validate, save, enable, disable or rollback.',
     patchDescription:

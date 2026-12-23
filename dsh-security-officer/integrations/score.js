@@ -48,6 +48,7 @@ export function collectScore(env) {
     const scores = records.slice(0, 50).map((record) => ({
         scoreId: typeof record.scoreId === 'string' ? record.scoreId : null,
         target: record.target && typeof record.target.spec === 'string' ? record.target.spec : String(record.target),
+        targetKind: record.target && typeof record.target.kind === 'string' ? record.target.kind : null,
         total: record.total,
         grade: record.grade,
         scoredAt: String(record.scoredAt || ''),
@@ -61,4 +62,38 @@ export function collectScore(env) {
         scores,
         cli,
     };
+}
+
+/** Contribute one install/maintenance/documentation/security/compliance source per score record. */
+export function collectScoreDimensionSources(item) {
+    const data = item && item.data;
+    const scores = data && Array.isArray(data.scores) ? data.scores : [];
+    const out = [];
+    for (const record of scores) {
+        if (!record || typeof record !== 'object') continue;
+        const target = record.target && typeof record.target === 'object' && typeof record.target.spec === 'string' ? record.target.spec : (typeof record.target === 'string' ? record.target : '');
+        if (!target) continue;
+        const observedAt = typeof record.scoredAt === 'string' ? record.scoredAt : null;
+        const grade = typeof record.grade === 'string' ? record.grade : null;
+        const targetKind = typeof record.targetKind === 'string' ? record.targetKind : null;
+        const targetHints = {};
+        if (targetKind === 'repo') targetHints.repo = target;
+        else if (targetKind === 'npm') targetHints.packageName = target;
+        const dimensions = record.dimensions && typeof record.dimensions === 'object' ? record.dimensions : {};
+        for (const [dimension, dim] of Object.entries(dimensions)) {
+            if (!dim || typeof dim !== 'object') continue;
+            out.push({
+                provider: item.name,
+                capability: item.adapter && typeof item.adapter.capability === 'string' ? item.adapter.capability : 'quality',
+                target,
+                targetHints,
+                dimension,
+                status: typeof dim.status === 'string' ? dim.status : 'unknown',
+                score: typeof dim.score === 'number' ? dim.score : null,
+                grade,
+                observedAt,
+            });
+        }
+    }
+    return out;
 }

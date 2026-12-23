@@ -1,7 +1,7 @@
 {
   "name": "@dinwlooc/dsh-security-officer",
-  "version": "0.3.0",
-  "description": "Read-only capability audit for DeepSeek Harness plugins: scans installed plugin sources for network, shell, filesystem, environment-variable and dynamic-code touchpoints; integrates the capability-audit approach from dsh-xray.",
+  "version": "0.4.0",
+  "description": "Plugin security officer for DeepSeek Harness: ecosystem status and host runtime health, linked open-source sentinel findings and risk, managed security-plugin integration matrix, host plugin manager updates and declarative local patches.",
   "author": "Dinwlooc",
   "keywords": [
     "dsh-plugin",
@@ -21,13 +21,14 @@
   "files": [
     "index.js",
     "client.js",
-    "audit.js",
     "config.js",
     "update.js",
+    "backfill.js",
     "runtime.js",
-    "risk.js",
+    "profile-paths.js",
     "integrations.js",
     "integration-data.js",
+    "sentinel-link.js",
     "lib/**/*.js",
     "integrations",
     "release-notes.js",
@@ -71,7 +72,6 @@
     },
     "capabilities": {
       "filesystem": [
-        "read:plugin-sources",
         "read:profile-packages",
         "read:score-storage",
         "read:trust-report",
@@ -81,7 +81,7 @@
       ],
       "network": ["local:web-server-route", "https://api.github.com"],
       "exec": ["cli:gh-auth-status", "cli:process-probes"],
-      "env": ["DSH_HOME", "DSH_PROFILE", "DSH_PROFILE_DIR", "DSH_INSTALL_DIR"],
+      "env": ["DSH_HOME", "DSH_PROFILE", "DSH_PROFILE_DIR", "DSH_INSTALL_DIR", "OPEN_SOURCE_SENTINEL_HOME"],
       "ui": ["panel:main", "panel:conversation-view", "sidebar:panellist"],
       "process": ["cli:exit"],
       "host": ["webServer.register", "pluginManager.listBundles", "pluginManager.listVersions", "pluginManager.updateBundle"]

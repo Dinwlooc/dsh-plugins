@@ -3,6 +3,46 @@
   "plugin": "@dinwlooc/dsh-security-officer",
   "entries": [
     {
+      "version": "0.4.0",
+      "date": "2026-12-23",
+      "title": {
+        "zh": "安全信息补全与生态脉冲风险口径",
+        "en": "Security backfill and ecosystem pulse risk caliber"
+      },
+      "summary": {
+        "zh": "新增只读“补全安全信息”动作并接入宿主命令通道；生态脉冲恢复能力审计细分统计与总能力审计风险分。",
+        "en": "Adds the read-only Backfill security info action on the host command channel and restores detailed capability-audit statistics and total-audit risk scoring in the ecosystem pulse."
+      },
+      "changes": [
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增独立的“补全安全信息”按键（位于“扫描更新”旁）：筛选缺少五维信息且可定位仓库的已安装插件，在会话视图中经宿主命令通道为该会话提交 /score 命令，主面板或无活跃会话时返回 /score 回退命令，不在面板内直接调用插件工具。",
+            "en": "Added an explicit Backfill security info action beside Scan updates: it lists installed plugins with five-dimension gaps and an explicit repository mapping, submits /score through the host command channel for the live session in a conversation view, and otherwise returns /score fallback commands without invoking plugin tools from the panel."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "experimental",
+          "text": {
+            "zh": "新增 @dinwlooc/dsh-open-source-sentinel（开源哨兵）实验性联动：读取其服务或缓存中的开源仓库、协议、发布、DSH 适配与静态安全发现进入联动矩阵与能力审计，模型空闲时可请求刷新已安装插件报告。",
+            "en": "Added experimental @dinwlooc/dsh-open-source-sentinel linkage: reads open-source repository, license, release, DSH adaptation and static safety findings from its service or cache into the integration matrix and capability audit, and can request an idle refresh of installed plugin reports."
+          },
+          "migration": {
+            "zh": "新联动标注为实验性联动，可在矩阵节点查看接口兼容状态与成熟度说明。",
+            "en": "The new linkage is marked experimental; inspect interface compatibility and maturity notes on the matrix node."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "生态脉冲默认显示总能力审计风险分，并可切换仅外部与仅本地；恢复各项能力审计类别的细分统计与权重（含本地检查与信任合并发现），修复类别堆叠到准入与权限及风险分被低估的问题。",
+            "en": "The ecosystem pulse now defaults to the total capability-audit risk score with external-only and local-only switches; per-category audit counts and weights are restored (including local checks and merged trust findings), fixing category collapse into admission and underestimated risk scores."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.3.0",
       "date": "2026-12-23",
       "title": {
@@ -44,6 +84,53 @@
           "text": {
             "zh": "恢复 provider 无关的五维汇总框架，评分图在插件清单行内展示。",
             "en": "Restored the provider-neutral five-dimension summary with score charts shown inline on inventory rows."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "replaced",
+          "text": {
+            "zh": "五维汇总升级为按目标、按维度聚合任意个适配层来源；同一维度存在多个来源时自动交叉核验，airlock 的安装沙箱扫描分数作为安装维度来源接入，dsh-score 不再是唯一来源。",
+            "en": "Upgraded the five-dimension summary to aggregate any number of adapter sources per target and dimension, cross-check multiple sources on one dimension, and feed Airlock's install sandbox scan score into the install dimension so dsh-score is no longer the sole source."
+          },
+          "migration": {
+            "zh": "读取 fiveDimensions 的消费方改为从 targets[].dimensions[dimensionId] 读取 status、verdict、score、sources 与 crossCheck。",
+            "en": "Consumers of fiveDimensions should read status, verdict, score, sources and crossCheck from targets[].dimensions[dimensionId]."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "五维汇总拆分为纯聚合核心与适配层：核心不再导入任何具体适配器，由装配层注入标准观测与目标目录；按已装包元数据建立确定性 targetId 与别名归并，跨仓库/包名来源不再拆组，新增 targets[].targetId 与 targets[].aliases 字段。",
+            "en": "Split the five-dimension summary into a pure aggregation core and adapter layer: the core imports no concrete adapter, assembly injects normalized observations and a target catalog, deterministic targetId/alias resolution merges repository and package-name sources, and targets gain targetId and aliases fields."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "插件清单行不再单独显示 Airlock 分数徽标，Airlock 分数统一在五维汇总的 install 维度来源中呈现，扫描器状态与决策/异常动作保留。",
+            "en": "Removed the standalone Airlock score badge from inventory rows; Airlock scores now render only as install-dimension sources in the five-dimension summary, while scanner status and decisions/anomalies actions remain."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "已停用的联动插件不再显示为“联动不可用”错误；仅在已启用但接口不兼容或运行异常时显示兜底提示，停用插件的决策按钮仍保持禁用。",
+            "en": "Disabled integration plugins are no longer reported as unavailable linkages; the fallback notice appears only for enabled plugins with incompatible interfaces or unhealthy runtime, while disabled plugins keep their decision buttons disabled."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "修复 Airlock 产生安装评分后清单行出现两张五维图且 dsh-score 分数丢失的问题：五维汇总仅渲染一张合并图，多个来源的维度分数按均值合并，交叉核验状态只保留在数据接口内部，不在前端展示。",
+            "en": "Fixed duplicate five-dimension charts and missing dsh-score values after Airlock reports an install score: the summary renders one merged chart, dimension scores average their numeric sources, and cross-check state stays internal to the data interface instead of the UI."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "五维汇总图改为独立整行显示并约束盒模型宽度，避免窄面板中溢出右边框。",
+            "en": "The five-dimension summary chart now renders on its own full-width row with constrained box sizing so it no longer overflows the right border in narrow panels."
           }
         },
         {
