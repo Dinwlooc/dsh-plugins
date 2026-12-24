@@ -62,6 +62,7 @@
 | `failureMessageMaxChars` | `400` | 失败文案截断长度（0 不截断） |
 | `sessionRepair` | `true` | 启用内置 `dsh-session-repair` 引擎/端点与活会话修复计划检查 |
 | `sessionAutoRepair` | `true` | 会话加载（`sessionPersistence.open`）遇可确定性修复的 V4 关系损坏时自动备份、重写、经宿主重校验，失败还原 |
+| `messageFormat` | `auto` | 结果消息协议：`auto` 按 `role='tool'`（DSH 0.4）或 `role='toolResult'`/`tool-result` 块（旧格式）判定，无标记或混合标记时不合成；`modern` 强制 0.4；`legacy` 强制旧格式 |
 
 - `GET /request-guard/api/stats`：返回当前开关/配置与计数 `filledIds`、`repairedRequests`、`droppedNamelessCalls`、`droppedOrphanResults`、`droppedStrandedResults`、`synthesizedResults`、`normalizedArguments`、`droppedAssistants`、`retries`、`streams`、`rollbacks`、`warningsInjected`、`rollbackFailures`、`circuitBreakerTrips`、`loopsAborted`、`goalsStopped`、`sessionRepairPlans`、`lastRepairAt`、`lastRollbackAt`、`lastRollback`、`lastRollbackError`、`lastError`。
 - `GET/POST /api/request-guard/config`：读取或整对象补丁写入设置字段；非法枚举/越界值 400 拒绝。

@@ -27,7 +27,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
-| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.1 | 已发布 | 四层请求护栏：写入层补 id、请求层修消息、错误层自愈重试、无法修复时小步回退并注入警告；内置会话修复引擎，支持会话加载时自动修复可确定的 V4 关系损坏 |
+| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.2 | 已发布 | 四层请求护栏：写入层补 id、请求层修消息、错误层自愈重试、无法修复时小步回退并注入警告；内置会话修复引擎，支持会话加载时自动修复可确定的 V4 关系损坏 |
 | `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.0 | 已发布 | 开源发布与安全哨兵：检测仓库布局与各插件许可、发布元数据与 DSH 适配，并在高风险文件写入后注入静态安全提示 |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.1 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值） |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.1.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、兼容 DSH 0.3.x/0.4.x 的工具检索与提示词注入 |

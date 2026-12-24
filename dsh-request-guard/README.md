@@ -62,6 +62,7 @@ Configuration (`request-guard` row in `cordis.patch.yml`; `$DSH_HOME/request-gua
 | `failureMessageMaxChars` | `400` | Failure message truncation length (0 = no truncation) |
 | `sessionRepair` | `true` | Enable the bundled session-repair engine/endpoint and live plan check |
 | `sessionAutoRepair` | `true` | Auto-repair repairable V4 session relationship corruptions when `sessionPersistence.open` loads them (backup, rewrite, host re-validation, restore on failure) |
+| `messageFormat` | `auto` | Result-message protocol: `auto` detects `role='tool'` (DSH 0.4) vs `role='toolResult'`/`tool-result` blocks (legacy) and skips synthesis when markers are absent or mixed; `modern` forces 0.4; `legacy` forces the old format |
 
 - `GET /request-guard/api/stats`: returns switches/config and counters `filledIds`, `repairedRequests`, `droppedNamelessCalls`, `droppedOrphanResults`, `droppedStrandedResults`, `synthesizedResults`, `normalizedArguments`, `droppedAssistants`, `retries`, `streams`, `rollbacks`, `warningsInjected`, `rollbackFailures`, `circuitBreakerTrips`, `loopsAborted`, `goalsStopped`, `sessionRepairPlans`, `lastRepairAt`, `lastRollbackAt`, `lastRollback`, `lastRollbackError`, `lastError`.
 - `GET/POST /api/request-guard/config`: read or patch settings fields; invalid enums/ranges return 400.
