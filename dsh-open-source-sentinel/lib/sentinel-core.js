@@ -3,7 +3,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { RULES, DISABLEABLE_GROUPS, redactSecrets, scanStaticText, resolveDisabledRuleIds } from './rules.js';
+import { RULES, DISABLEABLE_GROUPS, redactSecrets, scanStaticText, resolveDisabledRuleIds, sanitizeCodeForScan } from './rules.js';
 
 export const DEFAULT_OPTIONS = Object.freeze({
     maxFiles: 400,
@@ -1021,7 +1021,6 @@ function hasThirdPartyMaterial(realPkgDir, opts) {
         const rel = toPosix(path.relative(realPkgDir, fullFile));
         if (/(?:^|\/)(?:skills|templates|vendor|upstream|third[-_]party)(?:\/|$)/i.test(rel)) return true;
         const text = readTextSafe(fullFile, realPkgDir, opts.maxFileBytes) || '';
-        if (/(?:derived from|adapted from|ported from|third[- ]party code)/i.test(text)) return true;
     }
     return false;
 }
@@ -1050,7 +1049,8 @@ function collectMachinePathLeaks(realPkgDir, opts) {
     return results;
 }
 
-function capabilityUsageForText(text) {
+function capabilityUsageForText(rawText) {
+    const text = sanitizeCodeForScan(rawText, true);
     const used = new Set();
     if (/\bfs\s*\.\s*(?:promises\s*\.\s*)?(?:writeFile|appendFile|mkdir|rm|unlink|rename|copyFile|cp|truncate|createWriteStream)/.test(text)) used.add('filesystem');
     if (/\b(?:fetch|WebSocket)\s*\(|\bhttps?\.request\b|\bnet\.connect\b/.test(text)) used.add('network');

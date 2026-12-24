@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { validateRuleConfig } from './lib/rules.js';
 
 /** Single default table. Consumers read from here or from the resolved config. */
@@ -42,6 +43,9 @@ export const CONFIG_FIELDS = Object.freeze([
     { key: 'publishIgnorePolicy', type: 'enum', options: ['explicit', 'private-skip-publish'], label: 'Unpublished package policy', hint: 'explicit skips release/culture checks only for dsh.publish=false; private-skip-publish also skips packages with private:true.', apply: 'live' },
     { key: 'ignoredPublishPackages', type: 'stringList', label: 'Ignored publish packages', hint: 'Package names or relative directories whose release/culture checks are skipped (security, adaptation and local secret checks stay on).', apply: 'live' },
 ]);
+
+const CONFIG_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SCANNER_FINGERPRINT = createHash('sha256').update(['index.js', 'config.js', 'watch.js', 'lib/rules.js', 'lib/sentinel-core.js'].map((rel) => { try { return rel + ':' + fs.readFileSync(path.join(CONFIG_DIR, rel), 'utf8'); } catch { return rel + ':missing'; } }).join('\n')).digest('hex');
 
 const FIELD_BY_KEY = new Map(CONFIG_FIELDS.map((field) => [field.key, field]));
 
@@ -164,6 +168,7 @@ export function resolveConfig({ env = process.env, pluginConfig = {}, persisted 
     const data = resolveDataDir(env);
     return {
         config,
+        scannerFingerprint: SCANNER_FINGERPRINT,
         configFingerprint,
         sources,
         warnings,
@@ -178,6 +183,7 @@ export function resolveConfig({ env = process.env, pluginConfig = {}, persisted 
 export function describeConfig(resolved) {
     return {
         schema: 'dsh-open-source-sentinel/config@1',
+        scannerFingerprint: resolved.scannerFingerprint || SCANNER_FINGERPRINT,
         configFingerprint: resolved.configFingerprint,
         dataDir: resolved.dataDir,
         dataDirSource: resolved.dataDirSource,

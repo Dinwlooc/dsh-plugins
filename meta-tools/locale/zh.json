@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Meta 库工具",
-    "description": "面向模型的元层库（.dsh）集成插件（1.0.0）：任务路由与冷启动清单、统一项目路由声明（meta_config）、独立席位工具（meta_seat：浏览/自定义/调遣、多模型候选滚动、并行 Worker 调遣）、主代理与子代理提示注入（public/meta 与可配置的 meta/SUBAGENTS.md）、内置工具检索披露（tool_search 等，会话内冻结目录），以及可直接编辑席位与提示词文件的「Meta-tools 配置」设置栏。"
+    "description": "面向模型的元层库（.dsh）集成插件（1.1.0）：任务路由与冷启动清单、统一项目路由声明（meta_config）、独立席位工具（meta_seat：浏览/自定义/调遣、多模型候选滚动、并行 Worker 调遣）、主代理与子代理提示注入（public/meta 与可配置的 meta/SUBAGENTS.md）、内置工具检索披露（tool_search 等，会话内冻结目录），以及可直接编辑席位与提示词文件的「Meta-tools 配置」设置栏。"
   }
 }

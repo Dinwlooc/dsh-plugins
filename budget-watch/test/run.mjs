@@ -714,6 +714,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     check('topped-up line carries the open step', late.session.events[0]?.data?.turn === 5 && late.session.events[0]?.data?.step === 2);
     await runRequest(request, late, { turn: 5, step: 3 });
     check('topped-up line appears once', late.session.events.length === 1);
+    const slateLedger = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'slate.json'), 'utf8'));
+    check('manual UI grant records origin manual-ui in the ledger', slateLedger.task.grants[slateLedger.task.grants.length - 1].origin === 'manual-ui', JSON.stringify(slateLedger.task.grants.slice(-1)));
 }
 
 // 30) 注入只对手动口径成立：自动发放与模型自调 budget_register 都不注入
@@ -722,6 +724,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     const agent = agentWith('sauto');
     await runRequest(request, agent, { turn: 1, step: 1 });
     check('auto-register stays silent', agent.session.events.length === 0, JSON.stringify(agent.session.events.map((e) => e.type)));
+    const autoLedger = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'sauto.json'), 'utf8'));
+    check('auto grant records origin auto in the ledger', autoLedger.task.grants[autoLedger.task.grants.length - 1].origin === 'auto', JSON.stringify(autoLedger.task.grants.slice(-1)));
 }
 
 // 31) 拨款路由拒绝非法输入
@@ -731,6 +735,10 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
     check('grant route refuses an unsafe sessionId', missing.status === 400, JSON.stringify(missing.body));
     const zero = await callRoute(routes, '/api/budget-watch/grant', 'POST', { sessionId: 'smanual', tokens: 0 });
     check('grant route refuses a non-positive amount', zero.status === 400, JSON.stringify(zero.body));
+    const syncGrant = await callRoute(routes, '/api/budget-watch/grant', 'POST', { sessionId: 'slate', tokens: 777, note: 'officer-sync', origin: 'officer-sync', syncId: 'sync-1' });
+    const syncLedgerFile = JSON.parse(fs.readFileSync(path.join(home, 'budget-watch', 'slate.json'), 'utf8'));
+    const lastSynced = syncLedgerFile.task.grants[syncLedgerFile.task.grants.length - 1];
+    check('officer-sync grant keeps explicit origin and syncId', syncGrant.status === 200 && lastSynced.origin === 'officer-sync' && lastSynced.syncId === 'sync-1', JSON.stringify(lastSynced));
 }
 
 

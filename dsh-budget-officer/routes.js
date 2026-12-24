@@ -8,6 +8,8 @@ import { loadPriceCatalog, matchModel, estimateCostFromMatch } from './pricing.j
 import { runProbe } from './probe.js';
 import { resolveProviderAlias } from './funding.js';
 import { listActionsForCliItem, executeIntegrationAction, checkBudgetWatchGrantCompatibility } from './compatibility.js';
+import { syncOnce, syncSnapshot, ensureSyncLedger } from './sync.js';
+import { runPriceAssist, priceAssistSnapshot, buildPriceAssistSection, ensurePriceAssistLedger } from './price_assist.mjs';
 import {
     sendJson, sendJsonError, rejectCrossOrigin, readJsonBody, registerExactRoute,
     createSection, createOfficerReadModel, createDiagnosticIssue, createActionDescriptor,
@@ -179,12 +181,14 @@ export const READ_MODEL_SECTION_SCHEMAS = Object.freeze({
     funding: 'dsh-budget-officer/budget.funding@1',
     adapters: 'dsh-budget-officer/budget.adapters@1',
     controllers: 'dsh-budget-officer/budget.controllers@1',
+    sync: 'dsh-budget-officer/budget.sync@1',
+    priceAssist: 'dsh-budget-officer/budget.price-assist@1',
     issues: 'dsh-budget-officer/budget.issues@1',
     changelog: 'dsh-officer-kit/officer.changelog@1',
     patches: 'dsh-officer-kit/officer.patches@1',
 });
 export const OFFICER_CAPABILITIES = Object.freeze([
-    'budget.sessions', 'budget.usage', 'budget.pricing', 'budget.funding', 'budget.adapters', 'budget.controllers', 'budget.issues', 'officer.changelog', 'officer.patches', 'actions', 'issues',
+    'budget.sessions', 'budget.usage', 'budget.pricing', 'budget.funding', 'budget.adapters', 'budget.controllers', 'budget.sync', 'budget.priceAssist', 'budget.issues', 'officer.changelog', 'officer.patches', 'actions', 'issues',
 ]);
 
 function adapterIssues(adapters = []) {
@@ -419,6 +423,20 @@ function buildSections({ data, issues, observedAt }) {
         summary: { overlap: controllers.overlap === true, hardActive: Boolean(controllers.controllers && controllers.controllers['dsh-budget-guard'] && controllers.controllers['dsh-budget-guard'].active), softActive: Boolean(controllers.controllers && controllers.controllers['budget-watch'] && controllers.controllers['budget-watch'].active) },
         issues: [],
     });
+    const syncData = data.sync && typeof data.sync === 'object' ? data.sync : { enabled: false, master: 'budget-watch', conflictWindowMs: DEFAULTS.syncConflictWindowMs, intervalSec: DEFAULTS.syncIntervalSec, lastRunAt: null, lastDecision: null, sessions: [] };
+    const syncSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.sync, status: 'ok', observedAt, stale: false,
+        source: OFFICER_ID, data: syncData,
+        summary: { enabled: syncData.enabled === true, master: String(syncData.master || ''), sessions: Array.isArray(syncData.sessions) ? syncData.sessions.length : 0, applied: syncData.lastDecision ? Number(syncData.lastDecision.applied) || 0 : 0, conflicts: syncData.lastDecision ? Number(syncData.lastDecision.conflicts) || 0 : 0 },
+        issues: [],
+    });
+    const priceAssistData = data.priceAssist && typeof data.priceAssist === 'object' ? data.priceAssist : { enabled: false, intervalSec: DEFAULTS.guardPriceAssistIntervalSec, maxModels: DEFAULTS.guardPriceAssistMaxModels, lastRunAt: null, lastDecision: null, models: [] };
+    const priceAssistSection = createSection({
+        schema: READ_MODEL_SECTION_SCHEMAS.priceAssist, status: 'ok', observedAt, stale: false,
+        source: OFFICER_ID, data: priceAssistData,
+        summary: { enabled: priceAssistData.enabled === true, models: Array.isArray(priceAssistData.models) ? priceAssistData.models.length : 0, lastConfigured: priceAssistData.lastDecision ? Number(priceAssistData.lastDecision.configured) || 0 : 0 },
+        issues: [],
+    });
     return {
         'budget.sessions': sessionsSection,
         'budget.usage': usageSection,
@@ -426,6 +444,8 @@ function buildSections({ data, issues, observedAt }) {
         'budget.funding': fundingSection,
         'budget.adapters': adaptersSection,
         'budget.controllers': controllersSection,
+        'budget.sync': syncSection,
+        'budget.priceAssist': priceAssistSection,
         'budget.issues': issuesSection,
         'officer.changelog': changelogSection,
         'officer.patches': patchesSection,
@@ -542,6 +562,14 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
     let publisher = null;
     let probing = false;
     let probeHistory = [];
+    let lastSyncAt = 0;
+    let lastSyncResult = null;
+    let lastLoopbackHost = '';
+    let syncBusy = false;
+    try { ensureSyncLedger(state.home); } catch { /* best effort */ }
+    let lastPriceAt = 0;
+    let priceBusy = false;
+    try { ensurePriceAssistLedger(state.home); } catch { /* best effort */ }
     const publicProbeHistory = (env) => (env ? readProbeHistoryFile(env) : probeHistory).map((item) => ({ ...item }));
     async function probe(payload = {}) {
         if (probing) return { ok: false, code: 'probe-busy', message: '已有一次探测正在进行，请等它结束再试。' };
@@ -659,6 +687,8 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
         const cm = collected.data['dsh-cost-meter'] || {};
         const usage = cm.available ? cm : { ...cm, usage: cm.usage || {}, balances: cm.balances || [], plans: cm.plans || [] };
         const schemes = listSchemes({ env, adapters: allAdapters, config: { ...state.config, _home: state.home } });
+        const sync = syncSnapshot({ env, config: state.config, home: state.home, activeSchemeId: schemes.activeSchemeId });
+        const priceAssist = priceAssistSnapshot({ env, config: state.config, home: state.home });
         const anomalies = [];
         if (bw.summary && bw.summary.overBudget > 0) anomalies.push({ id: 'budget-over', level: 'warn', source: 'budget-watch', count: bw.summary.overBudget, messageKey: 'anomalies.budgetOver', params: { count: bw.summary.overBudget } });
         if (bw.summary && bw.summary.overThreshold > 0) anomalies.push({ id: 'budget-threshold', level: 'info', source: 'budget-watch', count: bw.summary.overThreshold, messageKey: 'anomalies.budgetThreshold', params: { count: bw.summary.overThreshold } });
@@ -690,6 +720,8 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
             config: { enabled: state.config.enabled, displayCurrency: state.config.displayCurrency, cnyPerUsd: state.config.cnyPerUsd, refreshIntervalSec: state.config.refreshIntervalSec, conversionPolicy: state.config.conversionPolicy, weightedPriceCnyPerMillion: state.config.weightedPriceCnyPerMillion, weightedRatios: state.config.weightedRatios, watchedPlugins: state.config.watchedPlugins, enableModelsDev: state.config.enableModelsDev, pricingCacheTtlMs: state.config.pricingCacheTtlMs, pricingFetchTimeoutMs: state.config.pricingFetchTimeoutMs, crossCheckDeltaPct: state.config.crossCheckDeltaPct, fundingPlans: Array.isArray(state.config.fundingPlans) ? state.config.fundingPlans : [], providerAliases: { ...(state.config.providerAliases || {}) } },
             summary, anomalies, adapters: allAdapters, suggestions: collected.suggestions,
             schemes,
+            sync,
+            priceAssist,
             budgetWatch: collected.data['budget-watch'],
             usage,
             cliChecklist,
@@ -764,8 +796,9 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
         if (hasGrantMethod) {
             try {
                 const result = await service.grant(payload);
-                if (result && typeof result === 'object') return { ...result, transport: 'service' };
-                return { ok: true, result, transport: 'service' };
+                const sync = await syncAfterGrant(host);
+                if (result && typeof result === 'object') return { ...result, transport: 'service', ...(sync ? { sync } : {}) };
+                return { ok: true, result, transport: 'service', ...(sync ? { sync } : {}) };
             } catch (error) {
                 const message = String(error && error.message ? error.message : error);
                 return {
@@ -788,10 +821,75 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
             if (!response.ok || !body) {
                 return { ok: false, error: (body && body.error) || ('HTTP ' + response.status), transport: 'http-fallback', degraded: true, fallbackReason, issues: [fallbackIssue] };
             }
-            return { ...body, transport: 'http-fallback', degraded: true, fallbackReason, issues: [...(Array.isArray(body.issues) ? body.issues : []), fallbackIssue] };
+            const sync = await syncAfterGrant(host);
+            return { ...body, transport: 'http-fallback', degraded: true, fallbackReason, issues: [...(Array.isArray(body.issues) ? body.issues : []), fallbackIssue], ...(sync ? { sync } : {}) };
         } catch (error) {
             return { ok: false, error: String(error && error.message ? error.message : error), transport: 'http-fallback', degraded: true, fallbackReason, issues: [fallbackIssue] };
         }
+    }
+    function summarizeSync(result) {
+        if (!result || typeof result !== 'object') return { ok: false };
+        return { ok: result.ok !== false, enabled: result.enabled !== false, master: result.master || '', applied: Array.isArray(result.applied) ? result.applied.length : 0, skipped: Array.isArray(result.skipped) ? result.skipped.length : 0, conflicts: Array.isArray(result.conflicts) ? result.conflicts.length : 0, issues: Array.isArray(result.issues) ? result.issues.length : 0, ...(result.error ? { error: String(result.error) } : {}) };
+    }
+    async function syncNow({ host = '', reason = 'tick', activeSchemeId } = {}) {
+        if (syncBusy) return { ok: true, busy: true };
+        syncBusy = true;
+        try {
+            const env = resolveEnv(); env._home = state.home;
+            const desiredHost = /^(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(String(host || '')) ? String(host) : (typeof state.config.syncLocalHost === 'string' && state.config.syncLocalHost ? state.config.syncLocalHost : '');
+            if (desiredHost) lastLoopbackHost = desiredHost;
+            let commands; try { commands = typeof serviceProbe === 'function' ? serviceProbe('commands') : undefined; } catch { commands = undefined; }
+            let agents; try { agents = typeof serviceProbe === 'function' ? serviceProbe('agents') : undefined; } catch { agents = undefined; }
+            const schemeId = activeSchemeId !== undefined ? activeSchemeId : listSchemes({ env, adapters: [], config: { ...state.config, _home: state.home } }).activeSchemeId;
+            const result = await syncOnce({ env, config: state.config, home: state.home, activeSchemeId: schemeId, host: lastLoopbackHost, serviceProbe, commands, agents, reason, now: Date.now() });
+            lastSyncAt = Date.now();
+            lastSyncResult = result;
+            if (result && Array.isArray(result.applied) && result.applied.length > 0) { lastModel = null; lastModelAt = 0; if (lastSessionsSection) { lastSessionsSection = null; lastSessionsAt = 0; } }
+            return result;
+        } catch (error) {
+            return { ok: false, error: String(error && error.message ? error.message : error), applied: [], skipped: [], conflicts: [], issues: [] };
+        } finally {
+            syncBusy = false;
+        }
+    }
+    async function syncTick() {
+        if (state.config.syncEnabled !== true) return { ok: true, enabled: false, throttled: true };
+        const intervalMs = Math.max(5, Number(state.config.syncIntervalSec) || DEFAULTS.syncIntervalSec) * 1000;
+        if (Date.now() - lastSyncAt < intervalMs) return { ok: true, throttled: true };
+        return syncNow({ reason: 'tick' });
+    }
+    async function syncAfterGrant(host) {
+        try {
+            if (state.config.syncEnabled !== true) return null;
+            return summarizeSync(await syncNow({ host, reason: 'grant' }));
+        } catch { return null; }
+    }
+    function summarizePriceAssist(result) {
+        if (!result || typeof result !== 'object') return { ok: false };
+        return { ok: result.ok !== false, enabled: result.enabled !== false, unknown: Number(result.unknown) || 0, configured: Array.isArray(result.configured) ? result.configured.length : 0, skipped: Array.isArray(result.skipped) ? result.skipped.length : 0, issues: Array.isArray(result.issues) ? result.issues.length : 0, ...(result.error ? { error: String(result.error) } : {}) };
+    }
+    async function priceAssistNow({ host = '', reason = 'tick' } = {}) {
+        if (priceBusy) return { ok: true, busy: true };
+        priceBusy = true;
+        try {
+            const env = resolveEnv(); env._home = state.home;
+            const desiredHost = /^(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(String(host || '')) ? String(host) : (typeof state.config.syncLocalHost === 'string' && state.config.syncLocalHost ? state.config.syncLocalHost : '');
+            if (desiredHost) lastLoopbackHost = desiredHost;
+            const result = await runPriceAssist({ env, config: state.config, home: state.home, host: lastLoopbackHost, reason, now: Date.now() });
+            lastPriceAt = Date.now();
+            if (result && Array.isArray(result.configured) && result.configured.length > 0) { lastModel = null; lastModelAt = 0; }
+            return result;
+        } catch (error) {
+            return { ok: false, error: String(error && error.message ? error.message : error), configured: [], skipped: [], issues: [] };
+        } finally {
+            priceBusy = false;
+        }
+    }
+    async function priceTick() {
+        if (state.config.guardPriceAssist !== true) return { ok: true, enabled: false, throttled: true };
+        const intervalMs = Math.max(10, Number(state.config.guardPriceAssistIntervalSec) || DEFAULTS.guardPriceAssistIntervalSec) * 1000;
+        if (Date.now() - lastPriceAt < intervalMs) return { ok: true, throttled: true };
+        return priceAssistNow({ reason: 'tick' });
     }
     async function issuesNow() {
         const env = resolveEnv(); env._home = state.home;
@@ -811,6 +909,20 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
             const env = resolveEnv();
             return collectBudgetPatches({ env, state, serviceProbe, observedAt: new Date().toISOString() }).section;
         }
+        if (sectionId === 'budget.priceAssist') {
+            const env = resolveEnv(); env._home = state.home;
+            return buildPriceAssistSection({ env, config: state.config, home: state.home, observedAt: new Date().toISOString() });
+        }
+        if (sectionId === 'budget.sync') {
+            const env = resolveEnv(); env._home = state.home;
+            const schemeId = listSchemes({ env, adapters: [], config: { ...state.config, _home: state.home } }).activeSchemeId;
+            const snapshot = syncSnapshot({ env, config: state.config, home: state.home, activeSchemeId: schemeId });
+            return createSection({
+                schema: READ_MODEL_SECTION_SCHEMAS.sync, status: 'ok', observedAt: new Date().toISOString(), stale: false, source: OFFICER_ID, data: snapshot,
+                summary: { enabled: snapshot.enabled === true, master: snapshot.master, sessions: snapshot.sessions.length },
+                issues: [],
+            });
+        }
         if (sectionId !== 'budget.sessions') return undefined;
         if (lastSessionsSection && Date.now() - lastSessionsAt < 1000) return lastSessionsSection;
         const env = resolveEnv(); env._home = state.home;
@@ -826,13 +938,20 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
         lastSessionsAt = Date.now();
         return section;
     }
+    function rememberHost(host) { const value = String(host || ''); if (/^(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(value)) lastLoopbackHost = value; }
     function setPublisher(fn) { publisher = typeof fn === 'function' ? fn : null; }
-    return { overview, preview, apply, configList, configSet, patchAction, getPatches, runAction, probe, grantBudget, issuesNow, getReadModel, getSection, getChangelog, setPublisher };
+    return { overview, preview, apply, configList, configSet, patchAction, getPatches, runAction, probe, grantBudget, syncNow, syncTick, priceAssistNow, priceTick, rememberHost, issuesNow, getReadModel, getSection, getChangelog, setPublisher };
 }
 
 export function mountRoutes(webServer, actions) {
     const disposers = [];
-    const register = (routePath, handler) => registerExactRoute(webServer, disposers, routePath, handler);
+    const register = (routePath, handler) => registerExactRoute(webServer, disposers, routePath, (request, response) => {
+        try {
+            const localPort = request && request.socket && Number(request.socket.localPort);
+            if (Number.isInteger(localPort) && localPort > 0 && localPort <= 65535 && typeof actions.rememberHost === 'function') actions.rememberHost('127.0.0.1:' + localPort);
+        } catch { /* best effort */ }
+        return handler(request, response);
+    });
     register('/budget-officer/api/overview', async (request, response) => {
         if (request.method !== 'GET') { response.writeHead(405, { allow: 'GET' }); response.end(); return; }
         let quotaHint = null;
@@ -898,6 +1017,28 @@ export function mountRoutes(webServer, actions) {
             const loopback = Number.isInteger(localPort) && localPort > 0 && localPort <= 65535 ? '127.0.0.1:' + localPort : '';
             const result = await actions.grantBudget(body, loopback);
             sendJson(response, result && result.ok ? 200 : 400, result);
+        } catch (error) { sendJsonError(response, 500, error); }
+    });
+    register('/budget-officer/api/sync', async (request, response) => {
+        if (request.method !== 'POST') { response.writeHead(405, { allow: 'POST' }); response.end(); return; }
+        if (rejectCrossOrigin(request, response)) return;
+        let body; try { body = await readJsonBody(request); } catch (error) { sendJsonError(response, 400, error); return; }
+        try {
+            const localPort = request.socket && Number(request.socket.localPort);
+            const loopback = Number.isInteger(localPort) && localPort > 0 && localPort <= 65535 ? '127.0.0.1:' + localPort : '';
+            const result = await actions.syncNow({ host: loopback, reason: 'manual' });
+            sendJson(response, result && result.ok !== false ? 200 : 500, result);
+        } catch (error) { sendJsonError(response, 500, error); }
+    });
+    register('/budget-officer/api/price-assist', async (request, response) => {
+        if (request.method !== 'POST') { response.writeHead(405, { allow: 'POST' }); response.end(); return; }
+        if (rejectCrossOrigin(request, response)) return;
+        let body; try { body = await readJsonBody(request); } catch (error) { sendJsonError(response, 400, error); return; }
+        try {
+            const localPort = request.socket && Number(request.socket.localPort);
+            const loopback = Number.isInteger(localPort) && localPort > 0 && localPort <= 65535 ? '127.0.0.1:' + localPort : '';
+            const result = await actions.priceAssistNow({ host: loopback, reason: 'manual' });
+            sendJson(response, result && result.ok !== false ? 200 : 500, result);
         } catch (error) { sendJsonError(response, 500, error); }
     });
     return disposers;

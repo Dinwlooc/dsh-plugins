@@ -86,4 +86,4 @@ Expected final line: `RESULT open-source-sentinel: pass=20 fail=0`.
 
 ### Attribution and upstream
 
-Original implementation under the MIT license in this repository; no third-party code is bundled. The admission rule set follows the public plugin-release security requirements of the dshopen.org plugin index.
+Original implementation under the MIT license in this repository; no third-party code is bundled. Local release checks follow the checklist described in the Contributing document of [dsh-plugin-index](https://github.com/polang233/dsh-plugin-index); capability-audit and admission-rule inspiration comes from [dsh-xray](https://github.com/alloevil/dsh-xray). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

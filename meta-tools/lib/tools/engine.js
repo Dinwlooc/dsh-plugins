@@ -15,6 +15,11 @@ import { buildGroupedManifest } from "./groups.js";
 import { validateGroups } from "./groups.js";
 import { ShadowStore } from "./shadow.js";
 import { augmentDescribed } from "./describe-augment.js";
+/** Lock key: session identity survives a fresh Agent wrapper; fall back to object identity. */
+function lockKey(agent) {
+    if (agent === undefined || agent === null) return agent;
+    return agent?.session?.id ?? agent?.id ?? agent;
+}
 /** Extract the last non-empty user text from a session, or `''` when none. */
 function lastUserText(session) {
     const derive = session.deriveMessages;
@@ -153,8 +158,8 @@ export class ToolSearchEngine {
         this.clearRestriction(agent);
         this.mountedRows.delete(agent);
         this.ptcAgents.delete(agent);
-        this.lastAllowed.delete(agent);
-        this.locks.delete(agent);
+        this.lastAllowed.delete(lockKey(agent));
+        this.locks.delete(lockKey(agent));
         this.faces.delete(agent);
         this.modes.delete(agent);
         this.mounting.delete(agent);
@@ -178,8 +183,9 @@ export class ToolSearchEngine {
         const groups = runtime.config.groups ?? [];
         this.mountedRows.set(agent, this.catalogSnapshot(agent, groups));
         const rows = this.mountedRows.get(agent) ?? [];
-        if (this.locks.has(agent)) {
-            this.installRestriction(agent, rows, this.locks.get(agent));
+        const key = lockKey(agent);
+        if (this.locks.has(key)) {
+            this.installRestriction(agent, rows, this.locks.get(key));
             return;
         }
         const entries = await this.visibleEntries(agent, rows);
@@ -190,7 +196,7 @@ export class ToolSearchEngine {
             this.clearRestriction(agent);
             return;
         }
-        this.lastAllowed.set(agent, decision.allowed);
+        this.lastAllowed.set(lockKey(agent), decision.allowed);
         this.installRestriction(agent, rows, decision.allowed);
     }
     /**
@@ -312,7 +318,12 @@ export class ToolSearchEngine {
             this.modes.set(agent, { runCode, bridges, transport: transportNamesIn(base) });
         }
         const catalog = await this.entriesFor(agent, groups);
-        const entries = runCode ? catalog.filter(entry => entry.name !== 'tool_call') : catalog;
+        // Controlled unlock refresh narrows the catalog to the frozen baseline plus the
+        // newly revealed SKILL groups, so drift accumulated before the unlock is not absorbed.
+        const bounded = face !== undefined && face.visibleNames !== undefined
+            ? catalog.filter(entry => face.visibleNames.has(entry.name))
+            : catalog;
+        const entries = runCode ? bounded.filter(entry => entry.name !== 'tool_call') : bounded;
         const transport = transportNamesIn(base);
         const eager = face !== undefined && face.eager !== undefined
             ? new Set([...face.eager, ...this.warmNamesFor(agent)])
@@ -337,11 +348,11 @@ export class ToolSearchEngine {
             return withManifest(this.trimPtcDeclarations(base, eager) ?? base, face !== undefined && face.manifest === false ? "" : disclosure.manifest);
         }
         if (agent !== undefined) {
-            this.lastAllowed.set(agent, decision.allowed);
+            this.lastAllowed.set(lockKey(agent), decision.allowed);
             if (this.isPtcAgent(agent))
                 this.clearRestriction(agent);
             else if (this.mountedRows.has(agent))
-                this.installRestriction(agent, this.mountedRows.get(agent), this.locks.get(agent) ?? decision.allowed);
+                this.installRestriction(agent, this.mountedRows.get(agent), this.locks.get(lockKey(agent)) ?? decision.allowed);
             else
                 this.clearRestriction(agent);
         }
@@ -387,9 +398,17 @@ export class ToolSearchEngine {
     /** Lock the current disclosed allow set for one agent (session-frozen face). */
     lockAgent(agent) {
         if (agent === undefined) return;
-        const allowed = this.lastAllowed.get(agent);
+        const key = lockKey(agent);
+        const allowed = this.lastAllowed.get(key);
         if (allowed === undefined) return;
-        this.locks.set(agent, new Set(allowed));
+        this.locks.set(key, new Set(allowed));
+    }
+    /** Release one agent's frozen allow set (controlled face refresh after a SKILL unlock). */
+    clearLock(agent) {
+        if (agent === undefined) return;
+        const key = lockKey(agent);
+        this.locks.delete(key);
+        this.lastAllowed.delete(key);
     }
     /** Deny this agent's deferred tools on its own scope. */
     installRestriction(agent, rows, allowed) {
@@ -508,7 +527,7 @@ export class ToolSearchEngine {
         const matcher = runtime.config.matcher;
         if (matcher === undefined) {
             const matches = keywordSearch(query, deferred, bounded);
-            this.warm(agent, matches.map(match => match.name), 'fill');
+            this.warmTools(agent, matches.map(match => match.name), 'fill');
             return {
                 matches,
                 mode: 'keyword',
@@ -517,13 +536,13 @@ export class ToolSearchEngine {
         }
         try {
             const matches = await searchCatalog(matcher, query, deferred, bounded, this.config.matcherTimeoutMs);
-            this.warm(agent, matches.map(match => match.name), 'fill');
+            this.warmTools(agent, matches.map(match => match.name), 'fill');
             return { matches, mode: 'rerank' };
         }
         catch (error) {
             this.ctx.logger.warn(`dsh-tool-search: rerank failed, falling back to keyword matching: ${errorMessage(error)}`);
             const matches = keywordSearch(query, deferred, bounded);
-            this.warm(agent, matches.map(match => match.name), 'fill');
+            this.warmTools(agent, matches.map(match => match.name), 'fill');
             return {
                 matches,
                 mode: 'keyword',

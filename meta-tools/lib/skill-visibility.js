@@ -46,6 +46,11 @@ export function createSkillGate(cfg) {
     if (!(globalThis[storeKey] instanceof Map))
         globalThis[storeKey] = new Map();
     const revealed = globalThis[storeKey];
+    // Controlled face-refresh signal: one increment per newly unlocked group, per Agent.
+    const revKey = Symbol.for("dsh-meta-tools:skill-gate-revision");
+    if (!(globalThis[revKey] instanceof Map))
+        globalThis[revKey] = new Map();
+    const revisions = globalThis[revKey];
     const keyOf = (agent) => {
         const id = agent?.session?.id ?? agent?.id;
         return typeof id === "string" ? id : undefined;
@@ -67,10 +72,14 @@ export function createSkillGate(cfg) {
             const patterns = groups[skillName];
             if (!Array.isArray(patterns) || patterns.length === 0) return [];
             const seen = revealed.get(key) ?? new Set();
+            const isNew = !seen.has(skillName);
             seen.add(skillName);
             revealed.set(key, seen);
+            if (isNew) revisions.set(key, (revisions.get(key) ?? 0) + 1);
             return patterns;
         },
+        /** Monotonic unlock revision for one Agent; a changed value means its face may grow. */
+        revision(agent) { return revisions.get(keyOf(agent)) ?? 0; },
         /** Group keys this Agent has unlocked so far (for diagnostics/fixtures). */
         revealedGroups(agent) { return [...(revealed.get(keyOf(agent)) ?? [])]; },
     };

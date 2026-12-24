@@ -72,4 +72,19 @@ assert.ok(DEFAULT_GROUPS["godot-ai-orchestration"].includes("godot-files"));
     assert.deepEqual(gate.reveal("alpha", undefined), []);
 }
 
-console.log("RESULT skill-visibility: 6/6");
+// 7) unlock revision: monotonic per Agent, bumps only on a new group, no-op for unknown/repeat.
+{
+    const gate = createSkillGate({});
+    const agent = { id: "a6" };
+    assert.equal(gate.revision(agent), 0);
+    gate.reveal("unknown-skill", agent);
+    assert.equal(gate.revision(agent), 0);
+    gate.reveal("plugin", agent);
+    assert.equal(gate.revision(agent), 1);
+    gate.reveal("plugin", agent);
+    assert.equal(gate.revision(agent), 1, "repeat unlock is idempotent");
+    gate.reveal("godot-ai-orchestration", agent);
+    assert.equal(gate.revision(agent), 2);
+    assert.equal(gate.revision({ id: "other" }), 0, "another Agent keeps its own revision");
+}
+console.log("RESULT skill-visibility: 7/7");

@@ -221,7 +221,7 @@ function emptyLedger(sessionId) {
         task: null,
         unregisteredNotified: false,
         // 自动发放的轮次计数：lastTurn 本轮号，overTurn 超量首次出现的轮号，dry 超量后没有登记的轮数。
-        auto: { lastTurn: 0, overTurn: 0, dry: 0 },
+        auto: { lastTurn: 0, overTurn: 0, dry: 0, grantTokens: 0, pendingOrigin: '' },
         updatedAt: null,
         // 每次 provider 调用的「预算单位」增量（直计费=billed，套餐=quota），最近 12 笔。
         // 存在的理由：累计值只能告诉你「用了多少坐标」，看不出「哪一次烧得凶」。
@@ -818,7 +818,7 @@ const AUTO_DRY_ROUNDS = 2;
 function normalizeAuto(value) {
     const src = value && typeof value === 'object' ? value : {};
     const int = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
-    return { lastTurn: int(src.lastTurn), overTurn: int(src.overTurn), dry: int(src.dry) };
+    return { lastTurn: int(src.lastTurn), overTurn: int(src.overTurn), dry: int(src.dry), grantTokens: int(src.grantTokens), pendingOrigin: typeof src.pendingOrigin === 'string' ? src.pendingOrigin : '' };
 }
 
 /** 本次发放区间内已用的预算单位（重计基线之后；直计费 + 套餐两口径之和）。 */
@@ -834,15 +834,18 @@ function usedOf(ledger) {
  * @param ledger - 已加载的账本（就地修改）。
  * @param tokens - 发放额（raw token）。
  * @param note - 来源标注（自动发放写 auto:…，便于回读区分）。
-    return { lastTurn: int(src.lastTurn), overTurn: int(src.overTurn), dry: int(src.dry), grantTokens: int(src.grantTokens) };
+ * @param source - 结构化来源 { origin, syncId }；origin 取 auto | manual-ui | manual-tool | officer-sync。
  */
-function applyGrant(ledger, tokens, note) {
+function applyGrant(ledger, tokens, note, source) {
     const at = new Date().toISOString();
+    const origin = source && typeof source.origin === 'string' && source.origin ? source.origin : 'manual-ui';
     const grant = {
         id: crypto.randomUUID(),
         tokens,
         at,
         note: typeof note === 'string' ? note.slice(0, 200) : '',
+        origin,
+        ...(source && source.syncId ? { syncId: String(source.syncId).slice(0, 120) } : {}),
     };
     ledger.task = {
         id: crypto.randomUUID(),
@@ -903,7 +906,7 @@ function createRegisterTool(ctx, config) {
             const ledger = loadLedger(config, sessionId);
             // Owner 规则：每一笔 "+tok" 都从当前实际示数重计，忽略超额与余额——没有追加语义。
             // 显式登记同时清掉自动发放的轮次计数：模型已经补登，自动兜底不该再插一脚。
-            applyGrant(ledger, tokens, args?.note);
+            applyGrant(ledger, tokens, args?.note, { origin: 'manual-tool' });
             saveLedger(config, ledger);
             const used = usedOf(ledger);
             const scope = target.explicit ? '（显式指定）' : '';
@@ -979,15 +982,18 @@ function performGrant(config, payload) {
             return { ok: false, error: 'tokens must be a positive safe integer' };
         }
         const note = typeof body.note === 'string' && body.note !== '' ? body.note.slice(0, 200) : 'manual: UI grant';
+        const origin = body.origin === 'officer-sync' ? 'officer-sync' : 'manual-ui';
+        const syncId = typeof body.syncId === 'string' ? body.syncId.slice(0, 120) : '';
         const ledger = loadLedger(config, sessionId);
         if (!ledger.task) {
             const auto = normalizeAuto(ledger.auto);
             auto.grantTokens = tokens;
+            auto.pendingOrigin = origin;
             ledger.auto = auto;
             saveLedger(config, ledger);
             return { ok: true, sessionId, deferred: true, nextGrantTokens: tokens };
         }
-        applyGrant(ledger, tokens, note);
+        applyGrant(ledger, tokens, note, { origin, syncId });
         ledger.task.topUpPending = true;
         saveLedger(config, ledger);
         return { ok: true, sessionId, granted: ledger.task.granted, used: usedOf(ledger) };
@@ -1489,7 +1495,9 @@ function autoBudgetOnRequest(config, agent, turn, step) {
         if (!(Number.isSafeInteger(pending) && pending > 0) && subagent && config.subagentStartFromParent !== false) {
             startTokens = Math.max(config.autoRegisterTokens, parentRemainingOf(config, agent, ledger));
         }
-        applyGrant(ledger, startTokens, 'auto: session start');
+        const pendingOrigin = auto.pendingOrigin === 'manual-ui' || auto.pendingOrigin === 'officer-sync' || auto.pendingOrigin === 'manual-tool' ? auto.pendingOrigin : 'auto';
+        applyGrant(ledger, startTokens, pendingOrigin === 'auto' ? 'auto: session start' : 'manual: deferred grant', { origin: pendingOrigin });
+        auto.pendingOrigin = '';
         auto.grantTokens = 0;
         auto.lastTurn = turn;
         ledger.auto = auto;
@@ -1526,7 +1534,7 @@ function autoBudgetOnRequest(config, agent, turn, step) {
     }
 
     // 规则 2：连续 AUTO_DRY_ROUNDS 轮没有新的登记 → 本轮开头自动补发。
-    applyGrant(ledger, config.autoRegisterTokens, 'auto: dry rounds');
+    applyGrant(ledger, config.autoRegisterTokens, 'auto: dry rounds', { origin: 'auto' });
     auto.lastTurn = turn;
     ledger.auto = auto;
     saveLedger(config, ledger);

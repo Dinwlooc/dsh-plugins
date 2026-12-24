@@ -426,9 +426,9 @@ try {
         const localDir = tempDir();
         makePlugin(localDir, { name: 'dsh-local-inspection' });
         writeFile(path.join(localDir, 'test', 'sample.js'), "const aws = 'AKIAIOSFODNN7EXAMPLE';\n");
-        writeFile(path.join(localDir, 'src', 'config.js'), "const api_key = 'abcdefghijkl' + 'mnop';\n");
-        writeFile(path.join(localDir, 'test', 'real.js'), "const api_key = 'abcdefghijkl' + 'mnop';\n");
-        writeFile(path.join(localDir, 'test', 'marked.js'), "const api_key = 'abcdefghijkl' + 'mnop'; // privacy-test\n");
+        writeFile(path.join(localDir, 'src', 'config.js'), "const api_key = 'abcdefghijkl' + 'mnop';\n"); // privacy-test
+        writeFile(path.join(localDir, 'test', 'real.js'), "const api_key = 'abcdefghijkl' + 'mnop';\n"); // privacy-test
+        writeFile(path.join(localDir, 'test', 'marked.js'), "const api_key = 'abcdefghijkl' + 'mnop'; // privacy-test\n"); // privacy-test
         const report = checkPackage(localDir, { includeStatic: false });
         const testHit = report.findings.find((f) => f.ruleId === 'local-test-string');
         assert.ok(testHit, JSON.stringify(report.findings));
@@ -644,6 +644,7 @@ try {
         assert.equal(report.license.effective, 'MIT');
         assert.equal(report.adaptation.patchNameMatches, true);
         assert.equal(report.staticFindings.length, 0, JSON.stringify(report.staticFindings));
+        assert.equal(report.findings.filter((f) => !String(f.ruleId).startsWith('local-')).length, 0, JSON.stringify(report.findings.filter((f) => !String(f.ruleId).startsWith('local-'))));
     });
 
     await test('nested config in bundle patch parses and report paths stay normalized', () => {

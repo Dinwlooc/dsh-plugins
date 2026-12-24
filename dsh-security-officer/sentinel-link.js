@@ -216,13 +216,18 @@ export function createSentinelLink({
         try {
             if (service && typeof service.describeConfig === 'function') {
                 const described = service.describeConfig();
-                currentFingerprint = described && typeof described.configFingerprint === 'string' ? described.configFingerprint : null;
+                currentFingerprint = described ? [described.configFingerprint, described.scannerFingerprint].filter((v) => typeof v === 'string' && v !== '').join(':') || null : null;
                 const key = described && Array.isArray(described.keys) ? described.keys.find((item) => item && item.key === 'fullEcosystemScan') : null;
                 if (key && typeof key.value === 'boolean') currentMode = key.value;
             }
         } catch { currentMode = null; }
         const modeChanged = currentMode !== null && lastMode !== null && currentMode !== lastMode;
-        const fingerprintChanged = currentFingerprint !== null && lastFingerprint !== null && currentFingerprint !== lastFingerprint;
+        let cacheFingerprint = null;
+        try {
+            const cached = service && typeof service.getCache === 'function' ? service.getCache() : null;
+            if (cached) cacheFingerprint = [cached.configFingerprint, cached.scannerFingerprint].filter((v) => typeof v === 'string' && v !== '').join(':') || null;
+        } catch { cacheFingerprint = null; }
+        const fingerprintChanged = currentFingerprint !== null && (lastFingerprint !== null ? currentFingerprint !== lastFingerprint : (cacheFingerprint !== null && cacheFingerprint !== currentFingerprint));
         const cooldownRef = reason === 'idle' ? (lastAt !== null ? lastAt : lastSuccessAt) : lastSuccessAt;
         if (!force && !modeChanged && !fingerprintChanged && ttlMs > 0 && cooldownRef !== null && (safeNow() - cooldownRef) < ttlMs) {
             return Promise.resolve({ ok: true, skipped: true, reason: 'ttl' });

@@ -37,6 +37,8 @@
     "convert.js",
     "schemes.js",
     "routes.js",
+    "sync.js",
+    "price_assist.mjs",
     "suggestions.js",
     "changelog.json",
     "adapters",

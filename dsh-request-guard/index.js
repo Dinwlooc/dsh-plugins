@@ -45,6 +45,7 @@ const DEFAULTS = Object.freeze({
     failureMessageMaxChars: 400,
     sessionRepair: true,
     sessionAutoRepair: true,
+    messageFormat: 'auto',
 });
 
 /** pairing/adjacency failure texts that stage B can actually fix. */
@@ -64,6 +65,7 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'failureMessageMaxChars', type: 'number', min: 0, max: 2000, label: '失败文案上限', hint: '警告里失败信息的截断长度（0 表示不截断）。' },
     { key: 'sessionRepair', type: 'boolean', label: '会话修复引擎', hint: '启用内置 dsh-session-repair 诊断/修复端点与活会话修复计划检查。' },
     { key: 'sessionAutoRepair', type: 'boolean', label: '会话加载自动修复', hint: '会话日志加载因可确定的孤立 PTC dispatch 事件失败时，先备份原文件并自动修复后重试加载。' },
+    { key: 'messageFormat', type: 'string', enum: ['auto', 'modern', 'legacy'], label: '消息协议判定', hint: 'auto = 按结果消息判定，唯一标记时才合成（无标记或混合标记不合成）；modern = DSH 0.4 role=tool；legacy = 旧 role=toolResult。' },
 ]);
 
 function normalizeConfig(config = {}) {
@@ -82,6 +84,7 @@ function normalizeConfig(config = {}) {
         failureMessageMaxChars: Math.max(0, finite(config.failureMessageMaxChars, DEFAULTS.failureMessageMaxChars)),
         sessionRepair: config.sessionRepair !== false,
         sessionAutoRepair: config.sessionAutoRepair !== false,
+        messageFormat: ['auto', 'modern', 'legacy'].includes(config.messageFormat) ? config.messageFormat : DEFAULTS.messageFormat,
     };
 }
 
@@ -184,7 +187,7 @@ export function apply(ctx, config = {}) {
 
     const repairOutbound = (options) => {
         if (!options || !Array.isArray(options.messages)) return options;
-        const { messages, report, changed } = repairMessages(options.messages);
+        const { messages, report, changed } = repairMessages(options.messages, { format: cfg.messageFormat });
         if (!changed) return options;
         stats.repairedRequests += 1;
         stats.droppedNamelessCalls += report.droppedNamelessCalls;

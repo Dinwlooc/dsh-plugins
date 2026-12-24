@@ -21,7 +21,7 @@ A DeepSeek Harness host plugin providing the model-facing tools and host integra
 ### Interaction with other plugins
 
 - It registers system-prompt sections `dsh-meta-tools:bootstrap` (order 3140) and `dsh-meta-tools:route-pointer` (order 3150), so ordering with other prompt contributors matters; it also registers `seat-<id>` Agent presets and controls their tool face, which only affects new agents.
-- The vendored progressive-disclosure engine freezes the whole tool face on the first non-empty disclosure of a session; tools registered later by other plugins become visible only in a new session. Skill-gated groups stay hidden from discovery until the matching skill loads, while remaining callable from `run_code`; seat presets may restrict tools until a business skill unlocks them.
+- The vendored progressive-disclosure engine is compatible with DSH 0.3.x and 0.4.x. It freezes the whole tool face on the first non-empty disclosure of a session, so tools registered later by other plugins stay frozen. Skill-gated groups stay hidden from discovery until the matching skill loads, while remaining callable from `run_code`; loading a skill triggers one controlled refresh that admits that group's specialised tools to discovery while ordinary registration drift stays frozen. Seat presets may restrict tools until a business skill unlocks them.
 
 ### Customisation
 

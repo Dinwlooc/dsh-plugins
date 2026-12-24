@@ -38,6 +38,7 @@ A warn-only token budget watchdog for DeepSeek Harness: the model registers gran
 - **Auto grant**: `autoRegister` defaults on; the first request of a new session silently registers `autoRegisterTokens` (default 100000); after exceeding the budget, two consecutive turns (turns, not steps) without a new `budget_register` trigger another automatic registration at the start of the next turn with a short notice. Sub-agent dry-round top-up is off by default (`autoRegisterSubagents: false`) and can be re-enabled; a sub-agent's first grant defaults to the larger of the parent session's remaining budget and `autoRegisterTokens` (`subagentStartFromParent: true`), and falls back to `autoRegisterTokens` when that switch is off.
 - **Threshold notices**: `thresholds` defaults to `[0.6, 1.0]`; the first crossing of each threshold per session gets full wording (60% suggests compressing steps, 100% asks to stop file output and report), later crossings report position only. Sub-agents default to wording that asks the parent agent for a grant (`subagentWarnTarget: parent`); set it to `owner` to use the main Owner-facing wording instead. Notices are written only on `agent/request` into `developer/message` (`noticeChannel: context`) or `user/message` (`user`); `system` is not supported. A failed write leaves the threshold unmarked so the next step retries.
 - **Manual grants**: `POST /api/budget-watch/grant {sessionId, tokens, note}` reuses the re-baseline path and marks a pending top-up; the next step injects `New grant resets the meter: ...` once and says not to call `budget_register` again. When the session has not started, the grant is stored as the auto-grant amount for its first request and no early notice is injected.
+- **Grant provenance**: every grant entry carries `origin` (`auto` auto-grant, `manual-tool` model tool registration, `manual-ui` HTTP/service manual grant, `officer-sync` budget officer sync) and an optional `syncId`; the budget officer uses `origin` to detect manual grants for one-hop sync, and legacy ledgers without the field fall back to the `auto:` note prefix.
 - **Metering**: observes the provider usage chunk on `llm/stream` (only calls carrying `sessionId`) and keeps one ledger per session. Sub-agent spend is passed through to the parent ledger (up the parent chain) and attributed to the direct child session; a parent's `budget_status({breakdown:true})` adds one line with the sub-agent share of used budget and a per-child breakdown, while the default output stays compact. Detects split vs inclusive usage semantics by additivity of `totalTokens` (±1 tolerance) and accepts `cacheReadTokens`, `prompt_tokens_details.cached_tokens`, `cache_read_input_tokens` aliases.
 
 ### Interfaces and configuration
@@ -89,8 +90,8 @@ dsh plugin --profile desktop add @dinwlooc/dsh-budget-watch
 dsh plugin --profile desktop add link:<absolute path to plugin>   # local source
 ```
 
-```bash
-node test/run.mjs          # RESULT budget-watch test: pass=129 fail=0
+node test/run.mjs          # RESULT budget-watch test: pass=137 fail=0
+node test/run.mjs          # RESULT budget-watch test: pass=134 fail=0
 node test/rates.test.mjs   # RESULT rates.test: total=20 failed=0
 ```
 

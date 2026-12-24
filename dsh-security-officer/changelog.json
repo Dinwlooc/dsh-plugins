@@ -10,8 +10,8 @@
         "en": "Security backfill and ecosystem pulse risk caliber"
       },
       "summary": {
-        "zh": "新增只读“补全安全信息”动作并接入宿主命令通道；生态脉冲恢复能力审计细分统计与总能力审计风险分。",
-        "en": "Adds the read-only Backfill security info action on the host command channel and restores detailed capability-audit statistics and total-audit risk scoring in the ecosystem pulse."
+        "zh": "新增只读“补全安全信息”动作并接入宿主命令通道；生态脉冲恢复能力审计细分统计与总能力审计风险分；新增版本豁免安装与紫色豁免标识。",
+        "en": "Adds the read-only Backfill security info action on the host command channel, restores detailed capability-audit statistics and total-audit risk scoring in the ecosystem pulse, and adds version-exemption install with a purple exempted badge."
       },
       "changes": [
         {
@@ -38,6 +38,20 @@
           "text": {
             "zh": "生态脉冲默认显示总能力审计风险分，并可切换仅外部与仅本地；恢复各项能力审计类别的细分统计与权重（含本地检查与信任合并发现），修复类别堆叠到准入与权限及风险分被低估的问题。",
             "en": "The ecosystem pulse now defaults to the total capability-audit risk score with external-only and local-only switches; per-category audit counts and weights are restored (including local checks and merged trust findings), fixing category collapse into admission and underestimated risk scores."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "宿主因版本约束拒绝插件（incompatible-version）时，联动矩阵显示“版本不兼容”而非“接口不匹配”，不再误报集成契约不匹配，并保留宿主清单异常告警。",
+            "en": "When the host rejects a plugin for its version requirements (incompatible-version), the integration matrix now reports version incompatible instead of interface mismatch; it no longer raises a false integration contract mismatch while keeping the host bundle error warning."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "插件清单为被版本门拒绝的插件提供“豁免安装”按键，确认风险后经宿主 pluginManager 授予精确 plugin@version/runtimeVersion 豁免；已豁免插件显示紫色“已豁免”标识；宿主运行健康检测到 incompatible-version 时提示可在插件清单内尝试版本豁免安装。",
+            "en": "The plugin inventory adds an Exempt install action for version-blocked plugins: after risk confirmation it grants an exact plugin@version/runtimeVersion exemption through the host pluginManager; exempted plugins show a purple Exempted badge, and Host runtime health hints to try version-exemption install in the plugin inventory when incompatible-version is detected."
           }
         }
       ]

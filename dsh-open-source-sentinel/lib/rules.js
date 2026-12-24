@@ -99,7 +99,7 @@ function getExtension(relativePath) {
  * Optionally blank regex literal bodies when `blankRegex` is true so capability/rule
  * regex definitions never self-trigger call-site scanners.
  */
-function sanitizeCodeForScan(source, blankRegex = true) {
+export function sanitizeCodeForScan(source, blankRegex = true) {
     const chars = Array.from(source);
     const len = chars.length;
     let i = 0;

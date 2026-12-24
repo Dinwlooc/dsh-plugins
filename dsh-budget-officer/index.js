@@ -168,6 +168,15 @@ export function apply(ctx, rawConfig = {}) {
     const state = createConfigState(rawConfig, runtimeEnv());
     const serviceProbe = serviceProbeOf(ctx);
     const actions = createDashboardActions({ state, envProvider: runtimeEnv, serviceProbe });
+    if (typeof ctx.effect === 'function') {
+        ctx.effect(() => {
+            const timer = setInterval(() => {
+                try { Promise.resolve(actions.syncTick()).catch(() => {}); Promise.resolve(actions.priceTick()).catch(() => {}); } catch { /* best effort */ }
+            }, 5000);
+            if (timer && typeof timer.unref === 'function') timer.unref();
+            return () => clearInterval(timer);
+        }, 'budget-officer: budget sync tick');
+    }
     const registration = registerOfficerPlatform(ctx, {
         officerId: OFFICER_ID,
         version: OFFICER_VERSION,

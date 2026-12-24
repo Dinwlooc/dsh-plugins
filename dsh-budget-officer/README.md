@@ -41,6 +41,8 @@ Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, ses
 - Linkage maturity and origin: every adapter descriptor is normalized through the shared kit with `maturity` (`stable` default), `origin` (`builtin` default) and optional `maturityNote`, and these fields flow into the read model and linkage data; the panel renders localized “Experimental linkage” and “Local patch” badges from those fields rather than hardcoded plugin names.
 - Plugin changelog: the package ships `changelog.json` (`dsh-officer-kit/changelog@1`), exposes it as the `officer.changelog` read-model section and through `GET /budget-officer/api/changelog` (`{ ok: true, section }`), and renders a collapsible plugin-changelog card in the panel; missing or invalid changelog files degrade to a `DiagnosticIssue` in the top-level issues without blocking overview.
 - Patch channel: the declarative local patch channel (`dsh-officer-kit/patch@1`) is wired in with `patchesEnabled` defaulting to true; patches live under `$DSH_HOME/budget-officer/patches/`, stay disabled until enabled with a matching sha256, and are exposed through the `budget_officer_patch` model tool, `patch-enable`/`patch-disable`/`patch-rollback` actions, the `officer.patches` read-model section and the panel patches card; enabled patches join the adapter list with `origin:'patch'` and `maturity:'experimental'`, while bad patches are quarantined with a `DiagnosticIssue`.
+- **Budget sync:** budget-watch grant entries carry `origin` (`auto` / `manual-ui` / `manual-tool` / `officer-sync`) and `syncId`. The budget officer detects manual grants after a grant, on its polling tick and via `POST /budget-officer/api/sync`, converts and pushes them to the other controller through the adaptation layer (guard via the `/budget` command channel or loopback `workbench/action`), and publishes a `budget.sync` read-model section; automatic grants follow only the active master scheme; short-window conflicts resolve by `syncConflictPriority`; sync is amount-only (weighted tokens are treated as a money-equivalent unit, converted to CNY via `weightedPriceCnyPerMillion`; guard's raw-token dimension is cleared and guard token-only budgets are never converted back); propagation is one-hop to avoid loops; legacy raw-token caps are auto-repaired to amount-only while preserving an unlocked state, and sessions with configured prices plus historical unknown-model shadow are repriced via guard's `/budget reset-snapshot`; when guard is disabled its stale snapshots are ignored as both sync and price-assist sources; an unlocked guard session is skipped and never re-locked.
+- **Model price assist:** when `dsh-budget-guard` reports unknown (unpriced) models, the budget officer resolves them from its own pricing catalog (models.dev cache) via `guardPriceAssistProviderHints`, converts to CNY/1M `input_miss`/`input_hit`/`output` (peak equals offpeak to match the officer's estimate basis), and writes guard's `local-prices.json` through the adaptation layer calling guard's official `POST /dsh-budget/prices/save` with hot reload; already configured models are recorded in the price-assist ledger and not rewritten, and ambiguous multi-provider prices produce only a diagnostic.; when host admission rejects loopback HTTP the adaptation layer falls back to an atomic merge into guard's official `local-prices.json` (existing entries preserved; effective at guard's next load)
 - CLI compatibility actions: derives uninstalled/unconfigured CLI states from `costMeter.getState()` and dispatches compatible configuration actions through `/budget-officer/api/action`.
 - Controller layering and overlap notice: the read model adds `budget.controllers` (`dsh-budget-officer/budget.controllers@1`). `dsh-budget-guard-plugin` is the per-session hard cap (shadowCost protection), `@dinwlooc/dsh-budget-watch` is the advisory/pass-through/reverse-link watchdog, and enabling both emits `overlap=true` with a `singleMaster` recommendation rather than an issue; `dsh-os-quota` 0.2.6 failed the field test (Infinity rejected as not lossless JSON) and was removed from the no-longer-offered matrix and scheme list.
 - Anomalies: budget overruns, threshold crossings and plan errors render as a collapsible card with localized messages.
@@ -69,6 +71,8 @@ Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, ses
 | `/budget-officer/api/probe` | POST | run a manual calibration probe for a funding plan |
 | `/budget-officer/api/config` | GET/POST | list or set configuration |
 | `/budget-officer/api/grant` | POST | forward a session budget grant to budget-watch after compatibility checks |
+| `/budget-officer/api/sync` | POST | run one cross-controller budget sync tick manually |
+| `/budget-officer/api/price-assist` | POST | run one guard price-assist tick manually |
 
 **Configuration keys (defaults)**
 
@@ -90,10 +94,22 @@ Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, ses
 | `fundingPlans` | `[]` | funding amortization plan cards; optional `refreshAnchorDay` (integer `1..31`, local calendar monthly reset, off by default), `discountFactor` (`0 < f <= 1`) or contiguous half-open `segments` (`[{startAt,endAt,discountFactor,windowQuotaCny?}]`, mutually exclusive with `discountFactor`, off by default) |
 | `probe` | `{ timeoutMs: 60000, refreshWaitMs: 1500, noiseFloor: 1e-9, bucketToleranceDays: 1, costConfirmRatio: 2, calibrationRatioLimit: 5, dailyLimit: 10, historyLimit: 20, maxOutputTokens: 16, minimalPrompt: "Reply with OK only. Do not use any tools.", antigravityCli: "agy", antigravityModel: "gemini-4-neon-low", qianwenCli: "qianwen" }` | probe timeout, refresh wait, noise floor, bucket tolerance, cost confirm ratio, daily limit, history size, minimal output, fixed prompt and third-party CLI names |
 | `patchesEnabled` | `true` | enables the declarative local patch channel; each patch still requires a matching sha256 to be enabled |
+| `syncEnabled` | `true` | enable cross-controller sync for manual grants (push + platform update) |
+| `syncIntervalSec` | `10` | background sync tick interval (5..3600 seconds) |
+| `syncConflictWindowMs` | `20000` | short-window conflict check for manual grants (ms) |
+| `syncConflictPriority` | `auto` | conflict winner: `auto` uses the active scheme, or `budget-watch` / `dsh-budget-guard` |
+| `syncToBudgetWatch` | `true` | allow syncing into budget-watch |
+| `syncToBudgetGuard` | `true` | allow syncing into dsh-budget-guard |
+| `syncLocalHost` | `''` | loopback host for background guard writes (empty = last inbound request port) |
+| `guardPriceAssist` | `true` | resolve unpriced guard models from the officer's own catalog |
+| `guardPriceAssistIntervalSec` | `60` | price-assist tick interval (10..3600 seconds) |
+| `guardPriceAssistMaxModels` | `20` | maximum models configured per tick (1..100) |
+| `guardPriceAssistProviderHints` | `{deepseek:deepseek, gemini:google, glm:zhipuai, qwen:alibaba}` | model prefix to provider hint map used for catalog matching |
 
 ### Storage and limits
 
 - Configuration, active scheme, probe history and price-catalog cache persist under `$DSH_HOME/budget-officer/`; probe and ledger data remain owned by linked plugins. Existing configurations are never rewritten automatically; `providerAliases`, `refreshAnchorDay`, `discountFactor`, `segments` and `windowQuotaCny` are disabled/absent by default, and deleting them rolls back to the previous behavior.
+- The price-assist ledger lives at `$DSH_HOME/budget-officer/price-assist.json`; the officer writes guard prices through guard's official `POST /dsh-budget/prices/save` route, falling back to an atomic merge into guard's `local-prices.json` when HTTP is unavailable (existing entries preserved), and never writes guard snapshots.
 - The plugin never stores provider credentials; probes authenticate through the locally logged-in CLI and its environment variables, and it never writes to linked plugins except through explicit compatibility actions or budget-watch's grant route.
 - All POST routes validate Origin against Host; missing or failing third-party programs degrade safely while keeping other features. Windows (cmd wrappers resolved with quoted arguments preserved) and POSIX platforms are supported; Linux/macOS are not yet verified on real machines.
 - Suggested installs are informational only and are never installed automatically.
@@ -101,8 +117,8 @@ Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, ses
 
 - Calibration probe: the “Calibrate probe” button sends `POST /budget-officer/api/probe` (payload `{ planName?, provider? }`). It uses the locally logged-in CLI to send one fixed minimal request (no tools, minimal output, never auto-retried on timeout), compares the remaining fraction of the same quota bucket before and after (same resetTime, Δused above the noise floor), and writes the window-equivalent CNY as `quotaTotal=100` and `quotaValueCny=window equivalent/100`. Buckets (5h/7d/30d) are matched to the plan refreshDays (closest match; no match is rejected). Only one probe runs at a time; a missing CLI, timeout, auth failure, too-small delta, resetTime change, unavailable cost, lock conflict or half-filled calibration is rejected without writing partial fields. History keeps the last 20 attempts (including failures) without credentials or prompt text; no provider HTTP endpoints are scraped, and a missing third-party CLI degrades safely.
 
-### Install and tests
 
+### Installing and testing
 ```bash
 dsh plugin --profile desktop add link:<absolute path to this directory>
 dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer@0.1.0
@@ -110,5 +126,5 @@ dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer@0.1.0
 
 ```bash
 node dsh-budget-officer/test/run.mjs
-# RESULT budget-officer test: pass=316 fail=0
+# RESULT budget-officer test: pass=38 fail=0 (split core and compat layers)
 ```

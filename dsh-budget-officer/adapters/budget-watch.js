@@ -4,6 +4,19 @@ import { listJson, readJson, probePackage, clampPct, buildDescriptor } from './s
 import { canonicalSessionId, detectFoldMode, foldBudgetRecords, summarizeFolded } from '../folding.js';
 
 export const id = 'budget-watch';
+function normalizeLastGrant(task) {
+    const grants = Array.isArray(task && task.grants) ? task.grants : [];
+    const last = grants.length > 0 ? grants[grants.length - 1] : null;
+    if (!last || typeof last !== 'object') return null;
+    return {
+        id: typeof last.id === 'string' ? last.id : null,
+        tokens: Number.isFinite(Number(last.tokens)) ? Number(last.tokens) : null,
+        at: typeof last.at === 'string' ? last.at : null,
+        note: typeof last.note === 'string' ? last.note : '',
+        origin: typeof last.origin === 'string' ? last.origin : '',
+        syncId: typeof last.syncId === 'string' ? last.syncId : '',
+    };
+}
 export const descriptor = buildDescriptor({
     id, name: '@dinwlooc/dsh-budget-watch', role: 'control+data',
     capabilities: ['budget-ledger','soft-control','thresholds','subagent-pass-through'],
@@ -52,6 +65,7 @@ export function collect({ env = process.env, config = {}, sessionFilter = null }
             overThreshold: pct !== null && pct >= 60,
             overBudget: pct !== null && pct >= 100,
             grants: Array.isArray(task.grants) ? task.grants.length : 0,
+            lastGrant: normalizeLastGrant(task),
             source: 'budget-watch',
         });
     }
@@ -108,4 +122,30 @@ export function collect({ env = process.env, config = {}, sessionFilter = null }
             summary,
         },
     };
+}
+
+// Raw per-session ledger state for the budget sync module (no workspace filtering, no folding).
+export function isInstalled({ env = process.env } = {}) { return probePackage(env, '@dinwlooc/dsh-budget-watch').installed === true; }
+export function readSessionStates({ env = process.env } = {}) {
+    const dir = path.join(homeDir(env), 'budget-watch');
+    const out = {};
+    for (const file of listJson(dir)) {
+        const raw = readJson(file);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || (!raw.cost && !raw.task)) continue;
+        const sessionId = typeof raw.sessionId === 'string' && raw.sessionId ? raw.sessionId : path.basename(file, '.json');
+        const cost = raw.cost && typeof raw.cost === 'object' ? raw.cost : {};
+        const task = raw.task && typeof raw.task === 'object' ? raw.task : {};
+        const weighted = Number.isFinite(Number(cost.weighted)) ? Number(cost.weighted) : 0;
+        const quota = Number.isFinite(Number(cost.quota)) ? Number(cost.quota) : 0;
+        const baseline = Number.isFinite(Number(task.baselineWeighted)) ? Number(task.baselineWeighted) : 0;
+        const baselineQuota = Number.isFinite(Number(task.baselineCost && task.baselineCost.quota)) ? Number(task.baselineCost.quota) : 0;
+        out[sessionId] = {
+            sessionId,
+            granted: Number.isFinite(Number(task.granted)) ? Number(task.granted) : 0,
+            usedWeighted: Math.max(0, weighted - baseline) + Math.max(0, quota - baselineQuota),
+            updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+            lastGrant: normalizeLastGrant(task),
+        };
+    }
+    return out;
 }

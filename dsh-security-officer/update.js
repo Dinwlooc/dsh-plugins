@@ -475,6 +475,13 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
             const bundles = await manager.listBundles();
             const list = Array.isArray(bundles) ? bundles : [];
             bundleList = list;
+            let exemptionMap = {};
+            if (typeof manager.listVersionExemptions === 'function') {
+                try {
+                    const raw = manager.listVersionExemptions();
+                    exemptionMap = raw && raw.exemptions && typeof raw.exemptions === 'object' ? raw.exemptions : {};
+                } catch { exemptionMap = {}; }
+            }
             const errors = list.filter((bundle) => bundle && bundle.error).map((bundle) => ({ name: bundle.name, error: jsonSafe(bundle.error) }));
             for (const bundle of list) {
                 if (!bundle || typeof bundle.name !== 'string') continue;
@@ -483,6 +490,8 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
                     ? readPackageAuthor(resolvedProfile.dir, resolvedProfile.home, bundle.name)
                     : null;
                 const latestVersion = updateAvailability.get(bundle.name) ?? null;
+                const exemptionKey = bundle.version ? bundle.name + '@' + String(bundle.version) : null;
+                const exemptionRuntimes = exemptionKey && Array.isArray(exemptionMap[exemptionKey]) ? exemptionMap[exemptionKey].map(String) : [];
                 inventory.push({
                     name: bundle.name,
                     version: bundle.version ? String(bundle.version) : null,
@@ -495,6 +504,8 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
                     latestVersion,
                     rows: Array.isArray(bundle.rows) ? bundle.rows.length : 0,
                     error: bundle.error ? jsonSafe(bundle.error) : null,
+                    exempted: exemptionRuntimes.length > 0,
+                    exemptionRuntimes,
                     sourceKind,
                     author,
                 });

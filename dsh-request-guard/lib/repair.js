@@ -30,6 +30,9 @@ export function toolCallIds(message) {
 /** results carried by a toolResult message. */
 export function resultIds(message) {
     const blocks = blocksOf(message);
+    if (message?.role === 'tool') {
+        return typeof message.toolCallId === 'string' && message.toolCallId !== EMPTY ? [message.toolCallId] : [];
+    }
     if (message?.role !== 'toolResult' || blocks === null) return [];
     const ids = [];
     for (const block of blocks) {
@@ -71,13 +74,23 @@ function repairAssistant(message, report) {
     return { message: { ...message, content: next }, changed: true };
 }
 
-function syntheticResultMessage(callId, toolName) {
+function syntheticResultMessage(callId, toolName, modern = false) {
+    const text = render(MESSAGES.syntheticResult, { tool: toolName ?? 'unknown' });
+    if (modern) {
+        return {
+            role: 'tool',
+            source: { kind: 'tool', callId },
+            toolCallId: callId,
+            content: [{ type: 'text', text }],
+            isError: true,
+        };
+    }
     return {
         role: 'toolResult',
         content: [{
             type: 'tool-result',
             toolCallId: callId,
-            content: [{ type: 'text', text: render(MESSAGES.syntheticResult, { tool: toolName ?? 'unknown' }) }],
+            content: [{ type: 'text', text }],
             isError: true,
         }],
     };
@@ -90,7 +103,7 @@ function syntheticResultMessage(callId, toolName) {
  * @returns {{ messages: Array<object>, report: object, changed: boolean }}
  *   `messages` is the ORIGINAL array identity when nothing changed (cheap equality check).
  */
-export function repairMessages(messages) {
+export function repairMessages(messages, options = {}) {
     const report = {
         droppedNamelessCalls: 0,
         droppedOrphanResults: 0,
@@ -100,6 +113,19 @@ export function repairMessages(messages) {
         droppedAssistants: 0,
     };
     if (!Array.isArray(messages) || messages.length === 0) return { messages, report, changed: false };
+    // Protocol comes from an explicit option or from the result messages themselves:
+    // 0.4 uses role 'tool'; older logs use role 'toolResult' with tool-result blocks.
+    // With neither marker, never guess a wire format — skip synthesis and fail open.
+    const hasLegacyResult = messages.some((message) => message?.role === 'toolResult'
+        || (blocksOf(message) ?? []).some((block) => block?.type === 'tool-result'));
+    const hasModernResult = messages.some((message) => message?.role === 'tool');
+    const requested = options.format;
+    let modern = false;
+    let synthesize = false;
+    if (requested === 'modern') { modern = true; synthesize = true; }
+    else if (requested === 'legacy') { modern = false; synthesize = true; }
+    else if (hasModernResult && !hasLegacyResult) { modern = true; synthesize = true; }
+    else if (hasLegacyResult && !hasModernResult) { modern = false; synthesize = true; }
 
     // Pass 1: assistant blocks (R1/R5). Remember ids that survive per message.
     const staged = messages.map((message) => repairAssistant(message, report));
@@ -115,6 +141,23 @@ export function repairMessages(messages) {
     const consumed = new Set(); // ids whose result has already been placed
     for (let index = 0; index < kept.length; index += 1) {
         const message = kept[index];
+        if (message?.role === 'tool') {
+            if (typeof message.toolCallId !== 'string' || message.toolCallId === EMPTY) {
+                report.droppedOrphanResults += 1;
+                continue;
+            }
+            if (!announced.has(message.toolCallId)) {
+                report.droppedOrphanResults += 1;
+                continue;
+            }
+            if (consumed.has(message.toolCallId)) {
+                report.droppedStrandedResults += 1;
+                continue;
+            }
+            consumed.add(message.toolCallId);
+            out.push(message);
+            continue;
+        }
         if (message?.role === 'toolResult') {
             const blocks = blocksOf(message) ?? [];
             const keptBlocks = [];
@@ -143,16 +186,17 @@ export function repairMessages(messages) {
         // immediately follow gets a synthetic one. Look ahead first — the real
         // result is never replaced by a synthetic duplicate.
         const ahead = new Set();
-        for (let cursor = index + 1; cursor < kept.length && kept[cursor]?.role === 'toolResult'; cursor += 1) {
+        for (let cursor = index + 1; cursor < kept.length && (kept[cursor]?.role === 'toolResult' || kept[cursor]?.role === 'tool'); cursor += 1) {
             for (const id of resultIds(kept[cursor])) {
                 if (callIds.includes(id) && !consumed.has(id)) ahead.add(id);
             }
         }
         for (const id of callIds) {
             if (consumed.has(id) || ahead.has(id)) continue;
+            if (!synthesize) continue;
             consumed.add(id);
             const block = blocksOf(message).find((b) => b?.type === 'tool-call' && b.id === id);
-            out.push(syntheticResultMessage(id, block?.name));
+            out.push(syntheticResultMessage(id, block?.name, modern));
             report.synthesizedResults += 1;
         }
     }

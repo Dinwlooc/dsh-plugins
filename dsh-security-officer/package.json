@@ -84,7 +84,7 @@
       "env": ["DSH_HOME", "DSH_PROFILE", "DSH_PROFILE_DIR", "DSH_INSTALL_DIR", "OPEN_SOURCE_SENTINEL_HOME"],
       "ui": ["panel:main", "panel:conversation-view", "sidebar:panellist"],
       "process": ["cli:exit"],
-      "host": ["webServer.register", "pluginManager.listBundles", "pluginManager.listVersions", "pluginManager.updateBundle"]
+      "host": ["webServer.register", "pluginManager.listBundles", "pluginManager.listVersions", "pluginManager.updateBundle", "pluginManager.listVersionExemptions", "pluginManager.setVersionExemption"]
     }
   }
 }

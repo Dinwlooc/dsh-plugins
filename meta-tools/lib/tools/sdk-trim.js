@@ -11,6 +11,57 @@
 const MEMBER = /^ {2}(?:"([^"]+)"|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))\??\s*:/;
 const ARGS_HEADER = "interface ToolArgsMap {";
 const OUTPUT_HEADER = "interface ToolOutputMap {";
+/** DSH 0.4.x section format: one heading per tool, followed by prose and a fenced TS signature. */
+const TOOL_HEADING = /^Available `run_code` tool `(.+)`:\s*$/;
+/** Split the 0.4.x SDK text into preamble and tool blocks; undefined when no tool heading exists. */
+function newFormatBlocks(lines) {
+    const heads = [];
+    for (let i = 0; i < lines.length; i += 1) {
+        const match = TOOL_HEADING.exec(lines[i]);
+        if (match !== null) heads.push({ name: match[1].replace(/\\`/g, '`'), index: i });
+    }
+    if (heads.length === 0) return undefined;
+    const preamble = lines.slice(0, heads[0].index).join("\n").replace(/\s+$/, "");
+    const blocks = heads.map((head, k) => {
+        const end = k + 1 < heads.length ? heads[k + 1].index : lines.length;
+        return { name: head.name, text: lines.slice(head.index, end).join("\n").replace(/\s+$/, ""), lines: lines.slice(head.index, end) };
+    });
+    return { preamble, blocks };
+}
+/** Trim the 0.4.x format by dropping whole tool blocks. */
+function trimNewFormat(text, keepNames, removed) {
+    const parsed = newFormatBlocks(text.split("\n"));
+    if (parsed === undefined) return undefined;
+    const kept = [];
+    const keptBlocks = [];
+    for (const block of parsed.blocks) {
+        if (keepNames.has(block.name)) { kept.push(block.name); keptBlocks.push(block.text); continue; }
+        removed.count += 1;
+    }
+    if (removed.count === 0) return { text, removed: 0, kept };
+    const parts = [];
+    if (parsed.preamble !== "") parts.push(parsed.preamble);
+    parts.push(...keptBlocks);
+    return { text: parts.join("\n\n"), removed: removed.count, kept };
+}
+/** Parse the 0.4.x format into catalog rows: heading, prose description, raw block. */
+function parseNewFormat(text) {
+    const parsed = newFormatBlocks(text.split("\n"));
+    if (parsed === undefined || parsed.blocks.length === 0) return undefined;
+    return parsed.blocks.map((block) => {
+        const body = block.lines.slice(1);
+        const prose = [];
+        for (const line of body) {
+            if (line.startsWith("```")) break;
+            prose.push(line);
+        }
+        return {
+            name: block.name,
+            description: prose.join(" ").replace(/\s+/g, " ").trim(),
+            declaration: body.join("\n").replace(/^\s+|\s+$/g, ""),
+        };
+    });
+}
 /** Count opening minus closing braces on one line (comments are not expected here). */
 function braceDelta(line) {
     let delta = 0;
@@ -89,14 +140,17 @@ function trimInterface(text, header, keep, removed) {
 export function trimSdkDeclarations(text, keepNames) {
     if (typeof text !== "string" || text === "") return undefined;
     const removed = { count: 0 };
-    const args = trimInterface(text, ARGS_HEADER, keepNames, removed);
-    if (args === undefined) return undefined;
-    const outputs = trimInterface(args.text, OUTPUT_HEADER, keepNames, removed);
-    if (outputs === undefined) return undefined;
-    const keptArgs = args.kept;
-    const keptOut = outputs.kept;
-    const kept = [...keptArgs].filter((name) => keptOut.has(name));
-    return { text: outputs.text, removed: removed.count, kept };
+    if (text.includes(ARGS_HEADER)) {
+        const args = trimInterface(text, ARGS_HEADER, keepNames, removed);
+        if (args === undefined) return undefined;
+        const outputs = trimInterface(args.text, OUTPUT_HEADER, keepNames, removed);
+        if (outputs === undefined) return undefined;
+        const keptArgs = args.kept;
+        const keptOut = outputs.kept;
+        const kept = [...keptArgs].filter((name) => keptOut.has(name));
+        return { text: outputs.text, removed: removed.count, kept };
+    }
+    return trimNewFormat(text, keepNames, removed);
 }
 /**
  * Parse the generated declarations into catalog rows: name, one-line description,
@@ -108,7 +162,7 @@ export function parseSdkDeclarations(text) {
     if (typeof text !== "string" || text === "") return undefined;
     const lines = text.split("\n");
     const headerIndex = lines.findIndex((line) => line === ARGS_HEADER);
-    if (headerIndex < 0) return undefined;
+    if (headerIndex < 0) return parseNewFormat(text);
     const closeAt = closeIndex(lines, headerIndex);
     if (closeAt < 0) return undefined;
     const members = membersOf(lines, headerIndex, closeAt);

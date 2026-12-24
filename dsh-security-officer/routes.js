@@ -39,6 +39,10 @@ export const OFFICER_CAPABILITIES = Object.freeze([
     'officer.patches',
 ]);
 
+function jsonSafe(value) {
+    try { return JSON.parse(JSON.stringify(value)); } catch { return String(value); }
+}
+
 function buildDashboardActions({ manager, capturedAt, checks, config }) {
     const managerReady = Boolean(manager && typeof manager.listBundles === 'function');
     const disabledIssue = managerReady ? undefined : hostUnavailableIssue(MESSAGES.pluginManagerUnavailable, capturedAt);
@@ -159,13 +163,22 @@ function buildReadModel(current) {
     });
 }
 
-export function createDashboardActions({ state, getPluginManager, runtimeProvider, env = process.env, envProvider, scanState, serviceProbe, getAgents, getCommands }) {
+export function createDashboardActions({ state, getPluginManager, runtimeProvider, env = process.env, envProvider, scanState, serviceProbe, getAgents, getCommands, sentinelLink }) {
     const resolveEnv = () => (typeof envProvider === 'function' ? envProvider() : env);
     let lastUpdate = null;
     const hub = createSseHub({ eventName: 'overview' });
     function broadcast() { hub.broadcast({ at: Date.now() }); }
     function attachEventClient(response) { hub.attach(response); }
     function closeEventClients() { hub.close(); }
+    let panelSentinelInflight = null;
+    function refreshSentinelForPanel() {
+        if (!sentinelLink || typeof sentinelLink.refresh !== 'function' || panelSentinelInflight) return;
+        panelSentinelInflight = Promise.resolve()
+            .then(() => sentinelLink.refresh({ reason: 'panel', force: true }))
+            .catch(() => {})
+            .finally(() => { panelSentinelInflight = null; broadcast(); });
+    }
+
     function invalidate() {
         if (scanState) scanState.checkedAt = 0;
         broadcast();
@@ -320,12 +333,54 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
         if (result && result.ok === true) broadcast();
         return result;
     }
-    return { overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, attachEventClient, closeEventClients, invalidate, broadcast };
+    async function exemptInstall(params = {}) {
+        const manager = getPluginManager();
+        const name = params && typeof params.name === 'string' ? params.name.trim() : '';
+        const fail = (message, code, facts, user) => ({ ok: false, error: message, issues: [officerErrorIssue(message, { code, severity: 'warn', facts: facts || {}, user })] });
+        if (!manager || typeof manager.listBundles !== 'function' || typeof manager.setVersionExemption !== 'function') {
+            return fail(MESSAGES.pluginManagerUnavailable, 'E_HOST_PLUGIN_MANAGER_UNAVAILABLE');
+        }
+        if (name === '') return fail('missing plugin name', 'E_EXEMPTION_INVALID_TARGET');
+        let bundles;
+        try { bundles = await manager.listBundles(); }
+        catch (error) { return fail('host listBundles failed: ' + String(error && error.message ? error.message : error), 'E_HOST_LIST_BUNDLES_FAILED', { name }); }
+        const bundle = (Array.isArray(bundles) ? bundles : []).find((item) => item && item.name === name);
+        if (!bundle || bundle.installed !== true) {
+            return fail('plugin ' + name + ' is not installed', 'E_EXEMPTION_NOT_APPLICABLE', { name }, { title: { zh: '版本豁免不适用', en: 'Exemption not applicable' }, summary: { zh: '插件 ' + name + ' 未安装，不能授予版本豁免。', en: 'Plugin ' + name + ' is not installed, so a version exemption cannot be granted.' }, nextSteps: [] });
+        }
+        const error = bundle.error;
+        if (!error || error.code !== 'incompatible-version') {
+            return fail('plugin ' + name + ' has no incompatible-version error', 'E_EXEMPTION_NOT_APPLICABLE', { name }, { title: { zh: '版本豁免不适用', en: 'Exemption not applicable' }, summary: { zh: '插件 ' + name + ' 当前没有被宿主的版本检查拒绝。', en: 'Plugin ' + name + ' is not currently rejected by the host version check.' }, nextSteps: [] });
+        }
+        const incompatible = Array.isArray(error.incompatible) && error.incompatible.length > 0 ? error.incompatible[0] : null;
+        const version = incompatible && incompatible.version ? String(incompatible.version) : (bundle.version ? String(bundle.version) : '');
+        const runtimeVersion = incompatible && incompatible.runtimeVersion ? String(incompatible.runtimeVersion) : '';
+        if (version === '' || runtimeVersion === '') {
+            return fail('host error does not identify an exact plugin version and runtime version', 'E_EXEMPTION_INVALID_TARGET', { name });
+        }
+        const target = name + '@' + version;
+        let raw;
+        try { raw = await manager.setVersionExemption(target, runtimeVersion, true, true); }
+        catch (error) { return fail(String(error && error.message ? error.message : error), 'E_EXEMPTION_FAILED', { name, target }); }
+        const result = raw && raw.result ? raw.result : raw;
+        const application = result && typeof result.application === 'string' ? result.application : 'failed';
+        const changed = Boolean(result && result.changed === true);
+        const applied = changed && (application === 'applied' || application === 'restart-required' || application === 'overridden');
+        if (!applied) {
+            const detail = result && result.error ? JSON.stringify(result.error) : 'exemption was not applied';
+            return { ok: false, error: detail, application, changed, result: jsonSafe(result), issues: [officerErrorIssue(detail, { code: 'E_EXEMPTION_FAILED', severity: 'warn', facts: { name, target, runtimeVersion, application } })] };
+        }
+        if (scanState) scanState.checkedAt = 0;
+        broadcast();
+        return { ok: true, name, version, runtimeVersion, target, application, changed, result: jsonSafe(result), issues: [] };
+    }
+    return { refreshSentinelForPanel, overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, exemptInstall, attachEventClient, closeEventClients, invalidate, broadcast };
 }
 
 export function mountRoutes(webServer, actions) {
     const disposers = [];
     registerExactRoute(webServer, disposers, '/security-officer/api/overview', async (request, response) => {
+        try { const url = new URL(request.url || '/security-officer/api/overview', 'http://localhost'); if (url.searchParams.get('panel') === 'open') actions.refreshSentinelForPanel?.(); } catch { /* best effort */ }
         if (request.method !== 'GET') {
             response.writeHead(405, { allow: 'GET' });
             response.end();
@@ -404,7 +459,8 @@ export function mountRoutes(webServer, actions) {
         }
         const actionId = typeof body.actionId === 'string' ? body.actionId : '';
         const patchActions = ['patch-enable', 'patch-disable', 'patch-rollback'];
-        if (!['refresh', 'scan', 'check', 'full', 'backfill', ...patchActions].includes(actionId)) {
+        const exemptionActions = ['exempt-install'];
+        if (!['refresh', 'scan', 'check', 'full', 'backfill', ...patchActions, ...exemptionActions].includes(actionId)) {
             const message = 'unknown action: ' + String(actionId);
             sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_UNKNOWN_ACTION', facts: { actionId: String(actionId) } })] });
             return;
@@ -439,6 +495,20 @@ export function mountRoutes(webServer, actions) {
                     patchId: result && typeof result.id === 'string' ? result.id : (typeof params.id === 'string' ? params.id : null),
                     status: result && typeof result.status === 'string' ? result.status : null,
                     enabled: result && typeof result.enabled === 'boolean' ? result.enabled : null,
+                };
+                sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary, issues: Array.isArray(result && result.issues) ? result.issues : [], data: result }));
+                return;
+            }
+            if (exemptionActions.includes(actionId)) {
+                const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+                const result = await actions.exemptInstall(params);
+                const ok = Boolean(result && result.ok === true);
+                const summary = {
+                    kind: 'exemption',
+                    name: result && typeof result.name === 'string' ? result.name : (typeof params.name === 'string' ? params.name : null),
+                    version: result && typeof result.version === 'string' ? result.version : null,
+                    runtimeVersion: result && typeof result.runtimeVersion === 'string' ? result.runtimeVersion : null,
+                    application: result && typeof result.application === 'string' ? result.application : null,
                 };
                 sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary, issues: Array.isArray(result && result.issues) ? result.issues : [], data: result }));
                 return;

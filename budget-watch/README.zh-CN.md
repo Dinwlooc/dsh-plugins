@@ -39,6 +39,7 @@ DeepSeek Harness 的只提醒、不中断 token 预算看门狗：模型登记�
 - **阈值提醒**：`thresholds` 默认 `[0.6, 1.0]`；每档每会话首次越线给完整文案（60% 建议压缩步数，100% 要求停止文件输出并收尾汇报），之后只报位置。子代理默认使用子代理专用文案，要求其向父模型申请拨款（`subagentWarnTarget: parent`）；设为 `owner` 时与主模型相同，由 Owner 拨款。提醒只在 `agent/request` 写入 `developer/message`（`noticeChannel: context`）或 `user/message`（`user`），不提供 `system`；发送失败不标记，下一步重试。
 - **手动拨款**：`POST /api/budget-watch/grant {sessionId, tokens, note}` 复用重计逻辑并置顶注入标记；下一步注入一次 `New grant resets the meter: ...` 并提示不要再次调用 `budget_register`。会话尚未开始时只记入自动发放额度，由会话首个请求按该额度发放，不提前注入。
 - **计量**：观察 `llm/stream` 的 provider usage chunk（仅带 `sessionId` 的调用）；按会话各一本账。子代理消耗会透传给父会话账本（可沿父链上溯），并按直属子会话记录占用；父会话调用 `budget_status({breakdown:true})` 时额外给出一行子代理合计占比与逐子代理占比，默认输出保持紧凑。区分 usage 的分离式与包含式语义（按 `totalTokens` 加法同一性容差 ±1），兼容 `cacheReadTokens`、`prompt_tokens_details.cached_tokens`、`cache_read_input_tokens` 等别名。
+- **授予来源**：每条 grant 记录带 `origin`（`auto` 自动发放、`manual-tool` 模型工具登记、`manual-ui` HTTP/服务手动拨款、`officer-sync` 预算官同步）与可选 `syncId`；预算官据 `origin` 区分手动授予并做单跳同步，缺字段的旧账本按 `note` 的 `auto:` 前缀回退识别。
 
 ### 接口与配置
 
@@ -89,8 +90,8 @@ dsh plugin --profile desktop add @dinwlooc/dsh-budget-watch
 dsh plugin --profile desktop add link:<插件目录绝对路径>   # 本地源码
 ```
 
-```bash
-node test/run.mjs          # RESULT budget-watch test: pass=129 fail=0
+node test/run.mjs          # RESULT budget-watch test: pass=137 fail=0
+node test/run.mjs          # RESULT budget-watch test: pass=134 fail=0
 node test/rates.test.mjs   # RESULT rates.test: total=20 failed=0
 ```
 

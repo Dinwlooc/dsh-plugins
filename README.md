@@ -29,8 +29,9 @@ The packages are grouped by development track and availability. Integration-plat
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.1 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine with automatic session-load repair for deterministic V4 relationship corruptions |
+| `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.0 | published | Open-source release and safety sentinel: detects repository layout and per-plugin licenses, release metadata and DSH adaptation, and injects static-safety notices after risky file writes |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.1 | published | Progress-gated exploration brake (soft/hard thresholds) |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.0.1 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, tool search and prompt injection |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.1.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, DSH 0.3.x/0.4.x-compatible tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.2 | published | Warn-only token budget watchdog |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.4.3 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.1.1 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
@@ -96,7 +97,7 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 node test/version-declarations.test.mjs     # RESULT version-declarations: pass=37 fail=0
 ```
 
-`meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 19/19, run 31, tool-search 46/46, tool-lib 29, kb 8, seat registry, seat-presets 35, seat-skills 12, describe-augment 13); extra suites attention-tool 11, memory 40, names-only 5 and skill-visibility 6 also pass.
+`meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 32/32, run 31, tool-search 72/72, tool-lib 29, seat-tool 10, seat-presets 35, seat-skills 12, etc.); extra suites attention-tool 14, memory 51, names-only 5 and skill-visibility 7 also pass.
 
 `godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (81 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=59), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
 
@@ -112,4 +113,4 @@ This project is maintained by an amateur maintainer with an irregular schedule. 
 
 ### License
 
-All packages are MIT. The repository-root `LICENSE` is the MIT text and covers every folder without its own `LICENSE`; packages with their own `LICENSE` file use that copy, which matches the root text: `budget-watch`, `dsh-budget-officer`, `dsh-exploration-guard`, `dsh-file-ops`, `dsh-request-guard`, `dsh-security-officer`, `meta-tools`, `godot-creator/plugin`. The capability-audit categories and scanning approach in `dsh-security-officer` derive from dsh-xray; attribution is in [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md). Skills and workflow templates in `godot-creator` derive from upstream public sources; attribution and licenses are in [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md).
+All packages are MIT. The repository-root `LICENSE` is the MIT text and covers every folder without its own `LICENSE`; packages with their own `LICENSE` file use that copy, which matches the root text: `budget-watch`, `dsh-budget-officer`, `dsh-exploration-guard`, `dsh-file-ops`, `dsh-request-guard`, `dsh-security-officer`, `meta-tools`, `dsh-open-source-sentinel`, `godot-creator/plugin`. The capability-audit categories and scanning approach in `dsh-security-officer` derive from dsh-xray; attribution is in [dsh-security-officer/THIRD_PARTY_NOTICES.md](dsh-security-officer/THIRD_PARTY_NOTICES.md). Skills and workflow templates in `godot-creator` derive from upstream public sources; attribution and licenses are in [godot-creator/plugin/THIRD_PARTY_NOTICES.md](godot-creator/plugin/THIRD_PARTY_NOTICES.md).

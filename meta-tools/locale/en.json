@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Meta Tools",
-    "description": "Integrated meta-library (.dsh) plugin for models (1.0.0): task routing with a cold-start plan, unified project routing declarations (meta_config), an independent seat tool (meta_seat: browse/customize/dispatch, ordered model-candidate rollover, parallel Worker dispatch), prompt injection for the main agent (public/meta) and delegated children (configurable meta/SUBAGENTS.md), a vendored tool-search disclosure engine with a session-frozen catalog, and a Meta-tools settings column that edits seats and prompt files directly."
+    "description": "Integrated meta-library (.dsh) plugin for models (1.1.0): task routing with a cold-start plan, unified project routing declarations (meta_config), an independent seat tool (meta_seat: browse/customize/dispatch, ordered model-candidate rollover, parallel Worker dispatch), prompt injection for the main agent (public/meta) and delegated children (configurable meta/SUBAGENTS.md), a vendored tool-search disclosure engine with a session-frozen catalog, and a Meta-tools settings column that edits seats and prompt files directly."
   }
 }

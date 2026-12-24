@@ -1,7 +1,7 @@
 import { normalizeFundingPlans, hasHalfCalibration, fundingPlanScheduleError } from './funding.js';
 import { createConfigStore, resolveHomeDir, resolveProfileDir, configFileFor, readJsonFile, writeAtomicJson } from './lib/officer-kit/index.js';
 
-export const CONFIG_KEYS = ['enabled','displayCurrency','cnyPerUsd','refreshIntervalSec','conversionPolicy','weightedPriceCnyPerMillion','weightedRatios','watchedPlugins','enableModelsDev','pricingCacheTtlMs','pricingFetchTimeoutMs','crossCheckDeltaPct','providerAliases','fundingPlans','probe','patchesEnabled'];
+export const CONFIG_KEYS = ['enabled','displayCurrency','cnyPerUsd','refreshIntervalSec','conversionPolicy','weightedPriceCnyPerMillion','weightedRatios','watchedPlugins','enableModelsDev','pricingCacheTtlMs','pricingFetchTimeoutMs','crossCheckDeltaPct','providerAliases','fundingPlans','probe','patchesEnabled','syncEnabled','syncIntervalSec','syncConflictWindowMs','syncConflictPriority','syncToBudgetWatch','syncToBudgetGuard','syncLocalHost','guardPriceAssist','guardPriceAssistIntervalSec','guardPriceAssistMaxModels','guardPriceAssistProviderHints'];
 export const DEFAULTS = Object.freeze({
     enabled: true,
     displayCurrency: 'CNY',
@@ -33,9 +33,20 @@ export const DEFAULTS = Object.freeze({
         qianwenCli: 'qianwen',
     }),
     patchesEnabled: true,
+    syncEnabled: true,
+    syncIntervalSec: 10,
+    syncConflictWindowMs: 20000,
+    syncConflictPriority: 'auto',
+    syncToBudgetWatch: true,
+    syncToBudgetGuard: true,
+    syncLocalHost: '',
+    guardPriceAssist: true,
+    guardPriceAssistIntervalSec: 60,
+    guardPriceAssistMaxModels: 20,
+    guardPriceAssistProviderHints: Object.freeze({ deepseek: 'deepseek', gemini: 'google', glm: 'zhipuai', qwen: 'alibaba' }),
 });
 function cloneValue(key, value) {
-    if (key === 'weightedRatios' || key === 'probe' || key === 'providerAliases') return { ...value };
+    if (key === 'weightedRatios' || key === 'probe' || key === 'providerAliases' || key === 'guardPriceAssistProviderHints') return { ...value };
     if (key === 'watchedPlugins') return [...value];
     if (key === 'fundingPlans') return value.map((plan) => ({ ...plan, ...(Array.isArray(plan.segments) ? { segments: plan.segments.map((segment) => ({ ...segment })) } : {}) }));
     return value;
@@ -53,6 +64,25 @@ export function validateField(key, value) {
     switch (key) {
         case 'enabled': return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
         case 'patchesEnabled': return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
+        case 'syncEnabled': case 'syncToBudgetWatch': case 'syncToBudgetGuard': return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
+        case 'syncIntervalSec': { const v = clampNumber(value, 5, 3600); return v === undefined || !Number.isInteger(v) ? { ok: false, error: 'expected integer between 5 and 3600' } : { ok: true, value: v }; }
+        case 'syncConflictWindowMs': { const v = clampNumber(value, 0, 300000); return v === undefined || !Number.isInteger(v) ? { ok: false, error: 'expected integer between 0 and 300000' } : { ok: true, value: v }; }
+        case 'syncConflictPriority': return value === 'auto' || value === 'budget-watch' || value === 'dsh-budget-guard' ? { ok: true, value } : { ok: false, error: 'expected auto, budget-watch or dsh-budget-guard' };
+        case 'syncLocalHost': { if (value === '') return { ok: true, value: '' }; return typeof value === 'string' && /^(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(value) ? { ok: true, value } : { ok: false, error: 'expected empty string or loopback host:port' }; }
+        case 'guardPriceAssist': return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
+        case 'guardPriceAssistIntervalSec': { const v = clampNumber(value, 10, 3600); return v === undefined || !Number.isInteger(v) ? { ok: false, error: 'expected integer between 10 and 3600' } : { ok: true, value: v }; }
+        case 'guardPriceAssistMaxModels': { const v = clampNumber(value, 1, 100); return v === undefined || !Number.isInteger(v) ? { ok: false, error: 'expected integer between 1 and 100' } : { ok: true, value: v }; }
+        case 'guardPriceAssistProviderHints': {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'expected object mapping model prefixes to provider hints' };
+            const out = {};
+            for (const [rawPrefix, rawHint] of Object.entries(value)) {
+                if (typeof rawPrefix !== 'string' || typeof rawHint !== 'string') return { ok: false, error: 'provider hint keys and values must be strings' };
+                const prefix = rawPrefix.trim().toLowerCase(); const hint = rawHint.trim().toLowerCase();
+                if (!prefix || prefix.length > 40 || !hint || hint.length > 80) return { ok: false, error: 'provider hint entries must be non-empty (prefix <= 40, hint <= 80)' };
+                out[prefix] = hint;
+            }
+            return { ok: true, value: out };
+        }
         case 'displayCurrency': return value === 'CNY' || value === 'USD' ? { ok: true, value } : { ok: false, error: 'expected CNY or USD' };
         case 'cnyPerUsd': { const v = clampNumber(value, 0.1, 100); return v === undefined ? { ok: false, error: 'expected number between 0.1 and 100' } : { ok: true, value: v }; }
         case 'refreshIntervalSec': { const v = clampNumber(value, 15, 3600); return v === undefined || !Number.isInteger(v) ? { ok: false, error: 'expected integer between 15 and 3600' } : { ok: true, value: v }; }
@@ -179,6 +209,17 @@ export function createConfigState(rawConfig = {}, env = process.env) {
 const CONFIG_META = {
     enabled: { range: 'boolean', effect: '启用或停用插件能力与入口' },
     patchesEnabled: { range: 'boolean', effect: '启用声明式本地补丁通道；单补丁仍需匹配 sha256 显式启用' },
+    syncEnabled: { range: 'boolean', effect: '启用手动拨款跨控制器同步（预算官记平台并按节点推送）' },
+    syncIntervalSec: { range: '5..3600 整数秒', effect: '后台同步巡检间隔' },
+    syncConflictWindowMs: { range: '0..300000 整数毫秒', effect: '手动拨款的短期竞争判定窗口' },
+    syncConflictPriority: { range: 'auto | budget-watch | dsh-budget-guard', effect: '竞争时优先的控制器；auto 取当前主控方案' },
+    syncToBudgetWatch: { range: 'boolean', effect: '允许把强控制插件的手动拨款同步到 budget-watch' },
+    syncToBudgetGuard: { range: 'boolean', effect: '允许把 budget-watch 的手动/主控自动拨款同步到强控制插件' },
+    syncLocalHost: { range: '空字符串或 loopback host:port', effect: '后台同步写 guard 时使用的回环地址；空则取最近一次入站请求的端口' },
+    guardPriceAssist: { range: 'boolean', effect: '允许用预算官定价表为强控制插件补配未知模型价格' },
+    guardPriceAssistIntervalSec: { range: '10..3600 整数秒', effect: '模型价格补配巡检间隔' },
+    guardPriceAssistMaxModels: { range: '1..100 整数', effect: '单次巡检最多补配的模型数' },
+    guardPriceAssistProviderHints: { range: '模型前缀→provider 提示的对象', effect: '未知模型归属 provider 的前缀映射，用于匹配定价表' },
     displayCurrency: { range: 'CNY | USD', effect: '面板金额显示币种' },
     cnyPerUsd: { range: '0.1..100', effect: 'CNY/USD 换算汇率' },
     refreshIntervalSec: { range: '15..3600 整数秒', effect: '面板自动刷新间隔' },

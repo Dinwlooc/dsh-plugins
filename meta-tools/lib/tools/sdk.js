@@ -33,6 +33,8 @@ export const PTC_MANIFEST_HEADER = 'Deferred tool catalog — these tools are NO
 function rendererFor(text) {
     if (text.includes('interface ToolArgsMap'))
         return renderToolsSdk;
+    if (text.includes('Available `run_code` tool `'))
+        return renderToolsSdk;
     if (text.includes('TypedDict'))
         return typeof renderToolsSdkPy === 'function' ? renderToolsSdkPy : undefined;
     return undefined;

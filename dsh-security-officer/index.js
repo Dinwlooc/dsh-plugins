@@ -188,7 +188,7 @@ export function apply(ctx, rawConfig = {}) {
     registerOwnedTool(ctx, createUpdateTool(ctx, state, runtimeProvider, runtimeEnv, scanState, serviceProbe), 'dsh-security-officer: security_officer_update');
     registerOwnedTool(ctx, createPatchTool(state, runtimeEnv, serviceProbe), 'dsh-security-officer: security_officer_patch');
     const getPluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined);
-    const actions = createDashboardActions({ state, getPluginManager, runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe, getAgents: () => (typeof ctx.get === 'function' ? ctx.get('agents') : undefined), getCommands: () => (typeof ctx.get === 'function' ? ctx.get('commands') : undefined) });
+    const actions = createDashboardActions({ state, getPluginManager, runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe, sentinelLink, getAgents: () => (typeof ctx.get === 'function' ? ctx.get('agents') : undefined), getCommands: () => (typeof ctx.get === 'function' ? ctx.get('commands') : undefined) });
     if (typeof ctx.on === 'function') {
         ctx.effect(() => {
             const off = ctx.on('agent/status', (payload) => {

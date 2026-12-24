@@ -68,6 +68,7 @@ export function describeIntegration({ name, bundle, runtime, serviceProbe, env, 
     const probe = installed && enabled ? probeService(descriptor, serviceProbe) : null;
     const toolProbe = installed && enabled ? probeTools(descriptor, serviceProbe) : null;
     let compatibility;
+    const hostErrorCode = bundle && bundle.error && typeof bundle.error === 'object' ? bundle.error.code : null;
     if (!installed) compatibility = 'missing';
     else if (!enabled) compatibility = 'disabled';
     else if (probe) {
@@ -86,6 +87,8 @@ export function describeIntegration({ name, bundle, runtime, serviceProbe, env, 
     }
     const data = installed ? collectIntegrationData(name, { env, profileDir, probe, service }) : null;
     if (installed && enabled && data && data.incompatible === true) compatibility = 'mismatch';
+    // A bundle rejected by the host version gate never loaded its tools; that is a version block, not an interface drift.
+    if (installed && enabled && hostErrorCode === 'incompatible-version') compatibility = 'incompatible-version';
     const item = {
         name,
         installed,

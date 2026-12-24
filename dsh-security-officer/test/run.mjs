@@ -221,6 +221,57 @@ try {
     });
 
     await test('full update runs scan, host update and unified checks with sentinel capabilities and risk mapping', async () => {
+    await test('incompatible-version bundles classify as version blocked and exemption grants the exact pair', async () => {
+        const exemptions = {};
+        const bundles = [
+            { name: 'dsh-score', version: '0.2.42', enabled: true, installed: true, availability: 'profile', rows: [], error: { code: 'incompatible-version', incompatible: [{ name: 'dsh-score', version: '0.2.42', runtimeVersion: '0.4.0-alpha.1', requirements: { 'engines.dsh': '>=0.3.0-rc.4 <0.4.0-0' } }] } },
+            { name: 'normal', version: '1.0.0', enabled: true, installed: true, availability: 'profile', rows: [] },
+        ];
+        const calls = [];
+        const manager = {
+            async listBundles() { return bundles; },
+            listVersionExemptions() { return { exemptions, warnings: [] }; },
+            async setVersionExemption(target, runtimeVersion, enabled, risk) {
+                calls.push({ target, runtimeVersion, enabled, risk });
+                if (target === 'dsh-score@0.2.42' && runtimeVersion === '0.4.0-alpha.1' && enabled === true && risk === true) {
+                    exemptions[target] = [runtimeVersion];
+                    delete bundles[0].error;
+                    return { changed: true, application: 'applied' };
+                }
+                return { changed: false, application: 'failed' };
+            },
+        };
+        const toolsProbe = (name) => name === 'tools' ? { get: (tool) => (['score', 'score_report', 'score_badge'].includes(tool) ? { name: tool } : undefined) } : undefined;
+        const state = createConfigState({ profile: 'testp', watchedPlugins: ['dsh-score'] }, { DSH_HOME: home });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, serviceProbe: toolsProbe });
+        const before = await unifiedChecks({ pluginManager: manager, config: state.config, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, serviceProbe: toolsProbe });
+        assert.equal(before.integrations[0].compatibility, 'incompatible-version');
+        assert.equal(before.integrations[0].toolProbe.missingTools.length, 0);
+        assert.equal(before.issues.some((issue) => issue.code === 'E_INTEGRATION_MISMATCH'), false);
+        assert.equal(before.inventory.find((item) => item.name === 'dsh-score').exempted, false);
+        const denied = await actions.exemptInstall({ name: 'normal' });
+        assert.equal(denied.ok, false);
+        assert.equal(denied.issues[0].code, 'E_EXEMPTION_NOT_APPLICABLE');
+        assert.equal(calls.length, 0);
+        const granted = await actions.exemptInstall({ name: 'dsh-score' });
+        assert.equal(granted.ok, true);
+        assert.deepEqual(calls[0], { target: 'dsh-score@0.2.42', runtimeVersion: '0.4.0-alpha.1', enabled: true, risk: true });
+        const after = await unifiedChecks({ pluginManager: manager, config: state.config, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, serviceProbe: toolsProbe });
+        assert.equal(after.inventory.find((item) => item.name === 'dsh-score').exempted, true);
+        assert.equal(after.inventory.find((item) => item.name === 'dsh-score').error, null);
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+        const req = Readable.from([Buffer.from(JSON.stringify({ actionId: 'exempt-install', params: { name: 'dsh-score' } }))]);
+        req.method = 'POST';
+        req.headers = { origin: 'http://127.0.0.1:4321', host: '127.0.0.1:4321' };
+        const res = { statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } };
+        await actionRoute.handler(req, res);
+        assert.equal(res.statusCode, 200);
+        assert.equal(JSON.parse(res.body).ok, false);
+        assert.equal(JSON.parse(res.body).issues[0].code, 'E_EXEMPTION_NOT_APPLICABLE');
+    });
+
         const manager = fakeManager();
         const sentinelManager = {
             async listBundles() {
@@ -487,9 +538,10 @@ try {
                     scannedPlugins: ['p'],
                     findings: [{ name: 'p', version: '1', dir: '.', categories: [{ id: 'admission', risk: 'low', files: ['a.js'], matches: [{ file: 'a.js', line: 3, column: 1, snippet: 'cors' }] }, { id: 'release', risk: 'high', files: ['package.json'], matches: [{ file: 'package.json', line: null, column: null, snippet: 'missing license' }] }] }],
                 },
-                host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
+                host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 1 }, errors: [{ name: 'blocked-plugin', error: { code: 'incompatible-version', incompatible: [{ name: 'blocked-plugin', version: '0.2.42', runtimeVersion: '0.4.0-alpha.1', requirements: {} }] } }] },
                 integrations: [{ name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.1', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'airlock', collector: 'airlock', surface: 'service+slots', rpc: ['scanInstalled', 'trust'], actions: [{ id: 'rescan', rpc: 'airlock.scanInstalled' }, { id: 'trust', rpc: 'airlock.trust', primary: true }] }, data: { available: true, reports: [{ packageName: 'demo-plugin', version: '1.0.0', score: 91, level: 'pass', checkedAt: '2026-01-02T03:00:00Z', reasons: [] }] } }, { name: 'dsh-dashcam', installed: true, enabled: true, version: '2.2.0', compatibility: 'compatible', mode: 'suggested', adapter: { capability: 'ledger', surface: 'routes+overlay' } }, { name: 'dsh-score', installed: true, enabled: true, version: '0.2.39', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'quality', surface: 'tools' }, data: { available: true, count: 1, latest: { target: 'demo-pkg', total: 88, grade: 'A' }, scores: [{ target: 'demo-plugin', total: 88, grade: 'A', dimensions: { install: { status: 'pass', score: 90 }, maintenance: { status: 'pass', score: 80 }, documentation: { status: 'pass', score: 85 }, security: { status: 'pass', score: 92 }, compliance: { status: 'pass', score: 88 } } }] } }],
                 inventory: [{ name: 'demo-plugin', version: '1.0.0', installed: true, enabled: true, sourceKind: 'local', availability: 'profile' }, { name: 'broken-plugin', version: '0.1.0', installed: true, enabled: false, error: { code: 'failed' }, sourceKind: 'local', availability: 'profile' }],
+                inventory: [{ name: 'demo-plugin', version: '1.0.0', installed: true, enabled: true, sourceKind: 'local', availability: 'profile' }, { name: 'broken-plugin', version: '0.1.0', installed: true, enabled: false, error: { code: 'failed' }, sourceKind: 'local', availability: 'profile' }, { name: 'blocked-plugin', version: '0.2.42', installed: true, enabled: true, error: { code: 'incompatible-version', incompatible: [{ name: 'blocked-plugin', version: '0.2.42', runtimeVersion: '0.4.0-alpha.1', requirements: {} }] }, exempted: false, exemptionRuntimes: [], sourceKind: 'local', availability: 'profile' }, { name: 'exempt-plugin', version: '2.2.0', installed: true, enabled: true, exempted: true, exemptionRuntimes: ['0.4.0-alpha.1'], sourceKind: 'local', availability: 'profile' }],
                 fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@2', dimensionIds: ['install', 'maintenance', 'documentation', 'security', 'compliance'], targets: [{ targetId: 'pkg:demo-plugin', target: 'demo-plugin', aliases: ['demo-plugin'], dimensionIds: ['install', 'maintenance', 'documentation', 'security', 'compliance'], dimensions: {install:{status:'single-source',verdict:'pass',score:90,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:90}],crossCheck:{status:'single-source',providers:['dsh-score']}}, maintenance:{status:'single-source',verdict:'pass',score:80,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:80}],crossCheck:{status:'single-source',providers:['dsh-score']}}, documentation:{status:'single-source',verdict:'pass',score:85,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:85}],crossCheck:{status:'single-source',providers:['dsh-score']}}, security:{status:'single-source',verdict:'pass',score:92,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:92}],crossCheck:{status:'single-source',providers:['dsh-score']}}, compliance:{status:'single-source',verdict:'pass',score:88,sources:[{provider:'dsh-score',status:'pass',verdict:'pass',score:88}],crossCheck:{status:'single-source',providers:['dsh-score']}}}, crossCheck: { status: 'single-source', dimensions: { install: 'single-source', maintenance: 'single-source', documentation: 'single-source', security: 'single-source', compliance: 'single-source' } } }] },
                 runtime: null,
                 risk: { schema: 'dsh-security-officer/risk@1', low: { score: 1, counts: {} }, high: { score: 4, counts: {} }, total: 5, source: 'open-source-sentinel' },
@@ -553,6 +605,11 @@ try {
         assert.ok(serialized.includes('inventory.legend.off'));
         assert.ok(serialized.includes('inventory.group.stats'));
         assert.ok(serialized.includes('inventory.legend.err'));
+        assert.ok(serialized.includes('inventory.exemptAction'));
+        assert.ok(serialized.includes('inventory.exempted'));
+        assert.ok(serialized.includes('so-int-state exempt'));
+        assert.ok(serialized.includes('so-btn-exempt'));
+        assert.ok(serialized.includes('host.exemptHint'));
         assert.equal(serialized.includes('inventory.airlock.badge'), false);
         assert.ok(serialized.includes('so-inv-head'));
         assert.ok(serialized.includes('so-inv-details'));
@@ -1516,6 +1573,26 @@ try {
             const staleAllowed = await readOfficerSection(ctx, 'stale-probe', 'probe.x', { expectedSchema: 'probe-officer/probe.x@1', allowStale: true });
             assert.equal(staleAllowed.ok, true);
             assert.equal(staleAllowed.stale, true);
+    await test('panel open triggers a forced sentinel refresh with in-flight dedupe', async () => {
+        const calls = [];
+        const actions = createDashboardActions({
+            state: { config: { ...DEFAULTS } },
+            getPluginManager: () => undefined,
+            env: { DSH_HOME: tmp, DSH_PROFILE: 'testp' },
+            scanState: { scan: null, checkedAt: 0 },
+            sentinelLink: { refresh: async (options) => { calls.push(options); return { ok: true }; } },
+        });
+        assert.equal(typeof actions.refreshSentinelForPanel, 'function');
+        actions.refreshSentinelForPanel();
+        actions.refreshSentinelForPanel();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(calls.length, 1, 'concurrent panel opens reuse one in-flight refresh');
+        assert.deepEqual(calls[0], { reason: 'panel', force: true });
+        actions.refreshSentinelForPanel();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(calls.length, 2, 'a later panel open refreshes again');
+    });
+
         } finally {
             if (savedHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = savedHome;
             if (savedProfile === undefined) delete process.env.DSH_PROFILE; else process.env.DSH_PROFILE = savedProfile;

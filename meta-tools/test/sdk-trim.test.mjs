@@ -101,6 +101,52 @@ const SAMPLE = [
   ok("parser refuses unrelated text", parseSdkDeclarations("hello") === undefined);
   ok("parser refuses empty text", parseSdkDeclarations("") === undefined);
 }
+// 6. DSH 0.4.x format: one `Available \`run_code\` tool \`<name>\`:` block per tool.
+{
+  const { trimSdkDeclarations, parseSdkDeclarations } = await import("../lib/tools/sdk-trim.js");
+  const NEW_SAMPLE = [
+    "program instructions",
+    "",
+    "```ts",
+    "type JsonValue = null | boolean | number | string;",
+    "```",
+    "",
+    "Available `run_code` tool `keep_me`:",
+    "",
+    "Keeps this one.",
+    "",
+    "```ts",
+    "tools.keep_me: (args: { n: number }) => Promise<string>",
+    "```",
+    "",
+    "Available `run_code` tool `demo_tool`:",
+    "",
+    "Does a demo thing.",
+    "",
+    "```ts",
+    "tools.demo_tool: (args: { count: number }) => Promise<JsonValue>",
+    "```",
+    "",
+    "Available `run_code` tool `drop_me`:",
+    "",
+    "```ts",
+    "tools.drop_me: (args: {}) => Promise<void>",
+    "```",
+  ].join("\n");
+  const r = trimSdkDeclarations(NEW_SAMPLE, new Set(["keep_me"]));
+  ok("0.4 trimmer returns a result", r !== undefined);
+  ok("0.4 keeps the preamble", r !== undefined && r.text.includes("program instructions") && r.text.includes("type JsonValue"));
+  ok("0.4 keep_me survives with its signature", r !== undefined && r.text.includes("Available `run_code` tool `keep_me`:") && r.text.includes("tools.keep_me:"));
+  ok("0.4 deferred tools are gone", r !== undefined && !r.text.includes("demo_tool") && !r.text.includes("drop_me") && !r.text.includes("Does a demo thing."));
+  ok("0.4 removed count counts blocks", r !== undefined && r.removed === 2, r && String(r.removed));
+  const all = trimSdkDeclarations(NEW_SAMPLE, new Set(["keep_me", "demo_tool", "drop_me"]));
+  ok("0.4 keeping all is unchanged", all !== undefined && all.removed === 0 && all.text === NEW_SAMPLE);
+  const rows = parseSdkDeclarations(NEW_SAMPLE);
+  ok("0.4 parser returns one row per heading", rows !== undefined && rows.length === 3 && rows.map((x) => x.name).join(",") === "keep_me,demo_tool,drop_me", rows && JSON.stringify(rows.map((x) => x.name)));
+  ok("0.4 row carries description", rows !== undefined && rows[1].description === "Does a demo thing.", rows && rows[1].description);
+  ok("0.4 row carries raw block", rows !== undefined && rows[1].declaration.includes("tools.demo_tool:") && rows[1].declaration.includes("count: number"));
+  ok("0.4 parser refuses prose without headings", parseSdkDeclarations("hello world") === undefined);
+}
 console.log(out.join("\n"));
 console.log("RESULT sdk-trim-fixtures: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length);
 if (out.some((l) => l.startsWith("FAIL"))) process.exitCode = 1;

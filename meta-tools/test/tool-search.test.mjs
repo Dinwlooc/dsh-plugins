@@ -357,6 +357,85 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
     const parsed = JSON.parse(value);
     ok("tool_call dispatches through a batch input inside expose", parsed.ok === true && parsed.value.ok === 1 && lifted === 1 && Array.isArray(calls[0].calls) && calls[0].calls[0].name === "glob" && calls[0].calls[0].arguments === '{"p":1}', value);
 }
+// 16. DSH 0.4.x SDK text (per-tool markdown blocks): catalog parses, trims, searches
+{
+    const names = ["run_code", "tool_search", "tool_describe", "tool_call", "todo_write", "read", "glob"];
+    for (let i = 0; i < 20; i++) names.push("deferred_" + i);
+    const schemas = names.map((n) => ({ name: n, description: "d " + n, parameters: { type: "object", properties: {} } }));
+    const block = (s) => "Available `run_code` tool `" + s.name + "`:\n\n" + s.description + "\n\n```ts\ntools." + s.name + ": (args: {}) => Promise<unknown>\n```";
+    const sdkText = ["```ts\ntype JsonValue = 1;\n```", ...schemas.map(block)].join("\n\n");
+    const ctx = { tools: { getAll: () => schemas.map((s) => ({ ...s })), get: (n) => schemas.find((s) => s.name === n) }, logger: { warn() {} }, on() {} };
+    const b = createToolSearch(ctx);
+    const scope = { session: { id: "v04", header: { cwd: process.cwd() } } };
+    const ptc = { sections: [{ name: "tools:ptc-only", text: "only run_code" }, { name: "tools:sdk", text: sdkText }], contexts: [] };
+    const out04 = await b.engine.assemble(ptc, scope);
+    const decl = out04.sections.find((s) => s.name === "tools:sdk").text;
+    ok("0.4 ptc: deferred declarations trimmed", decl.includes("tools.todo_write:") && decl.includes("tools.tool_search:") && !decl.includes("tools.deferred_0:") && !decl.includes("tools.tool_call:"));
+    ok("0.4 ptc: preamble survives trimming", decl.includes("type JsonValue = 1;"));
+    const manifest = out04.contexts.find((c) => c.name === "tool-search:catalog");
+    ok("0.4 ptc: manifest carries deferred tool names", manifest !== undefined && manifest.text.includes("deferred_0") && manifest.text.includes("deferred_19"), manifest && manifest.text.slice(0, 160));
+    const view = await b.engine.catalogView(scope);
+    ok("0.4 ptc: catalog view is non-empty", view.count > 0, JSON.stringify(view).slice(0, 160));
+    let searchResult;
+    let searchError;
+    try { searchResult = await b.engine.search("deferred_0", 5, scope); } catch (error) { searchError = error; }
+    ok("0.4 ptc: search warms without the warm-name collision", searchError === undefined && Array.isArray(searchResult.matches) && searchResult.matches.some((m) => m.name === "deferred_0"), searchError ? String(searchError) : JSON.stringify(searchResult).slice(0, 160));
+}
+// 17. SKILL unlock on a frozen face: only the unlock refreshes the catalog; ordinary drift stays frozen
+{
+    const { createSkillGate } = await import("../lib/skill-visibility.js");
+    const names = ["run_code", "tool_search", "tool_describe", "tool_call", "todo_write", "read", "glob", "godot-files", "godot_check", "plugin_manager", "plugin_market"];
+    for (let i = 0; i < 20; i++) names.push("tool_" + i);
+    let schemas = names.map((n) => ({ name: n, description: "d " + n, parameters: { type: "object", properties: {} } }));
+    let hook;
+    const ctx = {
+        tools: {
+            getAll: () => schemas.map((s) => ({ ...s })),
+            get: (n) => schemas.find((s) => s.name === n),
+            execute: async () => ({}),
+            register: () => () => {},
+        },
+        logger: { warn() {} },
+        on: (event, fn) => { if (event === "system-prompt/assemble") hook = fn; return () => {}; },
+        effect: (fn) => fn(),
+    };
+    const gate = createSkillGate({});
+    const built = createToolSearch(ctx);
+    installToolSearch(ctx, built, gate);
+    const agent = { session: { id: "unlock-face", header: { cwd: process.cwd() } } };
+    const assembly = () => ({
+        sections: [{ name: "tools:sdk", text: "interface ToolArgsMap {\n}\ninterface ToolOutputMap {\n}" }],
+        tools: schemas.map((s) => ({ ...s })),
+        contexts: [],
+    });
+    const run = async () => hook(undefined, { scope: agent, session: agent.session }, async () => assembly());
+    const catalogOf = (a) => (a.contexts.find((c) => c.name === "tool-search:catalog") || { text: "" }).text;
+    const first = await run();
+    ok("skill gate hides the packaged group from the frozen catalog", !catalogOf(first).includes("godot-files") && catalogOf(first).includes("tool_0"));
+    schemas = [...schemas, { name: "pre_unlock_late", description: "drift before unlock", parameters: { type: "object", properties: {} } }];
+    const frozenBefore = await run();
+    ok("registration drift before the unlock stays invisible", !catalogOf(frozenBefore).includes("pre_unlock_late"));
+    gate.reveal("godot-ai-orchestration", agent);
+    const second = await run();
+    ok("SKILL unlock refreshes the frozen face and reveals the gated tools", catalogOf(second).includes("godot-files") && catalogOf(second).includes("godot_check"));
+    ok("unlock catalog stays names-only", !catalogOf(second).includes("d godot-files") && catalogOf(second).includes("godot-files"));
+    ok("pre-unlock drift is not absorbed by the unlock refresh", !catalogOf(second).includes("pre_unlock_late"));
+    schemas = [...schemas, { name: "mcp__godot-ai__late_old_group", description: "old-group drift before second unlock", parameters: { type: "object", properties: {} } }];
+    gate.reveal("plugin", agent);
+    const secondUnlock = await run();
+    ok("second unlock adds only the newly revealed group", catalogOf(secondUnlock).includes("plugin_manager") && catalogOf(secondUnlock).includes("plugin_market"));
+    ok("old-group drift registered after its unlock is not absorbed by a later unlock", !catalogOf(secondUnlock).includes("mcp__godot-ai__late_old_group"));
+    schemas = [...schemas, { name: "late_tool", description: "registered after unlock", parameters: { type: "object", properties: {} } }];
+    const third = await run();
+    ok("ordinary registration drift stays frozen after the unlock", !catalogOf(third).includes("late_tool") && catalogOf(third).includes("godot-files"));
+    const e = built.engine;
+    const wrapA = { session: { id: "lock-session" } };
+    const wrapB = { session: { id: "lock-session" } };
+    e.lastAllowed.set("lock-session", new Set(["x"]));
+    e.lockAgent(wrapA);
+    e.clearLock(wrapB);
+    ok("lock release is keyed by session id across Agent wrappers", !e.locks.has("lock-session") && !e.lastAllowed.has("lock-session"));
+}
 console.log(out.join("\n"));
 console.log("RESULT tool-search-fixtures: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length + (real ? " (host modules)" : " (stubs)"));
 if (out.some((l) => l.startsWith("FAIL"))) process.exitCode = 1;

@@ -65,7 +65,23 @@
             "zh": "面板内的会话预算拨款功能尚未验证，用户暂时不要使用；其余只读聚合、控制方案与配置功能不受影响。",
             "en": "Session budget grants from the panel are not yet verified; users should not use this feature for now. Other read-only aggregation, control schemes and configuration features are unaffected."
           }
+      },
+      {
+        "kind": "compatibility",
+        "action": "added",
+        "text": {
+          "zh": "手动拨款跨控制器同步（实验性）：budget-watch grant 增 origin/syncId；预算官在授予后、后台巡检与 POST /budget-officer/api/sync 节点把手动拨款换算后同步到另一控制器，自动拨款只按主控方案生效，同步按金额口径（加权 token 按 weightedPriceCnyPerMillion 换算 CNY，只写金额线并清零纯 token 维，纯 token 预算不反算），短期竞争按 syncConflictPriority 协调，并发布 budget.sync 读模型段；适配层经 guard workbench/action 或 /budget 命令写入，只同步会话预算额度。",
+          "en": "Experimental cross-controller sync for manual grants: budget-watch grants carry origin/syncId; the budget officer converts and pushes manual grants to the other controller after a grant, on its polling tick and via POST /budget-officer/api/sync, lets automatic grants follow only the master scheme, syncs amount only (weighted tokens convert to CNY via weightedPriceCnyPerMillion; the raw-token dimension is cleared and token-only budgets are never converted back), resolves short-window conflicts by syncConflictPriority, and publishes a budget.sync read-model section; the adaptation layer writes only per-session budget through the guard workbench action or /budget command."
         }
+      },
+      {
+        "kind": "compatibility",
+        "action": "added",
+        "text": {
+          "zh": "强控制插件模型定价补配：guard 快照报告 unknownModels 时，预算官用自身定价目录按 provider 前缀提示解析模型，换算 CNY/1M 价格并经 guard 官方 POST /dsh-budget/prices/save 写入 local-prices.json（HTTP 不可用时回退原子合并写入该文件并保留既有条目）；补配台账 price-assist.json 去重，配置键 guardPriceAssist/guardPriceAssistIntervalSec/guardPriceAssistMaxModels/guardPriceAssistProviderHints，读模型新增 budget.priceAssist 段与 POST /budget-officer/api/price-assist 触发路由。",
+          "en": "Guard model price assist: when guard snapshots report unknownModels, the budget officer resolves them from its own pricing catalog using provider prefix hints, converts to CNY/1M prices and writes guard's local-prices.json through guard's official POST /dsh-budget/prices/save (falling back to an atomic merge into that file, preserving existing entries, when HTTP is unavailable); the price-assist.json ledger deduplicates writes, config keys guardPriceAssist/guardPriceAssistIntervalSec/guardPriceAssistMaxModels/guardPriceAssistProviderHints and the budget.priceAssist read-model section plus POST /budget-officer/api/price-assist are added."
+        }
+      }
       ]
     }
   ]

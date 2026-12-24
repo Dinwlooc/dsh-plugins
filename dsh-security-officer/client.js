@@ -389,6 +389,8 @@ function createOfficerShell(options) {
       '.so-int-state.upd{border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#67e8f9 72%, var(--dsw-alias-label-primary));}',
       '.so-int-state.find{border:1px solid color-mix(in srgb,#f59e0b 42%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fde68a 72%, var(--dsw-alias-label-primary));}',
       '.so-int-state.err{border:1px solid color-mix(in srgb,#ef4444 45%, var(--dsw-alias-border-default));color:color-mix(in srgb,#fca5a5 78%, var(--dsw-alias-label-primary));}',
+      '.so-int-state.exempt{border:1px solid color-mix(in srgb,#8b5cf6 55%, var(--dsw-alias-border-default));background:color-mix(in srgb,#8b5cf6 16%, transparent);color:color-mix(in srgb,#d8b4fe 82%, var(--dsw-alias-label-primary));}',
+      '.so-btn-exempt{border-color:color-mix(in srgb,#8b5cf6 55%, var(--dsw-alias-border-default));color:color-mix(in srgb,#d8b4fe 82%, var(--dsw-alias-label-primary));}',
       '.so-int-state.privacy{border:1px solid #ef4444;background:color-mix(in srgb,#ef4444 26%, transparent);color:#fecaca;font-weight:700;}',
       '.so-int.so-privacy{border:1px solid #ef4444;background:color-mix(in srgb,#ef4444 14%, var(--dsw-alias-bg-layer-3,#1d2330));box-shadow:0 0 0 1px color-mix(in srgb,#ef4444 38%, transparent),0 0 14px color-mix(in srgb,#ef4444 20%, transparent);}',
       '.so-int.so-privacy .so-int-name{color:#fca5a5;font-weight:700;}',
@@ -515,8 +517,9 @@ function createOfficerShell(options) {
       'integrations.compat.pending': '待就绪',
       'integrations.compat.unhealthy': '运行异常',
       'integrations.compat.unverified': '待核验',
-      'integrations.compat.disabled': '未启用',
-      'integrations.compat.missing': '未安装',
+'integrations.compat.disabled': '未启用',
+'integrations.compat.missing': '未安装',
+ 'integrations.compat.incompatible-version': '版本不兼容',
       'integrations.probe.service': '服务 {name}',
       'integrations.suggested.title': '建议安装',
       'integrations.suggested.sub': '功能独立、安全官暂无联动机制，仅建议按需安装。',
@@ -671,6 +674,7 @@ function createOfficerShell(options) {
       'host.missing': '缺失 {n}',
       'host.errors': '异常 {n}',
       'host.noErrors': '宿主未报告组合包加载异常。',
+      'host.exemptHint': '检测到 incompatible-version：可在下方“全部插件清单”中对受影响插件尝试“豁免安装”，授予精确版本豁免（需接受可能崩溃与数据丢失的风险）。',
       'runtime.title': '插件运行态健康',
       'runtime.sub': 'Cordis fiber 状态及迁移记录。',
       'runtime.healthy': '健康 {n}',
@@ -702,7 +706,13 @@ function createOfficerShell(options) {
       'inventory.group.official': '官方插件（随宿主打包）',
       'inventory.group.author': '作者：{author}',
       'inventory.group.local': '本地插件',
-      'inventory.unknownAuthor': '未署名作者',
+'inventory.unknownAuthor': '未署名作者',
+ 'inventory.exempted': '已豁免',
+ 'inventory.exemptAction': '豁免安装',
+ 'inventory.exemptRisk': '授予精确版本豁免：接受该插件可能崩溃或数据丢失的风险，豁免后显示紫色标识。',
+ 'inventory.exemptConfirm': '为 {name}@{version} 授予当前 DSH 版本的运行豁免？这表示接受该插件可能崩溃或导致数据丢失的风险。',
+ 'inventory.exemptDone': '{name} 已豁免，宿主已重新加载该插件。',
+ 'inventory.exemptFailed': '豁免 {name} 失败：{message}',
       'inventory.group.count': '{n} 项',
       'inventory.group.stats': '共 {total} · 已安装 {installed} · 启用 {enabled} · 可更新 {update} · 异常 {errors}',
       'findings.title': '安全发现',
@@ -808,8 +818,9 @@ function createOfficerShell(options) {
       'integrations.compat.pending': 'pending',
       'integrations.compat.unhealthy': 'unhealthy',
       'integrations.compat.unverified': 'unverified',
-      'integrations.compat.disabled': 'disabled',
-      'integrations.compat.missing': 'missing',
+'integrations.compat.disabled': 'disabled',
+'integrations.compat.missing': 'missing',
+ 'integrations.compat.incompatible-version': 'version incompatible',
       'integrations.probe.service': 'service {name}',
       'integrations.suggested.title': 'Suggested installs',
       'integrations.suggested.sub': 'Independent capabilities with no current security-officer linkage; suggested for installation when needed.',
@@ -964,6 +975,7 @@ function createOfficerShell(options) {
       'host.missing': '{n} missing',
       'host.errors': '{n} errors',
       'host.noErrors': 'The host reports no bundle load errors.',
+      'host.exemptHint': 'incompatible-version detected: try Exempt install for the affected plugin in the Full plugin inventory below to grant an exact version exemption (accepting the risk of crashes and data loss).',
       'runtime.title': 'Plugin runtime health',
       'runtime.sub': 'Cordis fiber states and transition history.',
       'runtime.healthy': '{n} healthy',
@@ -995,7 +1007,13 @@ function createOfficerShell(options) {
       'inventory.group.official': 'Official plugins (bundled with host)',
       'inventory.group.author': 'Author: {author}',
       'inventory.group.local': 'Local plugins',
-      'inventory.unknownAuthor': 'Unattributed author',
+'inventory.unknownAuthor': 'Unattributed author',
+ 'inventory.exempted': 'Exempted',
+ 'inventory.exemptAction': 'Exempt install',
+ 'inventory.exemptRisk': 'Grant an exact version exemption: accepts the risk of crashes or data loss; exempted plugins carry a purple badge.',
+ 'inventory.exemptConfirm': 'Grant a version exemption for {name}@{version} on the current DSH version? This accepts the risk of crashes or data loss.',
+ 'inventory.exemptDone': '{name} is exempted; the host reloaded the plugin.',
+ 'inventory.exemptFailed': 'Exempting {name} failed: {message}',
       'inventory.group.count': '{n} items',
       'inventory.group.stats': '{total} total · {installed} installed · {enabled} enabled · {update} update · {errors} errors',
       'findings.title': 'Security findings',
@@ -1497,6 +1515,8 @@ function createOfficerShell(options) {
       const [decisionNotice, setDecisionNotice] = react.useState(null);
       const [patchBusy, setPatchBusy] = react.useState(null);
       const [patchNotice, setPatchNotice] = react.useState(null);
+      const [exemptBusy, setExemptBusy] = react.useState(null);
+      const [exemptNotice, setExemptNotice] = react.useState(null);
       const [inventoryOpen, setInventoryOpen] = react.useState(false);
       const [pulseScope, setPulseScope] = react.useState('total');
       const [anomaliesOpen, setAnomaliesOpen] = react.useState(true);
@@ -1504,9 +1524,9 @@ function createOfficerShell(options) {
       const [privacyTestOpen, setPrivacyTestOpen] = react.useState(false);
       const [patchesOpen, setPatchesOpen] = react.useState(false);
 
-      const load = react.useCallback(() => {
+      const load = react.useCallback((panelOpen = false) => {
         setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: true, error: null } : { phase: 'loading' }));
-        return fetch('/security-officer/api/overview', { headers: { accept: 'application/json' } })
+        return fetch('/security-officer/api/overview' + (panelOpen ? '?panel=open' : ''), { headers: { accept: 'application/json' } })
           .then(async (response) => {
             const body = await response.json().catch(() => null);
             if (!response.ok || !body) throw new Error((body && body.error) || ('HTTP ' + response.status));
@@ -1519,7 +1539,7 @@ function createOfficerShell(options) {
           });
       }, []);
 
-      react.useEffect(() => { load(); }, [load]);
+      react.useEffect(() => { load(true); }, [load]);
       const versionScanPending = state.phase === 'ready' && Boolean(state.data && state.data.versionScan && state.data.versionScan.pending);
       const capturedAt = state.phase === 'ready' && state.data ? state.data.capturedAt : '';
       react.useEffect(() => {
@@ -1634,6 +1654,37 @@ function createOfficerShell(options) {
           setPatchNotice({ ok: false, id: name, error: error instanceof Error ? error.message : String(error) });
         } finally {
           setPatchBusy(null);
+        }
+      }, [load, t]);
+      const runExempt = react.useCallback(async (item) => {
+        const name = item && typeof item.name === 'string' ? item.name : '';
+        if (name === '') return;
+        if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+          const prompt = fmt(t('inventory.exemptConfirm'), { name, version: item.version || '' });
+          if (prompt && !window.confirm(prompt)) return;
+        }
+        setExemptBusy(name);
+        setExemptNotice(null);
+        try {
+          const response = await fetch('/security-officer/api/action', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ actionId: 'exempt-install', params: { name } }),
+          });
+          const body = await response.json().catch(() => null);
+          let message = (body && body.error) || ('HTTP ' + response.status);
+          const issue = body && Array.isArray(body.issues) ? body.issues[0] : null;
+          if (issue && issue.user) {
+            const summary = officerShell.localized(issue.user.summary || issue.user.title || '', t);
+            if (summary) message = summary;
+          }
+          if (!response.ok || !body || body.ok !== true) throw new Error(message);
+          setExemptNotice({ ok: true, name });
+          await load();
+        } catch (error) {
+          setExemptNotice({ ok: false, name, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          setExemptBusy(null);
         }
       }, [load, t]);
 
@@ -1813,6 +1864,7 @@ function createOfficerShell(options) {
           return candidates.some((candidate) => normalizeDimensionKey(candidate) === key);
         }) || null;
       };
+      const hasIncompatibleVersion = errors.some((item) => item && item.error && item.error.code === 'incompatible-version');
       const hostCard = h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('host.title')), h('span', { className: 'so-card-sub' }, t('host.sub'))),
         h('div', { className: 'so-list' },
@@ -1822,6 +1874,7 @@ function createOfficerShell(options) {
         errors.length === 0
           ? h('div', { className: 'so-empty' }, t('host.noErrors'))
           : h('ul', { className: 'so-errors' }, errors.map((item) => h('li', { key: item.name }, item.name + ': ' + String((item.error && (item.error.diagnostic || item.error.code)) || item.error)))),
+        hasIncompatibleVersion ? h('div', { className: 'so-status', style: { marginTop: '8px' } }, t('host.exemptHint')) : null,
       );
 
       const trustFindingsLine = trustMetrics
@@ -1883,6 +1936,7 @@ function createOfficerShell(options) {
 
       const renderInventoryRow = (item) => {
         const dimensionEntry = findFiveDimension(item.name);
+        const blockedByVersion = Boolean(item.error && item.error.code === 'incompatible-version');
         const dimensions = dimensionEntry && dimensionEntry.dimensions && typeof dimensionEntry.dimensions === 'object' ? dimensionEntry.dimensions : null;
         const dimensionIds = dimensions
           ? SCORE_DIMENSION_IDS.filter((id) => Object.prototype.hasOwnProperty.call(dimensions, id)).concat(Object.keys(dimensions).filter((id) => !SCORE_DIMENSION_IDS.includes(id)))
@@ -1903,9 +1957,11 @@ function createOfficerShell(options) {
               item.updateAvailable ? h('span', { className: 'so-int-state upd', title: item.latestVersion ? '→ ' + item.latestVersion : '' }, t('inventory.update')) : null,
               findingNames.has(item.name) ? h('span', { className: 'so-int-state find' }, t('inventory.finding')) : null,
               item.error ? h('span', { className: 'so-int-state err' }, t('inventory.error')) : null,
+              item.exempted ? h('span', { className: 'so-int-state exempt', title: item.exemptionRuntimes && item.exemptionRuntimes.length > 0 ? item.exemptionRuntimes.join(', ') : '' }, t('inventory.exempted')) : null,
               hasPrivacy ? h('span', { className: 'so-int-state privacy' }, t('inventory.privacy')) : null,
               trust ? h('span', { className: 'so-int-state ' + (trust.risk === 'high' ? 'err' : trust.risk === 'medium' ? 'find' : 'on'), title: fmt(t('inventory.trust.badge'), { risk: t('inventory.trust.risk.' + (trust.risk || 'unknown')) }) + ' · ' + (trust.reviewStale ? t('inventory.trust.stale') : (trust.reviewed ? t('inventory.trust.reviewed') : t('inventory.trust.pending'))) }, fmt(t('inventory.trust.badge'), { risk: t('inventory.trust.risk.' + (trust.risk || 'unknown')) })) : null,
             ),
+            blockedByVersion && item.exempted !== true ? h('button', { type: 'button', className: 'so-btn so-btn-mini so-btn-exempt', disabled: exemptBusy === item.name, title: t('inventory.exemptRisk'), onClick: () => runExempt(item) }, exemptBusy === item.name ? t('status.refreshing') : t('inventory.exemptAction')) : null,
           ),
           dimensions && dimensionIds.length > 0 ? h('div', { className: 'so-int-data' }, dimensionChart({ title: t('fiveDim.scoreDims') + ' · ' + (dimensionEntry.target || item.name), dimensions, ids: dimensionIds, idPrefix: 'score.dim', t })) : null,
         );
@@ -1975,6 +2031,7 @@ function createOfficerShell(options) {
         ),
         h('div', { className: 'so-group-body', 'aria-hidden': !inventoryOpen },
           h('div', { className: 'so-group-inner' },
+            exemptNotice ? h('div', { className: 'so-status ' + (exemptNotice.ok ? 'ok' : 'err') }, exemptNotice.ok ? fmt(t('inventory.exemptDone'), { name: exemptNotice.name }) : fmt(t('inventory.exemptFailed'), { name: exemptNotice.name, message: exemptNotice.error || '' })) : null,
             h('div', { className: 'so-legend' },
               h('span', null, t('inventory.legend')),
               ['ok', 'warn', 'err', 'off'].map((key) => h('span', { className: 'so-legend-item', key }, h('span', { className: 'so-dot ' + key }), h('span', null, t('inventory.legend.' + key)))),

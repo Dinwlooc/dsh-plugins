@@ -86,4 +86,4 @@ node dsh-plugins/dsh-open-source-sentinel/test/run.mjs
 
 ### 归属与上游
 
-本仓库内的原创实现，采用 MIT 协议；未随包分发第三方代码。准入规则集依据 dshopen.org 插件索引的公开插件发行安全要求编写。
+本仓库内的原创实现，采用 MIT 协议；未随包分发第三方代码。发布检查参考 [dsh-plugin-index](https://github.com/polang233/dsh-plugin-index) 的 Contributing 检查项，能力审计与准入规则灵感源自 [dsh-xray](https://github.com/alloevil/dsh-xray)，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

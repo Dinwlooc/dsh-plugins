@@ -20,7 +20,7 @@ const result = (callId) => ({ role: 'toolResult', content: [{ type: 'tool-result
 
 await check('clean history is returned untouched (same identity)', () => {
     const messages = [assistant([call('c1', 'read')]), result('c1'), { role: 'user', content: 'hi' }];
-    const out = repairMessages(messages);
+    const out = repairMessages(messages, { format: 'legacy' });
     assert.equal(out.changed, false);
     assert.equal(out.messages, messages, 'no copy for a clean history');
     assert.deepEqual(out.report, {
@@ -47,7 +47,7 @@ await check('R1: nameless tool-call block is dropped, its result becomes an orph
 
 await check('R3: a call whose result disappeared gets a synthetic error result right after', () => {
     const messages = [assistant([call('c1', 'read')]), { role: 'user', content: 'next' }];
-    const out = repairMessages(messages);
+    const out = repairMessages(messages, { format: 'legacy' });
     assert.equal(out.report.synthesizedResults, 1);
     assert.equal(out.messages[1].role, 'toolResult');
     assert.equal(out.messages[1].content[0].toolCallId, 'c1');
@@ -56,7 +56,7 @@ await check('R3: a call whose result disappeared gets a synthetic error result r
 });
 
 await check('R3: two calls in one message -> two synthetics when both results are gone', () => {
-    const out = repairMessages([assistant([call('a', 'read'), call('b', 'grep')])]);
+    const out = repairMessages([assistant([call('a', 'read'), call('b', 'grep')])], { format: 'legacy' });
     assert.equal(out.report.synthesizedResults, 2);
     assert.deepEqual(out.messages.slice(1).map((m) => m.content[0].toolCallId), ['a', 'b']);
 });
@@ -154,6 +154,110 @@ await check('stage A: a named, intact id is never rewritten', async () => {
     const out = [];
     for await (const c of sanitizeStream([{ type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call_real', name: 'read' } }], () => 'x', {})) out.push(c);
     assert.equal(out[0].block.id, 'call_real');
+});
+
+// DSH 0.4 message format: assistant tool-call + role 'tool' result (no tool-result blocks).
+const v4result = (callId, text = 'ok') => ({
+    role: 'tool',
+    source: { kind: 'tool', callId },
+    toolCallId: callId,
+    content: [{ type: 'text', text }],
+});
+
+await check('v4: clean tool-role history is returned untouched', () => {
+    const messages = [
+        { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        assistant([call('c1', 'read')]),
+        v4result('c1'),
+    ];
+    const out = repairMessages(messages);
+    assert.equal(out.changed, false);
+    assert.equal(out.messages, messages);
+    assert.equal(out.report.synthesizedResults, 0);
+    assert.equal(out.messages.some((m) => m.role === 'toolResult'), false);
+});
+
+await check('v4: missing result synthesizes a modern tool-role message, never legacy toolResult', () => {
+    const out = repairMessages([assistant([call('c1', 'read')]), { role: 'user', content: [{ type: 'text', text: 'next' }] }], { format: 'modern' });
+    assert.equal(out.changed, true);
+    assert.equal(out.report.synthesizedResults, 1);
+    const synthetic = out.messages[1];
+    assert.equal(synthetic.role, 'tool');
+    assert.equal(synthetic.toolCallId, 'c1');
+    assert.equal(synthetic.source.kind, 'tool');
+    assert.equal(synthetic.isError, true);
+    assert.deepEqual(synthetic.content.map((b) => b.type), ['text']);
+    assert.equal(out.messages.some((m) => m.role === 'toolResult'), false);
+    assert.equal(out.messages.some((m) => (m.content ?? []).some((b) => b.type === 'tool-result')), false);
+});
+
+await check('v4: assistant call, then user, then late tool-role result -> synthetic inserted early and late result dropped', () => {
+    const out = repairMessages([
+        assistant([call('a', 'read')]),
+        { role: 'user', content: [{ type: 'text', text: 'interrupt' }] },
+        v4result('a'),
+    ], { format: 'modern' });
+    assert.equal(out.report.synthesizedResults, 1);
+    assert.equal(out.report.droppedStrandedResults, 1);
+    assert.deepEqual(out.messages.map((m) => m.role), ['assistant', 'tool', 'user']);
+    assert.equal(out.messages[1].toolCallId, 'a');
+    assert.equal(out.messages[1].isError, true);
+});
+
+await check('protocol markers beat user content shape (reverse samples)', () => {
+    const legacyArrayUser = repairMessages([
+        assistant([call('a', 'read')]),
+        result('a'),
+        assistant([call('b', 'read')]),
+        { role: 'user', content: [{ type: 'text', text: 'next' }] },
+    ]);
+    assert.equal(legacyArrayUser.messages[3].role, 'toolResult', 'legacy marker wins over array user content');
+    const modernStringUser = repairMessages([
+        assistant([call('a', 'read')]),
+        v4result('a'),
+        assistant([call('b', 'read')]),
+        { role: 'user', content: 'next' },
+    ]);
+    assert.equal(modernStringUser.messages[3].role, 'tool', 'modern marker wins over string user content');
+    assert.equal(modernStringUser.messages[3].toolCallId, 'b');
+});
+
+await check('ambiguous history without result markers fails open (no guessed synthesis)', () => {
+    const messages = [assistant([call('c1', 'read')]), { role: 'user', content: [{ type: 'text', text: 'next' }] }];
+    const out = repairMessages(messages);
+    assert.equal(out.changed, false);
+    assert.equal(out.messages, messages);
+    assert.equal(out.report.synthesizedResults, 0);
+});
+
+await check('mixed result markers fail open for synthesis while cleanup still runs', () => {
+    const messages = [
+        assistant([call('c1', 'read'), call('c2', 'read')]),
+        v4result('c1'),
+        result('c2'),
+        assistant([call('c3', 'read')]),
+        result('ghost'),
+        { role: 'user', content: [{ type: 'text', text: 'next' }] },
+    ];
+    const out = repairMessages(messages);
+    assert.equal(out.report.synthesizedResults, 0, 'no synthesis when both markers are present');
+    assert.equal(out.report.droppedOrphanResults, 1, 'existing orphan cleanup still runs');
+    assert.equal(out.messages.some((m) => m.toolCallId === 'c3' || (m.content ?? []).some((b) => b.toolCallId === 'c3')), false);
+});
+
+await check('v4: orphan and stranded tool-role results are dropped; real result counts', () => {
+    const out = repairMessages([
+        assistant([call('a', 'read')]),
+        v4result('a'),
+        v4result('ghost'),
+        assistant([call('b', 'read')]),
+        v4result('b'),
+        v4result('a'),
+    ]);
+    assert.equal(out.report.droppedOrphanResults, 1);
+    assert.equal(out.report.droppedStrandedResults, 1);
+    assert.equal(out.report.synthesizedResults, 0);
+    assert.deepEqual(out.messages.flatMap((m) => resultIds(m)), ['a', 'b']);
 });
 
 const summary = `RESULT run.mjs: pass=${pass} fail=${failCount}`;

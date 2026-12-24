@@ -23,6 +23,7 @@ import { MANAGEMENT_NAMES, registerManagementTools } from "./tools/setup.js";
 import { MANIFEST_CONTEXT } from "./tools/disclosure.js";
 import { SDK_SECTION } from "./tools/sdk.js";
 import { PTC_TRANSPORT_TOOL } from "./tools/ptc.js";
+import { matches } from "./skill-visibility.js";
 
 /**
  * Names-only catalog (Owner ruling 2026-12-08): EVERY deferred entry is listed by name
@@ -33,7 +34,9 @@ import { PTC_TRANSPORT_TOOL } from "./tools/ptc.js";
  */
 export function collapseNamesOnly(manifest) {
     if (typeof manifest !== "string" || manifest === "") return manifest;
-    const re = /^- ([a-z_][a-z0-9_]*): /;
+    // Tool names may contain hyphens (MCP servers, godot-files) and dots; names-only
+    // must collapse every deferred entry, not just plain snake_case ones.
+    const re = /^- ([A-Za-z_][A-Za-z0-9_.-]*): /;
     return manifest.split("\n").map((line) => {
         const match = re.exec(line);
         return match ? "- " + match[1] : line;
@@ -239,6 +242,13 @@ const SEAT_PREFIX = "seat-";
 export function installToolSearch(ctx, built = createToolSearch(ctx), gate = undefined) {
     const { engine, frozen, config } = built;
     if (gate !== undefined) engine.skillGate = gate;
+    // Per freeze key: the last SKILL-unlock revision this face was built at.
+    // A bump is the ONE sanctioned face change (unlock adds tools); ordinary drift stays frozen.
+    const gateRevisions = new Map();
+    // Per freeze key: the tool names the frozen face was built from. An unlock refresh
+    // keeps this baseline and adds only names matching the newly revealed SKILL groups,
+    // so registration drift accumulated before the unlock is not absorbed.
+    const faceMeta = new Map();
     // bridge names: freezing is independent of who serves the five tools, and a
     // later unload of that engine must not leave the session without a manifest.
     ctx.effect(() => ctx.on("system-prompt/assemble", async (_assembly, context, next) => {
@@ -253,16 +263,50 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
         // tool stay discoverable through the bridge without being listed up front.
         const seatTools = seatDeclaredTools(agent);
         const seatFace = seatTools === undefined ? undefined : { eager: seatTools, manifest: false };
+        const freezeScope = freezeScopeOf(context);
+        const freezeKey = scopeKey(freezeScope);
+        const gateRevision = gate !== undefined && typeof gate.revision === 'function' ? gate.revision(agent) : 0;
+        const seenRevision = gateRevisions.get(freezeKey);
+        let refreshFace = seatFace;
+        let refreshing = false;
+        if (seenRevision !== undefined && gateRevision !== seenRevision) {
+            const meta = faceMeta.get(freezeKey);
+            if (meta !== undefined && gate !== undefined && agent !== undefined) {
+                const revealed = typeof gate.revealedGroups === 'function' ? gate.revealedGroups(agent) : [];
+                const known = meta.groups ?? new Set();
+                const freshGroups = revealed.filter((key) => !known.has(key));
+                const patterns = freshGroups.flatMap((key) => gate.groups?.[key] ?? []);
+                const current = await engine.entriesFor(agent, []);
+                const allowedNames = new Set(meta.names);
+                for (const entry of current) {
+                    if (patterns.some((pattern) => matches(pattern, entry.name))) allowedNames.add(entry.name);
+                }
+                refreshFace = { ...(seatFace ?? {}), visibleNames: allowedNames, groups: new Set(revealed) };
+                refreshing = true;
+            }
+            frozen.delete(freezeKey);
+            engine.clearLock(agent);
+        }
+        gateRevisions.set(freezeKey, gateRevision);
         if (agent !== undefined && !engine.isMounted(agent)) {
             try { await engine.mountAgent(agent); } catch (error) { warn("dsh-meta-tools: could not mount agent tools: " + (error instanceof Error ? error.message : String(error))); }
         }
-        const assembled = trimManifestForSeat(await engine.assemble(settled, agent, seatFace), agent);
+        const assembled = trimManifestForSeat(await engine.assemble(settled, agent, refreshing ? refreshFace : seatFace), agent);
         // Name-only listing runs BEFORE the freeze so the frozen text is the slim one.
-        const freezeScope = freezeScopeOf(context);
-        const freezeKey = scopeKey(freezeScope);
         const wasFrozen = frozen.has(freezeKey);
         const result = freezeManifest(applyNamesOnly(assembled), freezeScope, frozen);
-        if (!wasFrozen && frozen.has(freezeKey)) engine.lockAgent(agent);
+        if (!wasFrozen && frozen.has(freezeKey)) {
+            engine.lockAgent(agent);
+            if (refreshing && refreshFace !== undefined && refreshFace.visibleNames !== undefined) {
+                faceMeta.set(freezeKey, { names: new Set(refreshFace.visibleNames), groups: new Set(refreshFace.groups ?? []) });
+            } else if (agent !== undefined) {
+                try {
+                    const entries = await engine.entriesFor(agent, []);
+                    const groups = gate !== undefined && typeof gate.revealedGroups === 'function' ? gate.revealedGroups(agent) : [];
+                    faceMeta.set(freezeKey, { names: new Set(entries.map((entry) => entry.name)), groups: new Set(groups) });
+                } catch { /* metadata is best-effort */ }
+            }
+        }
         return result;
     }), "dsh-meta-tools: tool-search disclosure");
 

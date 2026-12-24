@@ -43,6 +43,8 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 - 补丁通道：接入声明式本地补丁（`dsh-officer-kit/patch@1`），配置键 `patchesEnabled` 默认开启；补丁保存于 `$DSH_HOME/budget-officer/patches/`，默认禁用且启用需匹配 sha256；模型工具 `budget_officer_patch`、动作 `patch-enable`/`patch-disable`/`patch-rollback`、读模型 `officer.patches` 段与面板本地补丁卡片均已接入；启用补丁以 `origin:'patch'`、`maturity:'experimental'` 并入适配器列表，坏补丁隔离并产出 `DiagnosticIssue`。
 - CLI 兼容动作：从 `costMeter.getState()` 推导未安装/未配置 CLI 状态，并通过 `/budget-officer/api/action` 下发兼容层配置指令。
 - 控制器分层与重叠提示：读模型新增 `budget.controllers`（`dsh-budget-officer/budget.controllers@1`）。`dsh-budget-guard-plugin` 为会话级硬上限（hard-cap，shadowCost 保护），`@dinwlooc/dsh-budget-watch` 看门狗为告警/透传/反向联动（advisory+pass-through+reverse-link），二者同时启用时输出 `overlap=true` 与 `singleMaster` 建议但不再作为问题；`dsh-os-quota` 0.2.6 实测工具输出含 Infinity 被宿主判 not lossless JSON，已从联动矩阵与方案列表移除。
+- **预算同步**：`budget-watch` 的 grant 条目带 `origin`（`auto` / `manual-ui` / `manual-tool` / `officer-sync`）与 `syncId`。预算官在授予后、后台巡检与 `POST /budget-officer/api/sync` 节点识别手动拨款，换算后经适配层同步给另一控制器（guard 走 `/budget` 命令通道或 loopback `workbench/action`），并写入 `budget.sync` 读模型段；自动拨款只按当前主控方案生效；短期竞争按 `syncConflictPriority` 裁决；同步按金额口径（加权 token 视为金额等价单位，经 `weightedPriceCnyPerMillion` 换算为 CNY 只写 guard 金额线并将纯 token 维清零，guard 纯 token 预算不反算回看门狗）；单跳传播防回环；旧版写入的纯 token 上限会自动修复为金额线并保留解锁态，已补配定价且仍有历史未知模型影子时经 guard `/budget reset-snapshot` 重算；guard 已 `unlock` 时跳过不重新加锁。
+- **模型定价补配**：当 `dsh-budget-guard` 报告未知模型（未抓取到价格）时，预算官用自身定价目录（models.dev 缓存）按 `guardPriceAssistProviderHints` 解析 provider，换算为 CNY/1M 的 `input_miss`/`input_hit`/`output`（peak 与 offpeak 同价，与预算官估算口径一致），经适配层调用 guard 官方 `POST /dsh-budget/prices/save` 写入其 `local-prices.json` 并热生效；已配置模型记入补配台账不重复写，匹配置信不足（多 provider 不同价）时只产出诊断不写。；宿主准入拒绝回环 HTTP 时回退为原子合并写入 guard 官方 `local-prices.json`（保留既有条目，下次 guard 载入生效）
 - 异常工况：预算超额、阈值越线与套餐错误以可折叠卡片展示本地化消息。
 - 页脚：鸣谢 `dsh-context` 的侧边栏/主面板样式与布局参考。
 - 配置读写：`budget_officer_config` 支持 `list/get/set`，持久化写入 `$DSH_HOME/budget-officer/config.json`。
@@ -69,6 +71,8 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 | `/budget-officer/api/probe` | POST | 对资金核销套餐发起一次手动探测标定 |
 | `/budget-officer/api/config` | GET/POST | 读取或写入配置 |
 | `/budget-officer/api/grant` | POST | 经兼容层检查后向 budget-watch 转发会话预算拨款 |
+| `/budget-officer/api/sync` | POST | 手动触发一次跨控制器预算同步巡检 |
+| `/budget-officer/api/price-assist` | POST | 手动触发一次强控制插件未知模型定价补配巡检 |
 
 **配置键（默认值）**
 
@@ -90,9 +94,22 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 | `fundingPlans` | `[]` | 资金核销套餐卡牌；可选 `refreshAnchorDay`（整数 `1..31`，本地月历刷新日，默认关闭）、`discountFactor`（`0 < f <= 1`）或连续半开区间 `segments`（`[{startAt,endAt,discountFactor,windowQuotaCny?}]`，与 `discountFactor` 互斥，默认关闭） |
 | `probe` | `{ timeoutMs: 60000, refreshWaitMs: 1500, noiseFloor: 1e-9, bucketToleranceDays: 1, costConfirmRatio: 2, calibrationRatioLimit: 5, dailyLimit: 10, historyLimit: 20, maxOutputTokens: 16, minimalPrompt: "Reply with OK only. Do not use any tools.", antigravityCli: "agy", antigravityModel: "gemini-4-neon-low", qianwenCli: "qianwen" }` | 探测标定的超时、刷新等待、噪声阈值、桶容差、成本确认比例、每日上限、历史条数、最小输出、固定提示词与第三方 CLI 名称 |
 | `patchesEnabled` | `true` | 启用声明式本地补丁通道；单补丁仍需匹配 sha256 显式启用 |
+| `syncEnabled` | `true` | 启用手动拨款跨控制器同步（预算官推送并更新平台） |
+| `syncIntervalSec` | `10` | 后台同步巡检间隔（5..3600 秒） |
+| `syncConflictWindowMs` | `20000` | 手动拨款短期竞争判定窗口（毫秒） |
+| `syncConflictPriority` | `auto` | 竞争优先控制器：`auto` 取当前方案，或 `budget-watch` / `dsh-budget-guard` |
+| `syncToBudgetWatch` | `true` | 允许向 budget-watch 同步 |
+| `syncToBudgetGuard` | `true` | 允许向 dsh-budget-guard 同步 |
+| `syncLocalHost` | `''` | 后台同步写 guard 的回环地址（空则取最近入站请求端口） |
+| `guardPriceAssist` | `true` | 允许用预算官定价表为强控制插件补配未知模型价格 |
+| `guardPriceAssistIntervalSec` | `60` | 模型价格补配巡检间隔（10..3600 秒） |
+| `guardPriceAssistMaxModels` | `20` | 单次巡检最多补配的模型数（1..100） |
+| `guardPriceAssistProviderHints` | `{deepseek:deepseek, gemini:google, glm:zhipuai, qwen:alibaba}` | 未知模型前缀到 provider 提示的映射，用于匹配定价表 |
 
 ### 存储与边界
 
+- 同步台账保存在 `$DSH_HOME/budget-officer/sync-ledger.json`；预算官只同步会话预算额度到联动控制器，不写 guard 快照文件、不改其配置。
+- 模型价格补配台账保存在 `$DSH_HOME/budget-officer/price-assist.json`；预算官经 guard 官方 `POST /dsh-budget/prices/save` 写入其 local-prices.json（HTTP 不可用时回退原子合并写入该文件并保留既有条目），不写 guard 快照。
 - 配置、当前方案、探测历史与挂牌定价缓存保存在 `$DSH_HOME/budget-officer/`；探测与账本数据归联动插件所有。旧配置不会自动改写；`providerAliases`、`refreshAnchorDay`、`discountFactor`、`segments` 与 `windowQuotaCny` 默认关闭/缺省，删除新字段即回退到原有行为。
 - 不持久化 provider 凭据；探测经本机已登录 CLI 及其环境变量鉴权；除显式兼容动作与 budget-watch 拨款路由外不写入联动插件。
 - 所有 POST 路由校验 Origin 与 Host 同源；第三方程序缺失或失败时安全降级并保留其余功能。支持 Windows（cmd 包装器经命令解析并保留含空格参数）与 POSIX 平台；Linux/macOS 当前未实机验证。
@@ -110,5 +127,5 @@ dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer@0.1.0
 
 ```bash
 node dsh-budget-officer/test/run.mjs
-# RESULT budget-officer test: pass=316 fail=0
+# RESULT budget-officer test: pass=38 fail=0（底层 core + 兼容层 compat 分层运行）
 ```
