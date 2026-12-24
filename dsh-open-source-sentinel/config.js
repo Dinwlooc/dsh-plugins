@@ -44,6 +44,24 @@ export const CONFIG_FIELDS = Object.freeze([
     { key: 'ignoredPublishPackages', type: 'stringList', label: 'Ignored publish packages', hint: 'Package names or relative directories whose release/culture checks are skipped (security, adaptation and local secret checks stay on).', apply: 'live' },
 ]);
 
+const ZH_TEXT = Object.freeze({
+    enabled: { label: '总开关', hint: '工具、服务与写入钩子的总开关。' },
+    includeStatic: { label: '扫描包含静态分析', hint: '扫描仓库或包时运行静态安全规则。' },
+    fullEcosystemScan: { label: '全生态扫描', hint: 'false：发布完整度只检查本地插件，作为蓝/紫开发者建议呈现；true：对所有插件检查，作为黄/红用户警告呈现。' },
+    autoCheckOnWrite: { label: '写入后自动检查', hint: '在下一次模型请求前检查受守卫写入工具写入的文件并注入提示。' },
+    noticeChannel: { label: '提示通道', hint: 'context = developer/message 上下文；user = user/message。每条提示只走一个通道；token-plan 协议下请选 user。' },
+    watchTools: { label: '受守卫的写入工具', hint: '守卫会记录其文件参数的工具名。' },
+    hookExtensions: { label: '钩子检查的扩展名', hint: '写入钩子检查的文件扩展名。' },
+    maxFiles: { label: '扫描文件上限', hint: '仓库/包源码扫描的文件数上限。' },
+    maxFileBytes: { label: '单文件字节上限', hint: '超过该大小的源码文件会被跳过。' },
+    maxDepth: { label: '扫描深度上限', hint: '目录递归深度上限。' },
+    checkTimeoutMs: { label: '写入检查超时（毫秒）', hint: '写入后静态检查的时间预算，超时静默降级。' },
+    maxNoticeKeys: { label: '去重键上限', hint: '已送达提示键的有界 LRU 容量。' },
+    disabledRules: { label: '停用的静态规则', hint: '静态检查中屏蔽的规则 id；未知 id 会作为警告报告。' },
+    disabledRuleGroups: { label: '停用的规则组', hint: '可停用的规则组：culture、license、adaptation；security 与 local 不能按组停用。' },
+    publishIgnorePolicy: { label: '未发布包策略', hint: 'explicit 仅对 dsh.publish=false 跳过发布/文化检查；private-skip-publish 也对 private:true 跳过。' },
+    ignoredPublishPackages: { label: '忽略的发布检查包', hint: '跳过发布/文化检查的包名或相对目录（安全、适配与本地密钥检查仍启用）。' },
+});
 const CONFIG_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SCANNER_FINGERPRINT = createHash('sha256').update(['index.js', 'config.js', 'watch.js', 'lib/rules.js', 'lib/sentinel-core.js'].map((rel) => { try { return rel + ':' + fs.readFileSync(path.join(CONFIG_DIR, rel), 'utf8'); } catch { return rel + ':missing'; } }).join('\n')).digest('hex');
 
@@ -195,6 +213,8 @@ export function describeConfig(resolved) {
             type: field.type,
             label: field.label,
             hint: field.hint,
+            labelZh: ZH_TEXT[field.key].label,
+            hintZh: ZH_TEXT[field.key].hint,
             apply: field.apply,
             value: resolved.config[field.key],
             default: DEFAULTS[field.key],

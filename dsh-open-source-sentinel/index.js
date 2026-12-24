@@ -8,7 +8,7 @@ import { scanRepository, checkPackage } from './lib/sentinel-core.js';
 import { scanStaticText } from './lib/rules.js';
 
 export const name = 'open-source-sentinel';
-export const inject = ['tools'];
+export const inject = ['tools', 'webServer'];
 
 const SERVICE_NAME = 'openSourceSentinel';
 const CACHE_SCHEMA = 'dsh-open-source-sentinel/cache@1';
@@ -71,6 +71,94 @@ function resolveState(pluginConfig, workspaceDir = process.cwd()) {
 
 function errorResult(code, message, schema = 'dsh-open-source-sentinel/result@1') {
     return { ok: false, schema, error: message, code, issues: [{ code, severity: 'warn', message }] };
+}
+
+function sendJson(res, status, body) {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(body));
+}
+
+function readJsonBody(req) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let size = 0;
+        req.on('data', (chunk) => {
+            size += chunk.length;
+            if (size > 64 * 1024) { reject(new Error('body too large')); req.destroy(); return; }
+            chunks.push(chunk);
+        });
+        req.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8').trim();
+            if (text === '') return resolve({});
+            try { resolve(JSON.parse(text)); } catch { reject(new Error('invalid JSON body')); }
+        });
+        req.on('error', reject);
+    });
+}
+
+function configSnapshot(state) {
+    const described = describeConfig(state.resolved);
+    const values = {};
+    const fields = [];
+    for (const item of described.keys) {
+        values[item.key] = item.value;
+        fields.push({
+            key: item.key,
+            type: item.type,
+            label: item.label,
+            hint: item.hint,
+            labelZh: item.labelZh,
+            hintZh: item.hintZh,
+            apply: item.apply,
+            default: item.default,
+            source: item.source,
+            ...(item.options ? { options: item.options } : {}),
+            ...(item.min !== undefined ? { min: item.min, max: item.max } : {}),
+        });
+    }
+    return {
+        ok: true,
+        plugin: 'open-source-sentinel',
+        schema: described.schema,
+        dataDir: described.dataDir,
+        configFile: described.configFile,
+        workspaceFile: described.workspaceFile,
+        warnings: described.warnings,
+        values,
+        fields,
+    };
+}
+
+async function handleConfigRequest(getState, setState, req, res) {
+    try {
+        if (req.method === 'GET') return sendJson(res, 200, configSnapshot(getState()));
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+        const state = getState();
+        const body = await readJsonBody(req);
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+            return sendJson(res, 400, { ok: false, error: 'body must be an object of {key: value}' });
+        }
+        const entries = Object.entries(body);
+        if (entries.length === 0) return sendJson(res, 400, { ok: false, error: 'empty patch' });
+        const patch = {};
+        for (const [key, value] of entries) {
+            const field = CONFIG_FIELDS.find((item) => item.key === key);
+            if (!field) return sendJson(res, 400, { ok: false, error: 'unknown key: ' + key });
+            const normalized = normalizeField(key, value);
+            if (normalized === undefined) return sendJson(res, 400, { ok: false, error: 'invalid value for ' + key });
+            patch[key] = normalized;
+        }
+        const file = state.configFile;
+        if (path.dirname(path.resolve(file)) !== path.resolve(state.dataDir)) {
+            return sendJson(res, 400, { ok: false, error: 'E_PATH_REJECTED' });
+        }
+        const persisted = { ...(readJsonFile(file) || {}), ...patch };
+        atomicWriteJson(file, persisted);
+        setState(state.workspaceDir);
+        return sendJson(res, 200, configSnapshot(getState()));
+    } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error && error.message ? error.message : String(error) });
+    }
 }
 
 function createService(getState, stateForDir) {
@@ -367,5 +455,14 @@ export function apply(ctx, pluginConfig = {}) {
             } catch { /* check must never block a request */ }
             return typeof next === 'function' ? next() : undefined;
         });
+    }
+
+    if (ctx.webServer && typeof ctx.webServer.register === 'function') {
+        const handler = (req, res) => handleConfigRequest(getGlobalState, setState, req, res);
+        if (typeof ctx.effect === 'function') {
+            ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/open-source-sentinel/config', handler }), 'dsh-open-source-sentinel: settings API');
+        } else {
+            ctx.webServer.register({ kind: 'exact', path: '/api/open-source-sentinel/config', handler });
+        }
     }
 }

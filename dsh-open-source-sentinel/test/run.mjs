@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Readable } from 'node:stream';
 import { apply, workspaceDirFor } from '../index.js';
 import { DEFAULTS, resolveConfig, describeConfig, normalizeField } from '../config.js';
 import { createWriteWatch, extractWrittenPaths, formatNotice, isInside } from '../watch.js';
@@ -78,6 +79,7 @@ function makeFakeCtx() {
     const guards = [];
     const handlers = new Map();
     const provided = new Map();
+    const routes = [];
     const ctx = {
         tools: {
             register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name); },
@@ -86,8 +88,11 @@ function makeFakeCtx() {
         effect(fn) { try { return fn(); } catch { return undefined; } },
         on(event, fn) { handlers.set(event, fn); },
         provide(name, value) { provided.set(name, value); },
+        webServer: {
+            register(route) { routes.push(route); return () => { const index = routes.indexOf(route); if (index >= 0) routes.splice(index, 1); }; },
+        },
     };
-    return { ctx, tools, guards, handlers, provided };
+    return { ctx, tools, guards, handlers, provided, routes };
 }
 
 function makeSession() {
@@ -683,6 +688,58 @@ try {
         assert.equal(events.filter((e) => e.type === 'developer/message').length, 1, JSON.stringify(events));
     });
 
+    await test('settings HTTP route reads, validates and persists configuration', async () => {
+        const dataDir = tempDir();
+        const oldHome = process.env.DSH_HOME;
+        process.env.DSH_HOME = dataDir;
+        try {
+            const fake = makeFakeCtx();
+            apply(fake.ctx, {});
+            const route = fake.routes.find((item) => item.path === '/api/open-source-sentinel/config');
+            assert.ok(route, 'config route registered');
+            assert.equal(route.kind, 'exact');
+            const call = (method, body) => new Promise((resolve, reject) => {
+                const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
+                req.method = method;
+                req.url = '/api/open-source-sentinel/config';
+                let status = 0;
+                const res = {
+                    writeHead(code) { status = code; },
+                    end(text) { try { resolve({ status, body: JSON.parse(String(text || '{}')) }); } catch (error) { reject(error); } },
+                };
+                try { route.handler(req, res); } catch (error) { reject(error); }
+            });
+            const get = await call('GET');
+            assert.equal(get.status, 200);
+            assert.equal(get.body.ok, true);
+            assert.equal(get.body.values.noticeChannel, 'context');
+            assert.equal(get.body.fields.length, 16);
+            assert.equal(get.body.fields.find((item) => item.key === 'noticeChannel').labelZh, '提示通道');
+            const saved = await call('POST', { noticeChannel: 'user', maxFiles: 123 });
+            assert.equal(saved.status, 200, JSON.stringify(saved.body));
+            assert.equal(saved.body.values.noticeChannel, 'user');
+            assert.equal(saved.body.values.maxFiles, 123);
+            const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'open-source-sentinel', 'config.json'), 'utf8'));
+            assert.equal(stored.noticeChannel, 'user');
+            assert.equal(stored.maxFiles, 123);
+            const viaTool = await fake.tools.get('sentinel_config').execute({ action: 'get', key: 'noticeChannel' });
+            assert.equal(viaTool.key.value, 'user');
+            const unknown = await call('POST', { noSuchKey: true });
+            assert.equal(unknown.status, 400);
+            assert.equal(unknown.body.ok, false);
+            const badValue = await call('POST', { noticeChannel: 'bogus' });
+            assert.equal(badValue.status, 400);
+            const badRange = await call('POST', { maxFiles: 99999 });
+            assert.equal(badRange.status, 400);
+            const afterBad = await call('GET');
+            assert.equal(afterBad.body.values.noticeChannel, 'user');
+            assert.equal(afterBad.body.values.maxFiles, 123);
+            const notAllowed = await call('PUT');
+            assert.equal(notAllowed.status, 405);
+        } finally {
+            if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome;
+        }
+    });
     await test('path extraction covers patch payloads and notification formatting truncates safely', () => {
         const paths = extractWrittenPaths('apply_patch', { patch: '*** Update File: src/a.js\n@@\n*** Add File: src/b.js\n' });
         assert.deepEqual(paths, ['src/a.js', 'src/b.js']);

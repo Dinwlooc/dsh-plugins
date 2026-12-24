@@ -20,7 +20,7 @@ No known conflicts. The package starts no timer and opens no network route. It p
 
 ### Customizing behavior
 
-Configuration can be changed with `sentinel_config` (`list`, `get`, `set`) with immediate effect, through environment variables named `OPEN_SOURCE_SENTINEL_<KEY>`, through the bundle plugin config, or through the workspace file `.dsh/open-source-sentinel.json`. Individual static rules can be suppressed with `disabledRules`. The write hook, static analysis, notice channel and scan limits each have their own key. A change applies immediately in the running process after `set` returns; persisted values are stored in the plugin data directory and override the patch value on later loads.
+Configuration can be changed in the Web Settings section `开源哨兵` (or via `GET/POST /api/open-source-sentinel/config`), with `sentinel_config` (`list`, `get`, `set`), through environment variables named `OPEN_SOURCE_SENTINEL_<KEY>`, through the bundle plugin config, or through the workspace file `.dsh/open-source-sentinel.json`, all with immediate effect. Individual static rules can be suppressed with `disabledRules`. The write hook, static analysis, notice channel and scan limits each have their own key. A change applies immediately in the running process after `set` or a settings save returns; persisted values are stored in the plugin data directory and override the patch value on later loads. A common combination on token-plan protocols is `noticeChannel=user` with `autoCheckOnWrite=true`, because the developer channel is not available there.
 
 ## For developers
 
@@ -44,7 +44,7 @@ Model tools:
 | `sentinel_publish_check` | Check one plugin package for release readiness. Arguments: `path?` (relative to the session workspace; defaults to it), `fullEcosystemScan?`. |
 | `sentinel_config` | `action` = `list` / `get` / `set`; `key` and `value` for get/set. |
 
-Service: `openSourceSentinel` with `refresh`, `getCache`, `scanRepository`, `checkPackage`, `describeConfig`. HTTP routes, Web settings fields and client UI: none. Bundle config keys: same keys as the configuration table below.
+Service: `openSourceSentinel` with `refresh`, `getCache`, `scanRepository`, `checkPackage`, `describeConfig`. HTTP route: `GET/POST /api/open-source-sentinel/config` (whole-object patch, invalid keys or values return 400). Web settings section: `开源哨兵` (`settings.section`, order 660). Bundle config keys: same keys as the configuration table below.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

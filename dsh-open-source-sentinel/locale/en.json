@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Open-source Sentinel",
+    "description": "Open-source release and static-safety sentinel for DeepSeek Harness plugins: scans repository layout, licenses and release readiness, and injects static-safety notices after risky file writes."
+  }
+}

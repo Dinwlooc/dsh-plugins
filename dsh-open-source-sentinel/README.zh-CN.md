@@ -20,7 +20,7 @@
 
 ### 自定义行为
 
-可通过 `sentinel_config`（`list`、`get`、`set`）立即修改配置，也可通过环境变量 `OPEN_SOURCE_SENTINEL_<KEY>`、bundle 的插件配置或工作区文件 `.dsh/open-source-sentinel.json` 设置。`disabledRules` 可逐条停用静态规则。写入钩子、静态分析、通知通道与扫描上限各有独立配置键。通过 `set` 修改后在运行中的进程立即生效；持久化值写入插件数据目录，并在后续加载时覆盖补丁值。
+可在 Web 设置页的「开源哨兵」区块（或通过 `GET/POST /api/open-source-sentinel/config`）修改配置，也可通过 `sentinel_config`（`list`、`get`、`set`）、环境变量 `OPEN_SOURCE_SENTINEL_<KEY>`、bundle 的插件配置或工作区文件 `.dsh/open-source-sentinel.json` 设置，均立即生效。`disabledRules` 可逐条停用静态规则。写入钩子、静态分析、通知通道与扫描上限各有独立配置键。通过 `set` 或设置页保存后在运行中的进程立即生效；持久化值写入插件数据目录，并在后续加载时覆盖补丁值。token-plan 协议下没有 developer 通道，常用组合为 `noticeChannel=user` 且 `autoCheckOnWrite=true`。
 
 ## 面向开发者
 
@@ -44,7 +44,7 @@
 | `sentinel_publish_check` | 检查单个插件包的发布就绪度。参数：`path?`（相对会话工作区解析，缺省为会话工作区）、`fullEcosystemScan?`。 |
 | `sentinel_config` | `action` = `list` / `get` / `set`；get/set 使用 `key` 与 `value`。 |
 
-服务：`openSourceSentinel`，方法为 `refresh`、`getCache`、`scanRepository`、`checkPackage`、`describeConfig`。HTTP 路由、Web 设置字段与客户端界面：无。bundle 配置键：与下表相同。
+服务：`openSourceSentinel`，方法为 `refresh`、`getCache`、`scanRepository`、`checkPackage`、`describeConfig`。HTTP 路由：`GET/POST /api/open-source-sentinel/config`（整对象补丁，非法键或值返回 400）。Web 设置区块：`开源哨兵`（`settings.section`，order 660）。bundle 配置键：与下表相同。
 
 | 配置键 | 默认值 | 含义 |
 | --- | --- | --- |

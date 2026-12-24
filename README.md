@@ -29,7 +29,7 @@ The packages are grouped by development track and availability. Integration-plat
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.2 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine with automatic session-load repair for deterministic V4 relationship corruptions |
-| `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.0 | published | Open-source release and safety sentinel: detects repository layout and per-plugin licenses, release metadata and DSH adaptation, and injects static-safety notices after risky file writes |
+| `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.1 | published | Open-source release and safety sentinel: detects repository layout and per-plugin licenses, release metadata and DSH adaptation, and injects static-safety notices after risky file writes |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.0.1 | published | Progress-gated exploration brake (soft/hard thresholds) |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.1.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, DSH 0.3.x/0.4.x-compatible tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.2 | published | Warn-only token budget watchdog |
