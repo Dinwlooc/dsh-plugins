@@ -349,6 +349,238 @@ function runTool({ exe, file, argv, cwd, timeoutMs }) {
         });
     });
 }
+
+function jobsServiceOf(ctx) {
+    let jobs;
+    try { if (typeof ctx?.get === 'function') jobs = ctx.get('jobs'); } catch { /* absent */ }
+    if (jobs === undefined) { try { jobs = ctx?.jobs; } catch { /* absent */ } }
+    if (jobs === null || typeof jobs !== 'object') return null;
+    if (typeof jobs.start !== 'function'
+        || typeof jobs.wait !== 'function'
+        || typeof jobs.read !== 'function'
+        || typeof jobs.detach !== 'function'
+        || typeof jobs.remove !== 'function') {
+        return null;
+    }
+    return jobs;
+}
+
+function ownerSessionOf(exec) {
+    const agent = exec?.agent;
+    const id = agent?.session?.id ?? agent?.session?.header?.id ?? exec?.sessionId;
+    return typeof id === 'string' && id.trim() !== '' ? id.trim() : undefined;
+}
+
+function backgroundThresholdOf(cfg) {
+    const raw = cfg?.custToolBackgroundAfterMs;
+    return Number.isInteger(raw) && raw >= 0 && raw <= 600000 ? raw : 1000;
+}
+
+function isJobSettled(view) {
+    if (typeof view === 'boolean') return view;
+    if (view === null || typeof view !== 'object') return false;
+    if (typeof view.settled === 'boolean') return view.settled;
+    if (typeof view.done === 'boolean') return view.done;
+    if (typeof view.status === 'string') {
+        return view.status === 'completed' || view.status === 'failed' || view.status === 'killed' || view.status === 'cancelled';
+    }
+    return false;
+}
+
+function readJobOutput(readVal, local) {
+    if (readVal !== null && typeof readVal === 'object') {
+        if (Array.isArray(readVal.chunks)) {
+            let stdout = '';
+            let stderr = '';
+            for (const c of readVal.chunks) {
+                if (c === null || c === undefined) continue;
+                const ch = typeof c === 'object' && typeof c.channel === 'string' && c.channel !== '' ? c.channel : 'stdout';
+                if (ch === 'log') continue;
+                const part = typeof c === 'string'
+                    ? c
+                    : (typeof c.text === 'string' ? c.text : (typeof c.data === 'string' ? c.data : (typeof c.content === 'string' ? c.content : '')));
+                if (part === '') continue;
+                if (ch === 'stderr') stderr += part;
+                else stdout += part;
+            }
+            const errTagged = stderr === '' ? '' : ((stdout !== '' && !stdout.endsWith('\n') ? '\n' : '') + '[stderr] ' + stderr);
+            return (stdout + errTagged).trimEnd();
+        }
+        const direct = typeof readVal.output === 'string'
+            ? readVal.output
+            : (typeof readVal.text === 'string' ? readVal.text : (typeof readVal.data === 'string' ? readVal.data : null));
+        if (direct !== null) return direct.trimEnd();
+    }
+    return local.combined.trimEnd();
+}
+
+/**
+ * Run a blocking custom tool inside the host jobs service when available:
+ * attached start -> wait(thresholdMs) -> fast settle reads & removes the job and returns sync shape;
+ * slower runs detach to background and return a jobId handle immediately.
+ * Host contract: spec.run(job) MUST synchronously return { cancel(reason), done: Promise<JobOutcome> }.
+ */
+async function runToolViaJobs({ jobs, owner, toolCall, hit, exe, file, argv, cwd, timeoutMs, thresholdMs }) {
+    const startedAt = Date.now();
+    const CAP = 20000;
+    const local = { outLen: 0, combined: '', exitCode: undefined, status: undefined, detail: '' };
+    const startSpec = {
+        kind: 'custom_tool',
+        label: 'custom_tool: ' + hit.id,
+        owner,
+        attached: true,
+        run(job) {
+            let finished = false;
+            let timedOut = false;
+            let cancelled = false;
+            let cancelDetail = 'cancelled';
+            let child;
+            let timer;
+            let killGrace;
+            let resolveDone;
+
+            const done = new Promise((r) => { resolveDone = r; });
+
+            const finish = (outcome) => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(timer);
+                clearTimeout(killGrace);
+                local.status = outcome.status;
+                local.exitCode = outcome.exitCode;
+                local.detail = outcome.detail || '';
+                resolveDone(outcome);
+            };
+
+            const terminateChild = () => {
+                if (!child) return;
+                try { child.kill(); } catch { /* already gone */ }
+                if (!killGrace) {
+                    killGrace = setTimeout(() => {
+                        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+                    }, 200);
+                    killGrace.unref?.();
+                }
+            };
+
+            const cancel = (reason) => {
+                if (finished) return;
+                if (!cancelled) {
+                    cancelled = true;
+                    if (typeof reason === 'string' && reason !== '') cancelDetail = reason;
+                    clearTimeout(timer);
+                }
+                if (child) terminateChild();
+                else finish({ status: 'killed', exitCode: -1, detail: cancelDetail });
+            };
+
+            try {
+                child = spawn(exe, [file, ...argv], { cwd, shell: false, windowsHide: true });
+            } catch (error) {
+                const detail = 'spawn failed: ' + (error === null || error === undefined ? '' : error.message);
+                local.combined = detail;
+                finish({ status: 'failed', exitCode: -1, detail });
+                return { cancel, done };
+            }
+
+            if (cancelled) terminateChild();
+
+            timer = setTimeout(() => {
+                timedOut = true;
+                terminateChild();
+            }, timeoutMs);
+            timer.unref?.();
+
+            const pushChunk = (channel) => (chunk) => {
+                const room = CAP - local.outLen;
+                if (room <= 0) return;
+                const chunkText = chunk.toString('utf8');
+                const slice = room >= chunkText.length ? chunkText : chunkText.slice(0, room);
+                local.outLen += slice.length;
+                if (channel === 'stderr') {
+                    local.combined += '[stderr] ' + slice;
+                    try { job?.append?.(slice, { channel: 'stderr' }); } catch { /* ignore after settle */ }
+                } else {
+                    local.combined += slice;
+                    try { job?.append?.(slice); } catch { /* ignore after settle */ }
+                }
+            };
+
+            child.stdout?.on('data', pushChunk('stdout'));
+            child.stderr?.on('data', pushChunk('stderr'));
+            child.on('error', (error) => {
+                const detail = 'spawn failed: ' + (error?.message ?? String(error));
+                if (local.combined === '') local.combined = detail;
+                finish({ status: 'failed', exitCode: -1, detail });
+            });
+            child.on('close', (exit) => {
+                const codeNum = exit === null ? -1 : exit;
+                if (timedOut) {
+                    finish({ status: 'killed', exitCode: codeNum, detail: 'timeout after ' + timeoutMs + 'ms' });
+                } else if (cancelled) {
+                    finish({ status: 'killed', exitCode: codeNum, detail: cancelDetail });
+                } else {
+                    finish({ status: 'completed', exitCode: codeNum });
+                }
+            });
+
+            return { cancel, done };
+        },
+    };
+    if (toolCall !== undefined) startSpec.toolCall = toolCall;
+
+    let jobId;
+    try {
+        const startedJob = await jobs.start(startSpec);
+        jobId = typeof startedJob === 'string' ? startedJob : (startedJob?.id ?? startedJob?.jobId);
+    } catch {
+        const fallback = await runTool({ exe, file, argv, cwd, timeoutMs });
+        return { ...fallback, id: hit.id };
+    }
+    if (typeof jobId !== 'string' || jobId === '') {
+        const fallback = await runTool({ exe, file, argv, cwd, timeoutMs });
+        return { ...fallback, id: hit.id };
+    }
+
+    const view = await jobs.wait(jobId, thresholdMs, owner);
+    if (isJobSettled(view)) {
+        const readVal = await jobs.read(jobId, owner);
+        await jobs.remove(jobId, owner);
+        const jobMeta = readVal?.job && typeof readVal.job === 'object' ? readVal.job : undefined;
+        const resultMeta = readVal?.result && typeof readVal.result === 'object' ? readVal.result : undefined;
+        const status = jobMeta?.status ?? view?.status ?? local.status;
+        const exitRaw = jobMeta?.exitCode ?? resultMeta?.exitCode ?? view?.exitCode ?? local.exitCode;
+        const exit = typeof exitRaw === 'number' ? exitRaw : (status === 'completed' ? 0 : -1);
+        const detail = typeof jobMeta?.detail === 'string'
+            ? jobMeta.detail
+            : (typeof resultMeta?.detail === 'string' ? resultMeta.detail : (typeof view?.detail === 'string' ? view.detail : local.detail));
+        let output = readJobOutput(readVal, local);
+        if (output === '' && detail !== '') output = detail;
+        const elapsed = Date.now() - startedAt;
+        const code = status === 'completed' && exit === 0 ? 'OK' : 'TOOL_FAILED';
+        return {
+            code,
+            exit,
+            ms: elapsed,
+            output,
+            id: hit.id,
+            ...(code !== 'OK' && detail ? { hint: detail } : {}),
+        };
+    }
+
+    await jobs.detach(jobId, owner);
+    const preview = local.combined.trimEnd();
+    return {
+        code: 'OK',
+        id: hit.id,
+        jobId,
+        exit: 'background',
+        background: true,
+        thresholdMs,
+        ms: Date.now() - startedAt,
+        ...(preview !== '' ? { output: preview } : {}),
+    };
+}
 /**
  * Start a .py tool DETACHED: the terminal is slower than the PTC node runtime, so a
  * synchronous wait on python blocks the whole turn. Returns immediately with pid + log;
@@ -422,7 +654,18 @@ export function createCustomToolTool(ctx, cfg) {
                 if (value === null || typeof value !== 'object') return text(fill(MESSAGES.customToolError, { code: 'EMPTY' }));
                 if (value.code !== 'OK') return text(fill(MESSAGES.customToolError, { code: value.code, hint: value.hint || '' }));
                 const op = args?.op ?? 'list';
-                if (op === 'run') return text(fill(MESSAGES.customToolRun, { id: value.id, exit: value.exit, ms: value.ms }) + '\n' + (value.output || '(no output)'));
+                if (op === 'run') {
+                    if (value.background === true || (typeof value.jobId === 'string' && value.jobId !== '' && value.exit === 'background')) {
+                        const head = fill(MESSAGES.customToolRunBackground, {
+                            id: value.id,
+                            jobId: value.jobId,
+                            thresholdMs: value.thresholdMs ?? 0,
+                            ms: value.ms ?? 0,
+                        });
+                        return text(value.output ? head + '\n' + value.output : head);
+                    }
+                    return text(fill(MESSAGES.customToolRun, { id: value.id, exit: value.exit, ms: value.ms }) + '\n' + (value.output || '(no output)'));
+                }
                 if (op === 'show') return text(value.doc);
                 if (value.mode === 'types') {
                     return text(fill(MESSAGES.customToolTypes, { n: value.types.length, m: value.total, rows: value.rows, root: value.root, hint: value.hint || '' }));
@@ -535,6 +778,25 @@ export function createCustomToolTool(ctx, cfg) {
                 if (hit.kind === 'py' && args?.async !== false) {
                     const runLog = join(lib.dir, '..', '.cache', 'tool-runs');
                     return { ...(await runToolAsync({ exe, file, argv, cwd: lib.root, logDir: runLog, name: hit.name })), id: hit.id };
+                }
+                const jobs = jobsServiceOf(ctx);
+                const owner = ownerSessionOf(exec);
+                if (jobs !== null && owner !== undefined) {
+                    const toolCall = {};
+                    if (typeof exec?.callId === 'string' && exec.callId !== '') toolCall.callId = exec.callId;
+                    if (typeof exec?.rootCallId === 'string' && exec.rootCallId !== '') toolCall.rootCallId = exec.rootCallId;
+                    return runToolViaJobs({
+                        jobs,
+                        owner,
+                        toolCall: Object.keys(toolCall).length > 0 ? toolCall : undefined,
+                        hit,
+                        exe,
+                        file,
+                        argv,
+                        cwd: lib.root,
+                        timeoutMs,
+                        thresholdMs: backgroundThresholdOf(cfg),
+                    });
                 }
                 const result = await runTool({ exe, file, argv, cwd: lib.root, timeoutMs });
                 return { ...result, id: hit.id };

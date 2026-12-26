@@ -3,15 +3,33 @@
  *
  * DSH's stdio MCP client kills only its direct child on Windows, so the
  * `pythonw wrapper -> uvx -> uv -> pythonw -m godot_ai` chain can outlive it.
- * This helper identifies godot-ai processes whose chain root's parent has exited
- * and terminates only those; chains anchored to a live parent (the active MCP
- * connection) are left untouched. Listing/killing are injectable for fixtures.
+ * This helper identifies godot-ai processes that are no longer backed by an
+ * editor: chains whose root parent has exited, or whose parent is alive while
+ * the Godot editor has closed. Those are released; chains with a live parent and
+ * a running editor (the active MCP connection) are left untouched. Listing/killing
+ * are injectable for fixtures.
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const GODOT_AI_COMMAND = /(?:^|\s)-m\s+godot_ai\b|(?:^|\s)godot-ai\s+attach\b|godot-ai==/iu;
+const GODOT_EDITOR_NAME = /^godot(?:[_.\s-]|$)/iu;
+
+/** Whether a listed process is a running Godot editor (not the MCP server or game). */
+function isGodotEditorProcess(entry) {
+    const name = String(entry?.name ?? "");
+    if (!GODOT_EDITOR_NAME.test(name)) return false;
+    const commandLine = String(entry?.commandLine ?? "");
+    if (GODOT_AI_COMMAND.test(commandLine)) return false;
+    // The editor process runs --editor; a game run (no editor) is not an editor session.
+    return /(?:^|\s)--editor\b/iu.test(commandLine);
+}
+
+/** True when any listed process is a live Godot editor. */
+export function detectGodotEditorAlive(processes) {
+    return Array.isArray(processes) && processes.some(isGodotEditorProcess);
+}
 
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
@@ -69,6 +87,7 @@ export function analyzeGodotAiChains(processes, options = {}) {
         protectedPids.add(ppid);
         cursor = byPid.get(ppid);
     }
+    const editorAlive = typeof options.editorAlive === "boolean" ? options.editorAlive : detectGodotEditorAlive(list);
     const candidates = list.filter((entry) => !protectedPids.has(entry.pid) && GODOT_AI_COMMAND.test(String(entry.commandLine ?? "")));
     const candidateByPid = new Map(candidates.map((entry) => [entry.pid, entry]));
     const chains = [];
@@ -102,14 +121,15 @@ export function analyzeGodotAiChains(processes, options = {}) {
         chains.push({
             rootPid: root.pid,
             pids,
-            orphaned: !cyclic && !parentAlive,
-            reason: cyclic ? "cycle" : parentAlive ? "parent-alive" : "parent-exited",
+            orphaned: !cyclic && (!parentAlive || !editorAlive),
+            reason: cyclic ? "cycle" : !parentAlive ? "parent-exited" : !editorAlive ? "editor-closed" : "parent-alive",
         });
     }
     const orphanedPids = chains.filter((chain) => chain.orphaned).flatMap((chain) => chain.pids);
     const activePids = chains.filter((chain) => !chain.orphaned).flatMap((chain) => chain.pids);
     return {
         candidates: candidates.map((entry) => ({ pid: entry.pid, ppid: Number(entry.ppid), name: entry.name, commandLine: entry.commandLine })),
+        editorAlive,
         chains,
         orphanedPids,
         activePids,
@@ -122,6 +142,7 @@ export async function releaseOrphanGodotAiProcesses(options = {}) {
     const killProcess = options.killProcess ?? ((pid) => process.kill(pid, "SIGTERM"));
     const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const selfPid = options.selfPid ?? process.pid;
+    const analyzeOptions = { selfPid, ...(typeof options.editorAlive === "boolean" ? { editorAlive: options.editorAlive } : {}) };
     let listed;
     try {
         listed = await listProcesses();
@@ -131,7 +152,7 @@ export async function releaseOrphanGodotAiProcesses(options = {}) {
     if (listed === null || typeof listed !== "object" || listed.supported !== true) {
         return { ok: false, supported: false, error: listed?.error ?? "process listing unsupported", released: [], failed: [], active: [], remaining: [], chains: [] };
     }
-    const analysis = analyzeGodotAiChains(listed.processes ?? [], { selfPid });
+    const analysis = analyzeGodotAiChains(listed.processes ?? [], analyzeOptions);
     const released = [];
     const failed = [];
     for (const chain of analysis.chains.filter((entry) => entry.orphaned)) {
@@ -151,7 +172,7 @@ export async function releaseOrphanGodotAiProcesses(options = {}) {
     } catch {
         after = null;
     }
-    const remaining = after?.supported === true ? analyzeGodotAiChains(after.processes ?? [], { selfPid }).orphanedPids : [];
+    const remaining = after?.supported === true ? analyzeGodotAiChains(after.processes ?? [], analyzeOptions).orphanedPids : [];
     return {
         ok: failed.length === 0,
         supported: true,

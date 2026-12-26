@@ -358,9 +358,12 @@ try {
         proc(201, 200, "uvx.exe --from godot-ai==4.6.2 godot-ai attach --port 8001", "uvx.exe"),
         proc(202, 201, "uv.exe tool uvx --from godot-ai==4.6.2 godot-ai attach --port 8001", "uv.exe"),
         proc(203, 202, "pythonw.exe -m godot_ai --transport streamable-http --port 8001 --ws-port 8002"),
+        proc(500, 1, "Godot_v4.8-stable_mono_win64.exe --editor --path D:/proj", "Godot_v4.8-stable_mono_win64.exe"),
     ];
     const analyzed = analyzeGodotAiChains(procList, { selfPid: 400 });
     check("orphan chain is separated from the active MCP chain", analyzed.orphanedPids.slice().sort((a, b) => a - b).join(",") === "200,201,202,203" && analyzed.activePids.slice().sort((a, b) => a - b).join(",") === "100,101,102,103" && analyzed.chains.length === 2, JSON.stringify(analyzed.chains));
+    const closedEditor = analyzeGodotAiChains(procList.filter((entry) => entry.pid !== 500), { selfPid: 400 });
+    check("editor-closed chain with live parent is released instead of treated active", closedEditor.editorAlive === false && closedEditor.orphanedPids.slice().sort((a, b) => a - b).join(",") === "100,101,102,103,200,201,202,203" && closedEditor.activePids.length === 0 && closedEditor.chains.find((chain) => chain.rootPid === 100)?.reason === "editor-closed" && closedEditor.chains.find((chain) => chain.rootPid === 200)?.reason === "parent-exited", JSON.stringify(closedEditor.chains));
     let alive = procList.map((entry) => ({ ...entry }));
     const killed = [];
     const releasedRes = await releaseOrphanGodotAiProcesses({

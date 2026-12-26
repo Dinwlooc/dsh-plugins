@@ -3,6 +3,27 @@
   "plugin": "@dinwlooc/dsh-security-officer",
   "entries": [
     {
+      "version": "0.4.1",
+      "date": "2026-12-27",
+      "title": {
+        "zh": "修复宿主升级后的过期版本豁免状态",
+        "en": "Fix stale version-exemption status after host upgrades"
+      },
+      "summary": {
+        "zh": "版本豁免仅在当前宿主运行时版本仍被豁免时显示为已豁免；宿主升级导致旧豁免失效后，清单清除已豁免标识并恢复豁免安装操作。",
+        "en": "A version exemption now counts as active only when the current host runtime version is exempted; after a host upgrade invalidates an old exemption the inventory clears the Exempted badge and restores Exempt install."
+      },
+      "changes": [
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "修复已豁免安装过的插件在宿主版本再次更新后仍显示“已豁免”并隐藏“豁免安装”按钮的问题：豁免状态现在按 bundle 当前 incompatible-version 错误中的运行时版本与豁免运行时列表比对，过期豁免显示为未激活并允许重新授予当前版本的精确豁免。",
+            "en": "Fixed exempted plugins still showing Exempted and hiding Exempt install after the host runtime updates again: exemption status is now checked against the runtime version in the bundle's current incompatible-version error, so stale exemptions render inactive and can be re-granted for the current runtime."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.4.0",
       "date": "2026-12-23",
       "title": {

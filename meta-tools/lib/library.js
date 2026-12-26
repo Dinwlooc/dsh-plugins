@@ -122,6 +122,10 @@ export function normalizeConfig(raw) {
         seatProvider: typeof c.seatProvider === "string" && c.seatProvider.trim() !== "" ? c.seatProvider.trim() : "spawn",
         // Business skill root for seat skill presets; relative paths resolve under `.dsh`.
         seatSkillsDir: typeof c.seatSkillsDir === "string" && c.seatSkillsDir.trim() !== "" ? c.seatSkillsDir.trim() : "business-skills",
+        // Blocking custom_tool op=run auto-detaches into host jobs after this threshold (ms); 0 = immediate background.
+        custToolBackgroundAfterMs: Number.isInteger(c.custToolBackgroundAfterMs) && c.custToolBackgroundAfterMs >= 0 && c.custToolBackgroundAfterMs <= 600000
+            ? c.custToolBackgroundAfterMs
+            : 1000,
     };
 }
 

@@ -105,6 +105,7 @@ export const Config = Schema.object({
     // custToolOutlineChars comes back as an outline so it is not dumped whole.
     custToolOutlineChars: Schema.natural().default(4000),
     custToolTimeoutMs: Schema.natural().default(120000),
+    custToolBackgroundAfterMs: Schema.natural().default(1000),
     custToolPython: Schema.string().default("python"),
     // Folder names of the cross-type area (Owner: 公共区). Anything else that is
     // not a registered task type is reported as unclassified, never silently accepted.
@@ -356,6 +357,7 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'root', type: 'string', clearOnEmpty: true, label: '库根目录', hint: '留空=跟随会话工作目录；填错会整体指向别处。' },
     { key: 'custToolOutlineChars', type: 'number', min: 500, max: 200000, label: '工具文档大纲阈值', hint: '超过这个字符数的文档页改回大纲（只给标题与一行摘要）。' },
     { key: 'custToolTimeoutMs', type: 'number', min: 1000, max: 600000, label: '工具执行超时(ms)' },
+    { key: 'custToolBackgroundAfterMs', type: 'number', min: 0, max: 600000, label: '工具自动转后台阈值(ms)', hint: 'custom_tool op=run 阻塞执行超过该毫秒数自动转入宿主后台任务（默认 1000，最小 0 表示立即转后台）；需重新加载或调整即时生效。' },
     { key: 'custToolPython', type: 'string', label: 'python 解释器', hint: 'run 执行 .py 工具时用的可执行名。' },
     { key: 'custToolSharedDirs', type: 'string', label: '工具库公共区目录名', hint: '跨类型工具的目录名（逗号分隔）；顶层既不是注册任务类型也不是公共区的，会在列表里标为未归类。' },
     { key: 'seatProvider', type: 'string', label: '席位调遣传输', hint: 'meta_seat dispatch 调用的 subagents.startActivation provider 名，默认 spawn。' },

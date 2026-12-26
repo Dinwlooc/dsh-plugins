@@ -9,11 +9,34 @@
 // serves the panel route and the instance that shapes results — the panel kept showing the meter of
 // a previous instance (uptime never reset, counts continued while the code was new).
 const KEY = Symbol.for('dsh-file-ops/telemetry/v1');
+export const FEATURE_IDS = Object.freeze([
+  'mdOutline',
+  'gdOutline',
+  'verifyRegion',
+  'grepSummary',
+  'compression',
+  'dedupe',
+  'intraDedupe',
+  'ordinalPrefix',
+]);
+export const FEATURE_DEFAULTS = Object.freeze({
+  mdOutline: true,
+  gdOutline: true,
+  verifyRegion: true,
+  grepSummary: true,
+  compression: true,
+  dedupe: true,
+  intraDedupe: true,
+  ordinalPrefix: true,
+});
+
 const SHARED = globalThis[KEY] ?? (globalThis[KEY] = {
   startedAt: Date.now(),
   applies: 0,
   live: 0,
   runtime: { enabled: true },
+  features: { ...FEATURE_DEFAULTS },
+  featureSources: Object.fromEntries(FEATURE_IDS.map((id) => [id, 'default'])),
   stats: {
     attempts: 0, adopted: 0, skipped: 0, spillFails: 0, restores: 0,
     bytesBefore: 0, bytesAfter: 0, lossless: 0, dedupeHits: 0, dedupeSavedBytes: 0,
@@ -25,10 +48,50 @@ const SHARED = globalThis[KEY] ?? (globalThis[KEY] = {
 if (typeof SHARED.applies !== 'number') SHARED.applies = 0;
 if (typeof SHARED.live !== 'number') SHARED.live = 0;
 if (typeof SHARED.instances === 'number' && SHARED.applies === 0) SHARED.applies = SHARED.instances;
+if (!SHARED.features || typeof SHARED.features !== 'object') {
+  SHARED.features = { ...FEATURE_DEFAULTS };
+  if (SHARED.runtime && typeof SHARED.runtime.enabled === 'boolean') {
+    SHARED.features.compression = SHARED.runtime.enabled;
+  }
+} else {
+  for (const id of FEATURE_IDS) {
+    if (typeof SHARED.features[id] !== 'boolean') SHARED.features[id] = FEATURE_DEFAULTS[id];
+  }
+}
+if (!SHARED.featureSources || typeof SHARED.featureSources !== 'object') {
+  SHARED.featureSources = {};
+}
+for (const id of FEATURE_IDS) {
+  if (typeof SHARED.featureSources[id] !== 'string') SHARED.featureSources[id] = 'default';
+}
+if (!SHARED.runtime || typeof SHARED.runtime !== 'object') SHARED.runtime = {};
+const enabledDesc = Object.getOwnPropertyDescriptor(SHARED.runtime, 'enabled');
+if (!enabledDesc || typeof enabledDesc.get !== 'function') {
+  Object.defineProperty(SHARED.runtime, 'enabled', {
+    configurable: true,
+    enumerable: true,
+    get() { return SHARED.features.compression; },
+    set(v) { SHARED.features.compression = v === true; },
+  });
+}
 const STARTED_AT = SHARED.startedAt;
 
-/** Live switch the panel can flip without a reload; shaping checks it on every result. */
+/** Live switches the panel can flip without a reload; shaping checks them on every result. */
 export const RUNTIME = SHARED.runtime;
+export const FEATURES = SHARED.features;
+export const FEATURE_SOURCES = SHARED.featureSources;
+
+export function setFeatures(patch, sources) {
+  if (!patch || typeof patch !== 'object') return { ...FEATURES };
+  for (const id of FEATURE_IDS) {
+    if (Object.prototype.hasOwnProperty.call(patch, id) && typeof patch[id] === 'boolean') {
+      FEATURES[id] = patch[id];
+      if (typeof sources === 'string') FEATURE_SOURCES[id] = sources;
+      else if (sources && typeof sources === 'object' && typeof sources[id] === 'string') FEATURE_SOURCES[id] = sources[id];
+    }
+  }
+  return { ...FEATURES };
+}
 
 export const STATS = SHARED.stats;
 
@@ -102,7 +165,11 @@ export function snapshot() {
     .slice(0, 12);
   return {
     ok: true,
-    enabled: RUNTIME.enabled,
+    enabled: FEATURES.compression,
+    features: { ...FEATURES },
+    defaults: { ...FEATURE_DEFAULTS },
+    source: { ...FEATURE_SOURCES },
+    configFile: '$DSH_HOME/dsh-file-ops/config.json',
     uptimeSec: Math.round((Date.now() - STARTED_AT) / 1000),
     applies: SHARED.applies,
     live: SHARED.live,
@@ -117,4 +184,4 @@ export function snapshot() {
   };
 }
 
-export default { RUNTIME, STATS, noteAttempt, noteSkip, noteSpillFailure, noteRestore, noteDedupe, noteAdoption, resetStats, snapshot, noteInstance, noteDispose };
+export default { FEATURE_IDS, FEATURE_DEFAULTS, RUNTIME, FEATURES, FEATURE_SOURCES, setFeatures, STATS, noteAttempt, noteSkip, noteSpillFailure, noteRestore, noteDedupe, noteAdoption, resetStats, snapshot, noteInstance, noteDispose };

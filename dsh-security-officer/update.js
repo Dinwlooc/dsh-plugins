@@ -453,6 +453,16 @@ function sentinelRiskFromCapabilities(capabilities, hostErrors = []) {
     };
 }
 
+/** Exemption is active only when every runtime version the host currently rejects is exempted. */
+function exemptionStatus(bundle, exemptionRuntimes) {
+    const incompatible = bundle && bundle.error && bundle.error.code === 'incompatible-version' && Array.isArray(bundle.error.incompatible)
+        ? bundle.error.incompatible
+        : [];
+    const runtimes = [...new Set(incompatible.map((entry) => entry && entry.runtimeVersion).filter((value) => typeof value === 'string' && value !== '').map(String))];
+    if (runtimes.length > 0) return runtimes.every((runtimeVersion) => exemptionRuntimes.includes(runtimeVersion));
+    return exemptionRuntimes.length > 0;
+}
+
 export async function unifiedChecks({ pluginManager, config = {}, env = process.env, now = new Date(), runtimeProvider, updateScan, serviceProbe } = {}) {
     const capturedAt = now.toISOString();
     const updateAvailability = new Map();
@@ -492,6 +502,7 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
                 const latestVersion = updateAvailability.get(bundle.name) ?? null;
                 const exemptionKey = bundle.version ? bundle.name + '@' + String(bundle.version) : null;
                 const exemptionRuntimes = exemptionKey && Array.isArray(exemptionMap[exemptionKey]) ? exemptionMap[exemptionKey].map(String) : [];
+                const exempted = exemptionStatus(bundle, exemptionRuntimes);
                 inventory.push({
                     name: bundle.name,
                     version: bundle.version ? String(bundle.version) : null,
@@ -504,7 +515,7 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
                     latestVersion,
                     rows: Array.isArray(bundle.rows) ? bundle.rows.length : 0,
                     error: bundle.error ? jsonSafe(bundle.error) : null,
-                    exempted: exemptionRuntimes.length > 0,
+                    exempted,
                     exemptionRuntimes,
                     sourceKind,
                     author,

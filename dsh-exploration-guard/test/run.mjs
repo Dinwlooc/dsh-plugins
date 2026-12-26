@@ -87,7 +87,7 @@ const tick = async (h, n, agent = A) => {
 
 // 2) 到达 soft：非进度工具被否决，allowAlways 仍放行；理由含步数
 {
-    const h = mount({ softSteps: 3, hardSteps: 6 });
+    const h = mount({ softSteps: 3, hardSteps: 6 }, { toolsAll: () => [{ name: 'read' }, { name: 'todo_write' }, { name: 'update_goal' }] });
     await tick(h, 3);
     const reason = h.call('read', { p: 1 }, A);
     assert.equal(typeof reason, 'string');
@@ -633,8 +633,90 @@ const fakeResult = (rel, lines) => ({
     value: { path: path.join(WS, rel), offset: 1, lines: lines.map((text, i) => ({ number: i + 1, text })), totalLines: lines.length },
     content: [{ type: 'text', text: lines.map((line, i) => `${i + 1}: ${line}`).join('\n') + '\n' }],
 });
+// ---------- soft-block unlock hint uses only declared progress tools (max 3) ----------
+{
+    const h = mount({ softSteps: 1, hardSteps: 5 }, { toolsAll: () => [{ name: 'read' }, { name: 'timeline_tasks' }, { name: 'todo_write' }, { name: 'update_goal' }, { name: 'create_goal' }] });
+    await tick(h, 1, A);
+    const reason = h.call('read', { p: 1 }, A);
+    assert.equal(typeof reason, 'string');
+    assert.match(reason, /timeline_tasks/);
+    assert.match(reason, /todo_write/);
+    assert.match(reason, /update_goal/);
+    assert.ok(!/create_goal/.test(reason), 'only the first three declared progress tools are listed');
+    assert.match(reason, /mark a finished timeline task done with timeline_tasks/);
+}
+{
+    const h = mount({ softSteps: 1, hardSteps: 5 }, { toolsAll: () => [{ name: 'read' }, { name: 'grep' }] });
+    await tick(h, 1, A);
+    const reason = h.call('read', { p: 1 }, A);
+    assert.match(reason, /no declared progress tool is available/);
+    const empty = mount({ softSteps: 1, hardSteps: 5 }, { toolsAll: () => [] });
+    await tick(empty, 1, A);
+    assert.match(empty.call('read', { p: 1 }, A), /no declared progress tool is available/, 'empty declared surface does not fall back to configured tools');
+}
+{
+    const h = mount({ softSteps: 1, hardSteps: 5 }, { toolsAll: () => [{ name: 'timeline_tasks' }, { name: 'timeline_tree' }, { name: 'timeline_reply' }, { name: 'read' }] });
+    await tick(h, 1, A);
+    assert.equal(typeof h.call('read', { p: 1 }, A), 'string');
+    assert.equal(typeof h.call('timeline_tasks', { tasks: [{ id: 't1', title: 'x', status: 'pending' }] }, A), 'string', 'pending timeline task is not progress and stays blocked');
+    assert.equal(h.call('timeline_tasks', { tasks: [{ id: 't1', status: 'done', note: 'finished' }] }, A), undefined, 'done timeline task passes as progress');
+    assert.equal(h.call('read', { p: 2 }, A), undefined, 'finishing a timeline task unlocks read');
+    await tick(h, 1, A);
+    assert.equal(typeof h.call('read', { p: 3 }, A), 'string');
+    assert.equal(h.call('timeline_tree', { action: 'start', title: 'new goal' }, A), undefined, 'starting a timeline tree unlocks');
+    assert.equal(h.call('read', { p: 4 }, A), undefined);
+}
+{
+    const h = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 1, ptcHardSteps: 5 }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc-hint');
+    assert.equal(h.call('run_code', { code: '1' }, ag), undefined);
+    const reason = h.call('read', { p: 1 }, ag, { parent: {} });
+    assert.match(reason, /Unlock by:/);
+    assert.match(reason, /timeline_tasks/);
+}
+{
+    const h = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 2, ptcHardSteps: 5, allowAlways: ['send_message'] }, { toolsAll: () => [{ name: 'run_code' }] });
+    const ag = mkAgent('ptc-run-block');
+    assert.equal(h.call('run_code', { code: '1' }, ag), undefined);
+    const reason = h.call('run_code', { code: '2' }, ag);
+    assert.equal(typeof reason, 'string', 'run_code itself is blocked at PTC soft when not allowAlways');
+    assert.match(reason, /Unlock by:/);
+    assert.match(reason, /timeline_tasks/);
+}
+{
+    const h = mount({ softSteps: 3, hardSteps: 9, progressTools: ['todo_write', 'custom_progress', 'absent_progress'] }, { toolsAll: () => [{ name: 'read' }, { name: 'custom_progress' }, { name: 'todo_write' }] });
+    await tick(h, 2, A);
+    assert.equal(h.call('read', { p: 1 }, A), undefined);
+    assert.equal(h.call('custom_progress', { x: 1 }, A), undefined, 'custom declared progress tool passes below threshold');
+    await tick(h, 2, A);
+    assert.equal(h.call('read', { p: 2 }, A), undefined, 'custom progress refreshed the step count below threshold');
+    await tick(h, 1, A);
+    const reason = h.call('read', { p: 3 }, A);
+    assert.equal(typeof reason, 'string');
+    assert.match(reason, /custom_progress/);
+    assert.match(reason, /call custom_progress to refresh progress/);
+    assert.ok(!/absent_progress/.test(reason), 'unlock hint is the intersection with actually declared tools');
+    assert.equal(h.call('custom_progress', { x: 2 }, A), undefined);
+    assert.equal(h.call('read', { p: 4 }, A), undefined, 'custom progress unlocks the soft block');
+}
+{
+    const cfg = { softSteps: 99, hardSteps: 99, ptcSoftSteps: 2, ptcHardSteps: 5, progressTools: ['todo_write', 'custom_progress'], allowAlways: ['run_code', 'send_message'] };
+    const svc = { toolsAll: () => [{ name: 'run_code' }] };
+    const below = mount(cfg, svc);
+    const ag0 = mkAgent('ptc-custom-below');
+    assert.equal(below.call('run_code', { code: '1' }, ag0), undefined);
+    assert.equal(below.call('custom_progress', { x: 1 }, ag0, { parent: {} }), undefined, 'custom progress passes below threshold');
+    assert.equal(below.call('run_code', { code: '2' }, ag0), undefined);
+    assert.equal(below.call('read', { p: 1 }, ag0, { parent: {} }), undefined, 'custom progress below threshold refreshed the PTC count');
+    const h = mount(cfg, svc);
+    const ag = mkAgent('ptc-custom');
+    assert.equal(h.call('run_code', { code: '1' }, ag), undefined);
+    assert.equal(h.call('run_code', { code: '2' }, ag), undefined, 'transport stays open');
+    assert.equal(h.call('custom_progress', { x: 1 }, ag, { parent: {} }), undefined, 'first-in-batch declared custom progress passes even when absent from allowAlways');
+    assert.equal(h.call('read', { p: 2 }, ag, { parent: {} }), undefined, 'first-in-batch custom progress unlocks the rest of the batch immediately');
+}
 // 收尾链（check/checks.py --op plugins）读末行 RESULT 判绿，缺行即判红——本文件必须自报计数。
 // read/grep 整形（.md 大纲、.gd 成员表、编辑后验窗、grep 索引）已迁至 dsh-file-ops：
 // 本插件只剩熔断，整形用例与开关都在那边的夹具里。
-console.log('PASS dsh-exploration-guard: 24 guard fixtures');
-console.log('RESULT run.mjs: pass=24 fail=0');
+console.log('PASS dsh-exploration-guard: 31 guard fixtures');
+console.log('RESULT run.mjs: pass=31 fail=0');

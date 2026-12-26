@@ -47,4 +47,12 @@
           dedupeMinLines: 8       # smallest repeated line run worth a pointer
           dedupeMinChars: 400     # ...and its smallest byte size
           dedupeMinBytes: 400     # smallest body worth a pointer at all
+          intraDedupe: true       # collapse repeated blocks/lines inside one run_code output
           ordinalPrefix: true     # put '⟦n⟧' (metadata marker, never a Markdown heading) on the first line
+          templateFold: true      # fold consecutive templated lines into head + summary + tail
+          templateMinLines: 12    # minimum consecutive templated lines per run
+          templateHeadSamples: 2  # verbatim head lines kept per folded run
+          templateTailSamples: 1  # verbatim tail lines kept per folded run
+          templateMaxSlots: 4     # maximum varying slots allowed per template
+          templateMinStaticRatio: 0.5 # minimum static character ratio after constant-slot backfill
+          templateMinSavingBytes: 300 # minimum net byte saving per folded run

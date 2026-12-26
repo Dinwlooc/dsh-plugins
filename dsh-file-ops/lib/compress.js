@@ -291,6 +291,191 @@ export function collapseRepeats(lines) {
   return out
 }
 
+var TEMPLATE_MAX_LINE_CHARS = 8192
+// Single-pass, non-backtracking slot matcher: timestamps, ISO dates, times, UUIDs, hex, numeric IDs/numbers.
+var TEMPLATE_SLOT_RE = /\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\b\d{4}-\d{2}-\d{2}\b|\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b|\b0x[0-9a-fA-F]+\b|\b[0-9a-fA-F]{8,}\b|\d+(?:\.\d+)?/g
+
+function tokenizeTemplateLine(line) {
+  var parts = []
+  var slots = []
+  var last = 0
+  var staticBuf = ''
+  TEMPLATE_SLOT_RE.lastIndex = 0
+  var m
+  while ((m = TEMPLATE_SLOT_RE.exec(line)) !== null) {
+    var tok = m[0]
+    // Never mask pure-alpha words (e.g. "feedback", "accessed") that happen to be >= 8 chars in [a-f].
+    if (/^[a-fA-F]+$/.test(tok)) continue
+    staticBuf += line.slice(last, m.index)
+    parts.push(staticBuf)
+    slots.push(tok)
+    staticBuf = ''
+    last = m.index + tok.length
+  }
+  staticBuf += line.slice(last)
+  parts.push(staticBuf)
+  return { raw: line, parts: parts, slots: slots, skeleton: parts.join('\x00') }
+}
+
+function summarizeSlotRange(values) {
+  var first = values[0]
+  var last = values[values.length - 1]
+  var allNumeric = true
+  var nums = []
+  for (var i = 0; i < values.length; i++) {
+    if (!/^-?\d+(?:\.\d+)?$/.test(values[i])) { allNumeric = false; break }
+    var n = Number(values[i])
+    if (!Number.isFinite(n)) { allNumeric = false; break }
+    nums.push(n)
+  }
+  if (allNumeric && nums.length >= 2) {
+    var min = nums[0], max = nums[0]
+    var step = nums[1] - nums[0]
+    var uniform = true
+    for (var j = 1; j < nums.length; j++) {
+      if (nums[j] < min) min = nums[j]
+      if (nums[j] > max) max = nums[j]
+      if (Math.abs((nums[j] - nums[j - 1]) - step) > 1e-9) uniform = false
+    }
+    if (uniform && step !== 0) return first + '..' + last + ' (step ' + step + ')'
+    return min + '..' + max
+  }
+  var shortFirst = first.length > 24 ? first.slice(0, 21) + '...' : first
+  var shortLast = last.length > 24 ? last.slice(0, 21) + '...' : last
+  return shortFirst + '..' + shortLast
+}
+
+function foldTemplatedRun(run, limits) {
+  if (run.length < limits.minLines) return null
+  var headN = Math.min(limits.headSamples, run.length)
+  var tailN = Math.min(limits.tailSamples, Math.max(0, run.length - headN))
+  var middleCount = run.length - headN - tailN
+  if (middleCount <= 0) return null
+
+  var rawSlots = run[0].slots.length
+  if (rawSlots === 0) return null
+  var parts = run[0].parts
+
+  // Constant-slot backfill: slots with identical values across the run revert to static text.
+  var isConst = []
+  var varyingIndices = []
+  for (var s = 0; s < rawSlots; s++) {
+    var v0 = run[0].slots[s]
+    var same = true
+    for (var r = 1; r < run.length; r++) {
+      if (run[r].slots[s] !== v0) { same = false; break }
+    }
+    isConst.push(same)
+    if (!same) varyingIndices.push(s)
+  }
+  if (varyingIndices.length === 0 || varyingIndices.length > limits.maxSlots) return null
+
+  var effectiveParts = []
+  var curStatic = parts[0]
+  for (var k = 0; k < rawSlots; k++) {
+    if (isConst[k]) {
+      curStatic += run[0].slots[k] + parts[k + 1]
+    } else {
+      effectiveParts.push(curStatic)
+      curStatic = parts[k + 1]
+    }
+  }
+  effectiveParts.push(curStatic)
+
+  var effectiveStatic = effectiveParts.join('')
+  var staticNonSpace = effectiveStatic.replace(/\s+/g, '').length
+  if (staticNonSpace < 6) return null
+
+  var totalRawChars = 0
+  var rawBytes = 0
+  for (var ri = 0; ri < run.length; ri++) {
+    totalRawChars += run[ri].raw.length
+    rawBytes += utf8Bytes(run[ri].raw) + (ri > 0 ? 1 : 0)
+  }
+  var staticRatio = totalRawChars > 0 ? (effectiveStatic.length * run.length) / totalRawChars : 0
+  if (staticRatio < limits.minStaticRatio) return null
+
+  // Build <= 120 char template preview & slot range summaries
+  var tplPreview = effectiveParts[0]
+  var slotMeta = []
+  for (var vi = 0; vi < varyingIndices.length; vi++) {
+    var slotIdx = varyingIndices[vi]
+    var vals = []
+    for (var rj = 0; rj < run.length; rj++) vals.push(run[rj].slots[slotIdx])
+    tplPreview += '{' + vi + '}' + effectiveParts[vi + 1]
+    slotMeta.push('{' + vi + '}: ' + summarizeSlotRange(vals))
+  }
+  tplPreview = tplPreview.replace(/[\r\n\t]+/g, ' ').trim()
+  if (tplPreview.length > 120) tplPreview = tplPreview.slice(0, 117) + '...'
+
+  var summary = '[... folded ' + middleCount + '/' + run.length + ' templated lines | tpl="' + tplPreview + '" | ' + slotMeta.join(', ') + ' ...]'
+  var kept = []
+  for (var h = 0; h < headN; h++) kept.push(run[h].raw)
+  kept.push(summary)
+  for (var t = run.length - tailN; t < run.length; t++) kept.push(run[t].raw)
+
+  var keptBytes = utf8Bytes(kept.join('\n'))
+  if (rawBytes - keptBytes < limits.minSavingBytes) return null
+  return { lines: kept, folded: middleCount }
+}
+
+/**
+ * Collapse contiguous non-empty, non-error runs of templated lines (<= 8192 chars) that share an
+ * identical static skeleton after masking timestamps/dates/times/UUIDs/hex/numeric IDs.
+ * Constant slots are backfilled into static text and excluded from `varyingSlots`.
+ */
+export function collapseTemplatedLines(lines, cfg) {
+  if (!Array.isArray(lines)) return { lines: [], foldedLines: 0, foldedRuns: 0 }
+  if (cfg && cfg.templateFold === false) return { lines: lines, foldedLines: 0, foldedRuns: 0 }
+  var limits = {
+    minLines: cfg && Number.isInteger(cfg.templateMinLines) && cfg.templateMinLines >= 2 ? cfg.templateMinLines : 12,
+    headSamples: cfg && Number.isInteger(cfg.templateHeadSamples) && cfg.templateHeadSamples >= 0 ? cfg.templateHeadSamples : 2,
+    tailSamples: cfg && Number.isInteger(cfg.templateTailSamples) && cfg.templateTailSamples >= 0 ? cfg.templateTailSamples : 1,
+    maxSlots: cfg && Number.isInteger(cfg.templateMaxSlots) && cfg.templateMaxSlots >= 1 ? cfg.templateMaxSlots : 4,
+    minStaticRatio: cfg && typeof cfg.templateMinStaticRatio === 'number' && Number.isFinite(cfg.templateMinStaticRatio) && cfg.templateMinStaticRatio > 0 && cfg.templateMinStaticRatio < 1 ? cfg.templateMinStaticRatio : 0.5,
+    minSavingBytes: cfg && Number.isInteger(cfg.templateMinSavingBytes) && cfg.templateMinSavingBytes >= 0 ? cfg.templateMinSavingBytes : 300,
+  }
+
+  var out = []
+  var run = []
+  var foldedLines = 0
+  var foldedRuns = 0
+
+  function flushRun() {
+    if (run.length === 0) return
+    var folded = foldTemplatedRun(run, limits)
+    if (folded !== null) {
+      for (var fi = 0; fi < folded.lines.length; fi++) out.push(folded.lines[fi])
+      foldedLines += folded.folded
+      foldedRuns += 1
+    } else {
+      for (var ui = 0; ui < run.length; ui++) out.push(run[ui].raw)
+    }
+    run = []
+  }
+
+  for (var i = 0; i < lines.length; i++) {
+    var l = lines[i]
+    if (typeof l !== 'string' || l.trim() === '' || l.length > TEMPLATE_MAX_LINE_CHARS || ERROR_LINE_RE.test(l)) {
+      flushRun()
+      out.push(l)
+      continue
+    }
+    var tok = tokenizeTemplateLine(l)
+    if (tok.slots.length === 0) {
+      flushRun()
+      out.push(l)
+      continue
+    }
+    if (run.length > 0 && run[0].skeleton !== tok.skeleton) {
+      flushRun()
+    }
+    run.push(tok)
+  }
+  flushRun()
+  return { lines: out, foldedLines: foldedLines, foldedRuns: foldedRuns }
+}
+
 export function trimLongLines(lines, longLineChars) {
   var out = []
   for (var i = 0; i < lines.length; i++) {
@@ -386,13 +571,32 @@ export function windowLinesStrided(lines, cfg) {
 export function compressLinesText(text, cfg) {
   var lines = collapseBlanks(text.split('\n'))
   lines = collapseRepeats(lines)
+  var templated = collapseTemplatedLines(lines, cfg)
+  lines = templated.lines
   lines = trimLongLines(lines, cfg.longLineChars)
+  var strategy = 'lines'
   if (looksTabular(lines, cfg)) {
     var t = windowLinesStrided(lines, cfg)
-    return { text: t.lines.join('\n'), strided: t.strided === true }
+    if (t.strided) strategy = 'lines-strided'
+    else if (templated.foldedRuns > 0) strategy = 'lines-templated'
+    return {
+      text: t.lines.join('\n'),
+      strided: t.strided === true,
+      foldedTemplatedLines: templated.foldedLines,
+      foldedTemplatedRuns: templated.foldedRuns,
+      strategy: strategy,
+    }
   }
   var w = windowLines(lines, cfg)
-  return { text: w.lines.join('\n'), strided: false }
+  if (templated.foldedRuns > 0 && lines.length <= cfg.maxLines) strategy = 'lines-templated'
+  else if (templated.foldedRuns > 0) strategy = 'lines-templated-window'
+  return {
+    text: w.lines.join('\n'),
+    strided: false,
+    foldedTemplatedLines: templated.foldedLines,
+    foldedTemplatedRuns: templated.foldedRuns,
+    strategy: strategy,
+  }
 }
 
 // ---------- headroom-style structural JSON compressor (lossy, with stats) ----------
@@ -575,7 +779,16 @@ function gate(route, text, cfg) {
   if (after > before * cfg.keepRatioMax) return null
   if (before - after < cfg.minSavingBytes) return null
   if (estTokens(candidate) >= estTokens(text)) return null
-  return { text: candidate, before: before, after: after, lossless: route.lossless === true, strategy: route.strategy, stats: route.stats }
+  return {
+    text: candidate,
+    before: before,
+    after: after,
+    lossless: route.lossless === true,
+    strategy: route.strategy,
+    stats: route.stats,
+    foldedTemplatedLines: route.foldedTemplatedLines || 0,
+    foldedTemplatedRuns: route.foldedTemplatedRuns || 0,
+  }
 }
 
 /**
@@ -598,7 +811,13 @@ export function buildCandidate(text, cfg) {
     if (g !== null) return g
   }
   var lines = compressLinesText(text, cfg)
-  return gate({ text: lines.text, lossless: false, strategy: lines.strided ? 'lines-strided' : 'lines' }, text, cfg)
+  return gate({
+    text: lines.text,
+    lossless: false,
+    strategy: lines.strategy || (lines.strided ? 'lines-strided' : 'lines'),
+    foldedTemplatedLines: lines.foldedTemplatedLines,
+    foldedTemplatedRuns: lines.foldedTemplatedRuns,
+  }, text, cfg)
 }
 
 /**

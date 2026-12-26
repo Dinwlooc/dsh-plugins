@@ -4,7 +4,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { apply } from '../index.js';
+
+const tmpBase = (() => { const c = os.tmpdir(); if (path.isAbsolute(c) && fs.existsSync(c)) return c; const f = path.join(process.cwd(), '.tmp'); fs.mkdirSync(f, { recursive: true }); return f; })();
+const testHome = fs.mkdtempSync(path.join(tmpBase, 'dsh-file-ops-home-'));
+const prevDshHome = process.env.DSH_HOME;
+process.env.DSH_HOME = testHome;
+
+const { apply } = await import('../index.js');
 
 let checks = 0;
 let failed = 0;
@@ -15,7 +21,6 @@ function check(label, actual, expected) {
   if (a !== e) { failed += 1; console.log('FAIL ' + label + '\n  expected ' + e + '\n  actual   ' + a); }
 }
 
-const tmpBase = (() => { const c = os.tmpdir(); if (path.isAbsolute(c) && fs.existsSync(c)) return c; const f = path.join(process.cwd(), '.tmp'); fs.mkdirSync(f, { recursive: true }); return f; })();
 const root = fs.mkdtempSync(path.join(tmpBase, 'dsh-file-ops-'));
 const write = (rel, text) => { const full = path.join(root, rel); fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, text, 'utf8'); };
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -379,6 +384,115 @@ check('a large .md read is shaped', bigOut !== bigDecision, true);
 check('the outline names dsh-file-ops as its owner', /\[file-ops outline\]/.test(bigOut.content[0].text), true);
 check('the outline never names the old plugins', /exploration-guard|godot-creator/.test(bigOut.content[0].text), false);
 check('a plugin without an event bus gets a no-op disposer', typeof shaping.registerShaping({}, {}), 'function');
+
+// --- skill 加载的 .md 不被转为大纲模式（且坏样本可红） ---
+const skillDirectOut = await handler(
+  { name: 'skill', arguments: { name: 'my-skill', file_path: 'shape/big.md' }, agent: { session: { header: { cwd: root } } } },
+  { content: bigDecision.content },
+  async () => bigDecision,
+);
+check('skill tool .md load bypasses outline shaping', skillDirectOut, bigDecision);
+check('skill tool output has no outline marker', skillDirectOut.content[0].text.includes('[file-ops outline]'), false);
+const skillNestedReadOut = await handler(
+  { name: 'read', arguments: { file_path: 'shape/big.md' }, parent: { name: 'skill', arguments: { name: 'my-skill' } }, agent: { session: { header: { cwd: root } } } },
+  { content: bigDecision.content },
+  async () => bigDecision,
+);
+check('read under skill parent bypasses outline shaping', skillNestedReadOut, bigDecision);
+const skillSourceReadOut = await handler(
+  { name: 'read', arguments: { file_path: 'shape/big.md' }, source: 'skill', agent: { session: { header: { cwd: root } } } },
+  { content: bigDecision.content },
+  async () => bigDecision,
+);
+check('read with source=skill bypasses outline shaping', skillSourceReadOut, bigDecision);
+const skillDeepAncestorOut = await handler(
+  { name: 'read', arguments: { file_path: 'shape/big.md' }, parent: { name: 'wrapper', parent: { name: 'skill' } }, agent: { session: { header: { cwd: root } } } },
+  { content: bigDecision.content },
+  async () => bigDecision,
+);
+check('read with skill ancestor in parent chain bypasses outline shaping', skillDeepAncestorOut, bigDecision);
+// 坏样本对照：同样这份大 .md，如果走普通 read（无 skill 旁路）则一定被整形为大纲；
+// 若旁路判断误放或缺失，对照样本与旁路断言可立刻检出红灯。
+check('bad sample: isSkillLoad rejects normal read', shaping.isSkillLoad({ name: 'read', arguments: { file_path: 'shape/big.md' } }), false);
+check('bad sample: same big.md via plain read IS outlined', bigOut.content[0].text.includes('[file-ops outline]'), true);
+
+// --- 4 项整形原子功能独立开关与实时生效（无需重载进程） ---
+const { setFeatures, snapshot: shapingSnap } = await import('../lib/shaping/telemetry.js');
+const gdLines = [
+  'extends Node',
+  'class_name TestActor',
+  '',
+  '## Health points for the player actor',
+  '@export var hp: int = 10',
+  'signal died(reason: String)',
+  '',
+  '## Initialize actor state',
+  'func _ready() -> void:',
+  ...Array.from({ length: 20 }, (_, k) => '\tvar ready_step_' + k + ' := compute_step(' + k + ')'),
+  '',
+  '## Apply damage to actor',
+  'func hit(amount: int) -> void:',
+  ...Array.from({ length: 20 }, (_, k) => '\thp -= amount + ' + k),
+];
+write('shape/big.gd', gdLines.join('\n') + '\n');
+const gdDecision = { kind: 'accept', content: [{ type: 'text', text: gdLines.map((l, idx) => (idx + 1) + ': ' + l).join('\n') }] };
+const grepRaw = ['Found 90 matches', 'src/a.js', ...Array.from({ length: 90 }, (_, k) => 'Line ' + (k + 1) + ': const matchItem' + k + ' = ' + k + ';')].join('\n');
+const grepDecision = { kind: 'accept', content: [{ type: 'text', text: grepRaw }] };
+const spillCtx = {
+  on(event, fn) { if (event === 'tools/post-execute') handler = fn; return () => {}; },
+  get(name) {
+    if (name === 'spillStore') return { async saveText() { return { locator: 'spill://grep-1.txt', retrievalHint: 'read it' }; } };
+    return undefined;
+  },
+};
+shaping.registerShaping(spillCtx, {});
+const shapeAgent = { session: { header: { id: 'shape-toggle-sess', cwd: root } } };
+
+// 1) mdOutline 独立开关
+setFeatures({ mdOutline: false });
+const mdOff = await handler({ name: 'read', arguments: { file_path: 'shape/big.md' }, agent: shapeAgent }, { content: bigDecision.content }, async () => bigDecision);
+check('mdOutline=false leaves big.md unshaped', mdOff, bigDecision);
+const gdStillOn = await handler({ name: 'read', arguments: { file_path: 'shape/big.gd' }, agent: shapeAgent }, { content: gdDecision.content }, async () => gdDecision);
+check('mdOutline=false keeps gdOutline active', gdStillOn.content[0].text.includes('[file-ops outline]'), true);
+setFeatures({ mdOutline: true });
+const mdBackOn = await handler({ name: 'read', arguments: { file_path: 'shape/big.md' }, agent: shapeAgent }, { content: bigDecision.content }, async () => bigDecision);
+check('mdOutline=true takes effect immediately without reload', mdBackOn.content[0].text.includes('[file-ops outline]'), true);
+
+// 2) gdOutline 独立开关
+setFeatures({ gdOutline: false });
+const gdOff = await handler({ name: 'read', arguments: { file_path: 'shape/big.gd' }, agent: shapeAgent }, { content: gdDecision.content }, async () => gdDecision);
+check('gdOutline=false leaves big.gd unshaped', gdOff, gdDecision);
+setFeatures({ gdOutline: true });
+const gdBackOn = await handler({ name: 'read', arguments: { file_path: 'shape/big.gd' }, agent: shapeAgent }, { content: gdDecision.content }, async () => gdDecision);
+check('gdOutline=true takes effect immediately without reload', gdBackOn.content[0].text.includes('[file-ops outline]'), true);
+
+// 3) verifyRegion 独立开关
+const verifyText = Array.from({ length: 100 }, (_, k) => 'line ' + (k + 1) + ' payload_content_padding_for_verify_window' + (k === 49 ? ' ANCHOR_TOKEN' : '')).join('\n') + '\n';
+write('shape/verify.txt', verifyText);
+const verifyDecision = { kind: 'accept', content: [{ type: 'text', text: verifyText.split('\n').map((l, i) => (i + 1) + ': ' + l).join('\n') }] };
+await handler({ name: 'edit', arguments: { file_path: 'shape/verify.txt', new_string: 'line 50 payload_content_padding_for_verify_window ANCHOR_TOKEN' }, agent: shapeAgent }, { content: [{ type: 'text', text: 'ok' }] }, async () => ({ kind: 'accept' }));
+setFeatures({ verifyRegion: false });
+const vrOff = await handler({ name: 'read', arguments: { file_path: 'shape/verify.txt' }, agent: shapeAgent }, { content: verifyDecision.content }, async () => verifyDecision);
+check('verifyRegion=false skips edit verification window', vrOff, verifyDecision);
+await handler({ name: 'edit', arguments: { file_path: 'shape/verify.txt', new_string: 'line 50 payload_content_padding_for_verify_window ANCHOR_TOKEN' }, agent: shapeAgent }, { content: [{ type: 'text', text: 'ok' }] }, async () => ({ kind: 'accept' }));
+setFeatures({ verifyRegion: true });
+const vrOn = await handler({ name: 'read', arguments: { file_path: 'shape/verify.txt' }, agent: shapeAgent }, { content: verifyDecision.content }, async () => verifyDecision);
+check('verifyRegion=true restores edit verification window immediately', vrOn.content[0].text.includes('[file-ops verifyRead]'), true);
+// P1-4: 同一 sessionId 下不同 agent 包装实例共享 verifyRegion 编辑锚点
+const editWrapper = { session: { header: { id: 'cross-wrapper-sess', cwd: root } } };
+const readWrapper = { session: { header: { id: 'cross-wrapper-sess', cwd: root } } };
+await handler({ name: 'edit', arguments: { file_path: 'shape/verify.txt', new_string: 'line 50 payload_content_padding_for_verify_window ANCHOR_TOKEN' }, agent: editWrapper }, { content: [{ type: 'text', text: 'ok' }] }, async () => ({ kind: 'accept' }));
+const vrCross = await handler({ name: 'read', arguments: { file_path: 'shape/verify.txt' }, agent: readWrapper }, { content: verifyDecision.content }, async () => verifyDecision);
+check('verifyRegion shares edit anchor across distinct agent wrappers with same sessionId', vrCross.content[0].text.includes('[file-ops verifyRead]'), true);
+
+// 4) grepSummary 独立开关
+setFeatures({ grepSummary: false });
+const gsOff = await handler({ name: 'grep', arguments: { pattern: 'matchItem' }, agent: shapeAgent }, { content: grepDecision.content }, async () => grepDecision);
+check('grepSummary=false leaves grep hits unshaped', gsOff, grepDecision);
+setFeatures({ grepSummary: true });
+const gsOn = await handler({ name: 'grep', arguments: { pattern: 'matchItem' }, agent: shapeAgent }, { content: grepDecision.content }, async () => grepDecision);
+check('grepSummary=true summarizes grep hits immediately', gsOn.content[0].text.includes('[file-ops grepSummary]'), true);
+check('snapshot exposes shaping feature booleans', shapingSnap().features.mdOutline && shapingSnap().features.gdOutline && shapingSnap().features.verifyRegion && shapingSnap().features.grepSummary, true);
 // --- insert_line ---
 // 锚定 Owner 原话：「插入点只是一个行号……会返回写入的内容的总行数，并输出下方行的前五个字符。」
 write('ins/a.txt', 'one\ntwo\nthree\n');
@@ -415,5 +529,8 @@ write('del/c.txt', 'keep\n');
 check('deleting nothing leaves the file alone', (await run('delete_lines', { target: 'del/c.txt', start: 2, end: 1 })).text.startsWith('error:'), true);
 check('the refused delete wrote nothing', read('del/c.txt'), 'keep\n');
 fs.rmSync(root, { recursive: true, force: true });
+fs.rmSync(testHome, { recursive: true, force: true });
+if (prevDshHome === undefined) delete process.env.DSH_HOME;
+else process.env.DSH_HOME = prevDshHome;
 console.log('RESULT dsh-file-ops: pass=' + (checks - failed) + ' fail=' + failed);
 if (failed > 0) process.exitCode = 1;

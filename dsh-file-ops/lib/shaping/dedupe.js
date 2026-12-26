@@ -15,9 +15,19 @@
 // reaches the text the model needs. A compressed delivery is the same case: the model saw a marker
 // and a restore pointer, not the body, so it is not an original either.
 
+import { ENVELOPE_PATTERNS, splitEnvelope } from './envelope.js';
+import { splitProtectedSkill } from './skill-protect.js';
+
+export { ENVELOPE_PATTERNS, splitEnvelope };
+
 const SESSIONS = new Map();
 const SESSION_LIMIT = 200;
 const OCTET = '\n';
+export const ADJACENT_DEDUPE_NOTICE = '与前步输出全部正文一致';
+
+function normalizeCompareBody(body) {
+  return body.replace(/[ \t\r\n]+$/, '');
+}
 
 /** Per-session ordinals and the recent raw bodies a pointer may cite. */
 function stateOf(sessionId) {
@@ -139,54 +149,110 @@ export function takeOrdinal(sessionId, cfg) {
   state.next += 1;
   return ordinal;
 }
-export function tagResult({ text, toolName, sessionId, cfg, skipDedupe, ordinal: given, rootCallId }) {
+export function tagResult({ text, toolName, sessionId, cfg, skipDedupe, ordinal: given, rootCallId, dedupeEnabled, ordinalPrefix }) {
   const state = stateOf(sessionId);
-  const ordinal = given === undefined || given === null ? (cfg.ordinalPrefix ? state.next : null) : given;
+  const useOrdinal = typeof ordinalPrefix === 'boolean' ? ordinalPrefix : cfg.ordinalPrefix;
+  const ordinal = !useOrdinal ? null : (given === undefined || given === null ? state.next : given);
   if (ordinal !== null && (given === undefined || given === null)) state.next += 1;
-  let body = text;
+
+  const env = splitEnvelope(text);
+  const skillSplit = toolName === 'run_code' ? splitProtectedSkill(env.body, sessionId) : { prefix: '', suffix: env.body };
+  const hasProtectedSkill = skillSplit.prefix !== '';
+  const compareText = normalizeCompareBody(env.body);
+  const compareLines = env.body.split(OCTET);
+  let nextBody = env.body;
   let hits = 0;
   let savedBytes = 0;
-  const dedupeOn = cfg.dedupeEnabled && skipDedupe !== true && toolName !== 'find_messages' && state.recent.length > 0 && bytesOf(text) >= cfg.dedupeMinBytes;
+
+  const dedupeFlag = typeof dedupeEnabled === 'boolean' ? dedupeEnabled : cfg.dedupeEnabled;
+  const dedupeOn = dedupeFlag
+    && skipDedupe !== true
+    && toolName !== 'find_messages'
+    && state.recent.length > 0
+    && compareText.length > 0
+    && bytesOf(compareText) >= cfg.dedupeMinBytes;
   if (dedupeOn) {
-    // Oldest first, so a repeat always cites the earliest original rather than the newest copy.
-    const others = (rootCallId === undefined ? state.recent : state.recent.filter((entry) => entry.root !== rootCallId))
-      .filter((entry) => entry.pristine !== false)
-      .reverse();
-    const whole = others.find((entry) => entry.text === text);
-    if (whole !== undefined) {
-      body = pointerLine(whole.ordinal, whole, undefined);
-      savedBytes = bytesOf(text) - bytesOf(body);
-      hits = 1;
+    if (hasProtectedSkill) {
+      // Protected SKILL prefix in run_code: never replace the whole body with a pointer or
+      // adjacent notice; only span-dedupe the trailing suffix when ordinalPrefix is enabled.
+      const suffixText = skillSplit.suffix;
+      if (useOrdinal && bytesOf(normalizeCompareBody(suffixText)) >= cfg.dedupeMinBytes) {
+        const suffixLines = suffixText.split(OCTET);
+        if (suffixLines.length <= 5000) {
+          const others = (rootCallId === undefined ? state.recent : state.recent.filter((entry) => entry.root !== rootCallId))
+            .filter((entry) => entry.pristine !== false)
+            .reverse();
+          const result = dedupeSpans(suffixLines, others, cfg);
+          if (result.hits > 0) {
+            const nextSuffix = result.lines.join(OCTET);
+            nextBody = skillSplit.prefix + nextSuffix;
+            hits = result.hits;
+            savedBytes = Math.max(0, bytesOf(suffixText) - bytesOf(nextSuffix));
+          }
+        }
+      }
+    } else if (!useOrdinal) {
+      // Strategy C (ordinalPrefix=false && dedupe=true): only compare against the immediately
+      // preceding pristine body, whole-body exact match, preserving head/tail envelopes verbatim.
+      const prev = state.recent[0];
+      const sameCall = rootCallId !== undefined && prev !== undefined && prev.root === rootCallId;
+      if (prev !== undefined && !sameCall && prev.pristine !== false && prev.compareText === compareText) {
+        nextBody = ADJACENT_DEDUPE_NOTICE;
+        savedBytes = Math.max(0, bytesOf(env.body) - bytesOf(nextBody));
+        hits = 1;
+      }
     } else {
-      const lines = text.split(OCTET);
-      if (lines.length <= 5000) {
-        const result = dedupeSpans(lines, others, cfg);
+      // Oldest first, so a repeat always cites the earliest original rather than the newest copy.
+      const others = (rootCallId === undefined ? state.recent : state.recent.filter((entry) => entry.root !== rootCallId))
+        .filter((entry) => entry.pristine !== false)
+        .reverse();
+      const whole = others.find((entry) => entry.compareText === compareText);
+      if (whole !== undefined) {
+        nextBody = pointerLine(whole.ordinal, whole, undefined);
+        savedBytes = Math.max(0, bytesOf(env.body) - bytesOf(nextBody));
+        hits = 1;
+      } else if (compareLines.length <= 5000) {
+        const result = dedupeSpans(compareLines, others, cfg);
         if (result.hits > 0) {
-          body = result.lines.join(OCTET);
+          nextBody = result.lines.join(OCTET);
           hits = result.hits;
-          savedBytes = result.saved;
+          savedBytes = Math.max(0, bytesOf(env.body) - bytesOf(nextBody));
         }
       }
     }
   }
-  // `pristine` = this delivery showed the body verbatim, so a later pointer may cite it.
-  const entry = { ordinal: ordinal === null ? '?' : ordinal, text, lines: text.split(OCTET), startLine: numberedStart(text), root: rootCallId, at: Date.now(), pristine: body === text };
+  const delivered = hits > 0 ? (env.head + nextBody + env.tail) : text;
+  // `pristine` = this delivery showed the body verbatim, so a later pointer/match may cite it.
+  const entry = {
+    ordinal: ordinal === null ? '?' : ordinal,
+    text: env.body,
+    compareText,
+    lines: compareLines,
+    startLine: numberedStart(env.body),
+    root: rootCallId,
+    at: Date.now(),
+    pristine: hits === 0,
+  };
   state.recent.unshift(entry);
   const verbose = ordinal !== null && state.notices < (cfg.ordinalNoticeCount === undefined ? 3 : cfg.ordinalNoticeCount);
   if (verbose) state.notices += 1;
   while (state.recent.length > cfg.dedupeRecent) state.recent.pop();
-  return { text: body, ordinal, verbose, hits, savedBytes, entry };
+  return { text: delivered, ordinal, verbose, hits, savedBytes, entry };
 }
 /**
- * Dedupe repeated blocks INSIDE one final output (run_code only). Returns the rewritten text;
- * the caller spills the pre-dedupe original first, so the pointer never becomes the only copy.
- * Scope is the single text: no ordinals, no cross-result references.
+ * Dedupe repeated blocks INSIDE one final output (run_code only). Envelopes (`head`/`tail`) and
+ * any protected loaded SKILL prefix are stripped before matching, excluded from `saved`, and
+ * reattached verbatim on delivery.
  */
-export function dedupeWithin(text, cfg) {
+export function dedupeWithin(text, cfg, opts = {}) {
   const minLines = Number.isInteger(cfg.intraDedupeMinLines) ? cfg.intraDedupeMinLines : 8;
   const minRuns = Number.isInteger(cfg.intraDedupeRepeatRuns) ? cfg.intraDedupeRepeatRuns : 4;
   const minChars = Number.isInteger(cfg.intraDedupeMinChars) ? cfg.intraDedupeMinChars : 400;
-  const lines = text.split(OCTET);
+  const env = splitEnvelope(text);
+  const skillSplit = opts?.toolName === 'run_code'
+    ? splitProtectedSkill(env.body, opts.sessionId)
+    : { prefix: '', suffix: env.body };
+  const lines = skillSplit.suffix.split(OCTET);
   if (lines.length < minLines * 2) return { text, hits: 0, saved: 0 };
   const starts = new Map();
   const out = [];
@@ -241,7 +307,9 @@ export function dedupeWithin(text, cfg) {
     i += 1;
   }
   if (hits === 0) return { text, hits: 0, saved: 0 };
-  return { text: out.join(OCTET), hits, saved };
+  const nextSuffix = out.join(OCTET);
+  const bodySaved = Math.max(0, bytesOf(skillSplit.suffix) - bytesOf(nextSuffix));
+  return { text: env.head + skillSplit.prefix + nextSuffix + env.tail, hits, saved: bodySaved };
 }
 
-export default { tagResult, resetSession, dedupeWithin };
+export default { tagResult, resetSession, dedupeWithin, splitEnvelope, ENVELOPE_PATTERNS, ADJACENT_DEDUPE_NOTICE };

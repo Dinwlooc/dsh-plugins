@@ -8,9 +8,10 @@
 import path from 'node:path';
 import { createEngine, minimalChunk, relative, resolvePath } from './lib/engine.js';
 import { formatBlocks, readMessage, searchMessages, selectMessages, splice } from './lib/transcript.js';
-import { normalizeShaping, registerShaping } from './lib/shaping/register.js';
-import { installCompression, normalizeCompress, restoreOriginal } from './lib/shaping/compress.js';
-import { resetStats, RUNTIME, snapshot } from './lib/shaping/telemetry.js';
+import { installCompression, restoreOriginal } from './lib/shaping/compress.js';
+import { FEATURE_IDS, FEATURES, FEATURE_SOURCES, resetStats, setFeatures, snapshot } from './lib/shaping/telemetry.js';
+import { mergePersistedFeatures, readPersistedFeatures } from './lib/shaping/config-store.js';
+import { registerShaping } from './lib/shaping/register.js';
 import { createDriftGuard } from './lib/drift.js';
 
 export const name = 'dsh-file-ops';
@@ -193,9 +194,11 @@ export function apply(ctx, config = {}) {
   if (typeof previous === 'function') { try { previous(); } catch { /* already released */ } }
   const disposers = createTools(ctx).map((definition) => ctx.tools.register(definition));
   // .md/.gd 读写整形：本插件是唯一宿主（见 lib/shaping/register.js 文件头）。
-  disposers.push(registerShaping(ctx, normalizeShaping(config.shaping)));
+  disposers.push(registerShaping(ctx, config.shaping));
   // 超大工具结果压缩：与整形同层（见 lib/shaping/compress.js 文件头）。
-  disposers.push(installCompression(ctx, normalizeCompress(config.compression)));
+  disposers.push(installCompression(ctx, config.compression));
+  // 持久化设置覆盖启动默认值（损坏/非法值回退默认值，不抛）。
+  setFeatures(readPersistedFeatures(), 'persisted');
   disposers.push(registerCompressionApi(ctx));
   const release = () => { for (const dispose of disposers) { try { dispose(); } catch { /* already gone */ } } };
   globalThis[INSTANCE_SLOT] = release;
@@ -216,29 +219,107 @@ function createTools(ctx) {
 // silently returned undefined and the panel polled a route that never existed. The route is
 // therefore attached from `ctx.inject`, which fires when the service is provided — and is a no-op
 // forever on a headless host that never provides one.
+const API_BODY_LIMIT = 64 * 1024;
+
 function sendJson(res, status, payload) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(payload));
 }
 
-async function readJson(req) {
+function isTrustedOrigin(req) {
+  const headers = req && req.headers ? req.headers : {};
+  const origin = headers.origin;
+  if (origin === undefined) return true;
+  if (typeof origin !== 'string' || origin === '' || origin === 'null') return false;
+  const host = headers.host;
+  if (typeof host !== 'string' || host === '') return false;
+  let parsed;
+  try { parsed = new URL(origin); } catch { return false; }
+  return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.host === host;
+}
+
+async function readJson(req, limit = API_BODY_LIMIT) {
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString('utf8');
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > limit) {
+      if (typeof req.destroy === 'function') { try { req.destroy(); } catch { /* ignore */ } }
+      const err = new Error('request body too large (max ' + limit + ' bytes)');
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
   return raw === '' ? {} : JSON.parse(raw);
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function registerCompressionApi(ctx) {
   const handler = async (req, res) => {
     try {
       if (req.method === 'GET') { sendJson(res, 200, snapshot()); return; }
-      if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: 'GET the snapshot, or POST {enabled, reset}' }); return; }
+      if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: 'GET the snapshot, or POST {enabled, features, reset}' }); return; }
+      if (!isTrustedOrigin(req)) {
+        sendJson(res, 403, { ok: false, error: 'cross-origin requests are not allowed' });
+        return;
+      }
       const patch = await readJson(req);
-      if (patch !== null && typeof patch === 'object' && patch.enabled !== undefined) RUNTIME.enabled = patch.enabled === true;
-      if (patch !== null && typeof patch === 'object' && patch.reset === true) resetStats();
+      if (!isPlainObject(patch)) {
+        sendJson(res, 400, { ok: false, error: 'request body must be a JSON object' });
+        return;
+      }
+      if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'enabled must be a boolean' });
+        return;
+      }
+      if (patch.reset !== undefined && typeof patch.reset !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'reset must be a boolean' });
+        return;
+      }
+      if (patch.features !== undefined) {
+        if (!isPlainObject(patch.features)) {
+          sendJson(res, 400, { ok: false, error: 'features must be a plain object' });
+          return;
+        }
+        for (const [key, value] of Object.entries(patch.features)) {
+          if (!FEATURE_IDS.includes(key)) {
+            sendJson(res, 400, { ok: false, error: 'unknown feature: ' + key });
+            return;
+          }
+          if (typeof value !== 'boolean') {
+            sendJson(res, 400, { ok: false, error: 'feature "' + key + '" must be a boolean' });
+            return;
+          }
+        }
+      }
+      const changed = {};
+      if (patch.enabled !== undefined) changed.compression = patch.enabled;
+      if (patch.features !== undefined) {
+        for (const [key, value] of Object.entries(patch.features)) changed[key] = value;
+      }
+      if (Object.keys(changed).length > 0) {
+        const prevFeatures = { ...FEATURES };
+        const prevSources = { ...FEATURE_SOURCES };
+        setFeatures(changed, 'persisted');
+        try {
+          mergePersistedFeatures(changed);
+        } catch (persistError) {
+          setFeatures(prevFeatures, prevSources);
+          sendJson(res, 500, { ok: false, error: 'failed to persist settings: ' + String((persistError && persistError.message) || persistError) });
+          return;
+        }
+      }
+      if (patch.reset === true) resetStats();
       sendJson(res, 200, snapshot());
     } catch (error) {
-      sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+      const status = error && Number.isInteger(error.statusCode) ? error.statusCode : 400;
+      sendJson(res, status, { ok: false, error: String((error && error.message) || error) });
     }
   };
   let attached = false;

@@ -418,7 +418,7 @@ window.__ModuleLoader__.load({
                     ),
                     h("div", { className: "gcu-actions" },
                         h("button", { type: "button", className: "gcu-btn", onClick: refresh, disabled: busy }, busy ? "刷新中" : "刷新"),
-                        h("button", { type: "button", className: "gcu-btn", onClick: releaseProcesses, disabled: releasing, title: "终止父进程已退出的 godot-ai 残留进程链；活跃链不会被动" }, releasing ? "释放中" : "释放进程"),
+                        h("button", { type: "button", className: "gcu-btn", onClick: releaseProcesses, disabled: releasing, title: "终止父进程已退出或编辑器已关闭的 godot-ai 残留进程链；编辑器仍在运行的链不会被动" }, releasing ? "释放中" : "释放进程"),
                     ),
                 ),
                 h("dl", { className: "gcu-grid" }, rows.flat()),

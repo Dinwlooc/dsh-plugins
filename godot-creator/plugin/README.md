@@ -15,7 +15,7 @@ DSH bundle: turns Godot AI connection status into two persistent UI pieces and r
 
 ### Out of the box
 
-- A session-header status chip shows Godot connection state, `MCP N/32` occupancy and `project · scene`; the `Godot 创作` settings section shows integration diagnostics and a `释放进程` button for orphaned godot-ai process chains.
+- A session-header status chip shows Godot connection state, `MCP N/32` occupancy and `project · scene`; the `Godot 创作` settings section shows integration diagnostics and a `释放进程` button for godot-ai process chains that are orphaned or whose Godot editor has closed.
 - The model can use `godot-files` for project-file search/class/doc/exe/delete operations, `godot_check` for script parse self-check (automatic before requests and manual), `godot_launch` to start the editor, and `godot_troubleshoot` to diagnose and recover the Godot AI/MCP connection; works out of the box with zero runtime dependencies.
 
 ### Interaction with other plugins
@@ -37,7 +37,7 @@ DSH bundle: turns Godot AI connection status into two persistent UI pieces and r
 | Piece | Slot | Content |
 |---|---|---|
 | Status chip | `conversation.session.header.actions` | Status dot + `Godot` + `MCP N/32` occupancy reading + `project · scene`; hover shows diagnostics (first two lines are MCP connection and occupancy), click refreshes |
-| Settings section `Godot 创作` | `settings.section` | Plugin-owned settings UI: settings fields plus the integration diagnostics card (backend version/tool face, attach protocol, MCP service version, session list, check time); the card's `释放进程` button lets the Owner clean up orphaned godot-ai process chains whose root parent has exited |
+| Settings section `Godot 创作` | `settings.section` | Plugin-owned settings UI: settings fields plus the integration diagnostics card (backend version/tool face, attach protocol, MCP service version, session list, check time); the card's `释放进程` button lets the Owner clean up godot-ai process chains whose root parent has exited or whose Godot editor has closed |
 
 Status dots: `ready` / `playing` (breathing) / `warn` (no editor) / `offline` (unreachable) / `denied` (missing credential) / `pending`.
 
@@ -104,7 +104,7 @@ The port is discovered from the addon's built-in DSH configuration (`mcp-godot-a
 
 - `GET /api/godot-creator/status`: returns the Godot AI integration snapshot rendered by the chip and diagnostics card.
 - `GET/POST /api/godot-creator/config`: reads or writes Web settings fields, persisted at `$DSH_HOME/godot-creator-ui/config.json`.
-- `POST /api/godot-creator/processes/release`: terminates orphaned godot-ai process chains whose root parent has exited (for example `godot_ai` descendants left behind after DSH closes MCP on Windows) while preserving MCP processes still anchored to an active parent chain; returns `released`, `active`, `remaining` and `failed`, and only accepts same-origin requests.
+- `POST /api/godot-creator/processes/release`: terminates godot-ai process chains whose root parent has exited or whose Godot editor has closed (including a chain whose parent DSH process is still alive after the editor was shut down) while preserving MCP processes still anchored to an active parent chain and a running editor; returns `released`, `active`, `remaining` and `failed`, and only accepts same-origin requests.
 - Settings fields: `autotest` (auto-check switch; manual `godot_check` still works when off), `godotFilesFindLimit` (default listing cap for `find`/`class`), `godotFilesMembersLimit` (member cap for `doc`), `godotExe` (executable path override; empty falls through to config/scan), `godotScanRoots` (scan roots, semicolon-separated), `noticeChannel` (`context`=`developer/message`, `user`=`user/message`).
 - Host config defaults: `host=127.0.0.1`, `port` from config/discovery/`fallbackPort=8000`, `statusPath=/godot-ai/status`, `mcpPath=/mcp`, `sessionTool=session_manage`, `serverName=godot-ai`, `discoverTtlMs=60000`, `capabilityTtlMs=60000`, `sessionLimitBackoffMs=60000`, `leaseCapacity=32`, `cacheTtlMs=1500`; `dshHome` and `capabilityDir` override discovery locations (`capabilityDir=""` disables credential lookup).
 

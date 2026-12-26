@@ -10,8 +10,10 @@
 // or the restore tool itself; a failed gate passes the original through untouched.
 import crypto from 'node:crypto';
 import { buildCandidate, effectiveMinBytes, estTokens, fmtInt, utf8Bytes } from '../compress.js';
-import { noteDispose, noteInstance, noteAdoption, noteAttempt, noteDedupe, noteError, noteSkip, noteSpillFailure, noteRestore, RUNTIME } from './telemetry.js';
-import { tagResult, dedupeWithin } from './dedupe.js';
+import { noteDispose, noteInstance, noteAdoption, noteAttempt, noteDedupe, noteError, noteSkip, noteSpillFailure, noteRestore, FEATURES, setFeatures } from './telemetry.js';
+import { tagResult, dedupeWithin, splitEnvelope } from './dedupe.js';
+import { isShapedOutput, isSkillLoad } from './register.js';
+import { rememberSkillBlocks, splitProtectedSkill } from './skill-protect.js';
 
 export const COMPRESS_DEFAULTS = Object.freeze({
   enabled: true,
@@ -44,12 +46,19 @@ export const COMPRESS_DEFAULTS = Object.freeze({
   originalKeep: 160,
   ordinalNoticeCount: 3,
   ordinalPrefix: true,
+  templateFold: true,
+  templateMinLines: 12,
+  templateHeadSamples: 2,
+  templateTailSamples: 1,
+  templateMaxSlots: 4,
+  templateMinStaticRatio: 0.5,
+  templateMinSavingBytes: 300,
 });
 
-/** Tools whose result is the information path: never compressed (read stays raw for its reader). */
-const COMPRESS_EXEMPT = new Set(['read', 'restore_tool_output']);
-/** Tools that must never be turned into a pointer: the recovery paths themselves. */
-const DEDUPE_EXEMPT = new Set(['restore_tool_output', 'find_messages']);
+/** Tools whose result is the information path: never compressed (read and skill stay raw for their reader). */
+const COMPRESS_EXEMPT = new Set(['read', 'restore_tool_output', 'skill']);
+/** Tools that must never be turned into a pointer or tagged: recovery and skill paths themselves. */
+const DEDUPE_EXEMPT = new Set(['restore_tool_output', 'find_messages', 'skill']);
 
 /** run_code executions whose transcript already read find_messages: never dedupe those. */
 const FIND_MESSAGES_ROOTS = new Set();
@@ -83,8 +92,15 @@ export function normalizeCompress(raw) {
   for (const [key, fallback] of Object.entries(COMPRESS_DEFAULTS)) {
     const value = c[key];
     if (typeof fallback === 'boolean') out[key] = typeof value === 'boolean' ? value : fallback;
-    else if (key === 'keepRatioMax') out[key] = typeof value === 'number' && value > 0 && value < 1 ? value : fallback;
-    else out[key] = Number.isInteger(value) && value >= 0 ? value : fallback;
+    else if (key === 'keepRatioMax' || key === 'templateMinStaticRatio') {
+      out[key] = typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1 ? value : fallback;
+    } else if (key === 'templateMinLines') {
+      out[key] = Number.isInteger(value) && value >= 2 ? value : fallback;
+    } else if (key === 'templateMaxSlots') {
+      out[key] = Number.isInteger(value) && value >= 1 ? value : fallback;
+    } else {
+      out[key] = Number.isInteger(value) && value >= 0 ? value : fallback;
+    }
   }
   return out;
 }
@@ -173,26 +189,48 @@ function duplicateMarker({ id, hits, locator, verbose }) {
  * @returns disposer
  */
 export function installCompression(ctx, raw) {
-  const cfg = normalizeCompress(raw);
+  const rawObj = raw !== null && typeof raw === 'object' ? raw : {};
+  const cfg = normalizeCompress(rawObj);
+  setFeatures(
+    {
+      compression: cfg.enabled,
+      dedupe: cfg.dedupeEnabled,
+      intraDedupe: cfg.intraDedupe,
+      ordinalPrefix: cfg.ordinalPrefix,
+    },
+    {
+      compression: typeof rawObj.enabled === 'boolean' ? 'config' : 'default',
+      dedupe: typeof rawObj.dedupeEnabled === 'boolean' ? 'config' : 'default',
+      intraDedupe: typeof rawObj.intraDedupe === 'boolean' ? 'config' : 'default',
+      ordinalPrefix: typeof rawObj.ordinalPrefix === 'boolean' ? 'config' : 'default',
+    },
+  );
   if (typeof ctx?.on !== 'function') return () => {};
   noteInstance();
   let released = false;
   let adopted = 0;
 
-  async function shapeOne({ text, source, toolName, isError, agent, callId }) {
+  async function shapeOne({ text, source, toolName, isError, agent, callId, sessionId }) {
     if (typeof text !== 'string' || text.length === 0) return null;
     if (COMPRESS_EXEMPT.has(toolName)) return null;
+    if (isShapedOutput(text) || isShapedOutput(source)) return null;
+    const intraOn = toolName === 'run_code' && FEATURES.intraDedupe === true;
+    const compOn = FEATURES.compression === true;
+    if (!intraOn && !compOn) return null;
     noteAttempt(toolName);
     const original = typeof source === 'string' && source.length > 0 ? source : text;
     // Intra-output dedupe (run_code only): contiguous blocks repeated inside ONE final output.
-    // The program value is untouched; only this delivered block is rewritten, and the pre-dedupe
-    // original goes to the spill store first, so the pointer is never the only copy.
-    const intra = toolName === 'run_code' && cfg.intraDedupe && utf8Bytes(text) >= cfg.intraDedupeMinBytes
-      ? dedupeWithin(text, cfg)
+    // Protected SKILL prefixes are preserved byte-for-byte; only the trailing suffix is eligible.
+    const wEnv0 = splitEnvelope(text);
+    const skill0 = toolName === 'run_code' ? splitProtectedSkill(wEnv0.body, sessionId) : { prefix: '', suffix: wEnv0.body };
+    const intra = intraOn && utf8Bytes(skill0.suffix) >= cfg.intraDedupeMinBytes
+      ? dedupeWithin(text, cfg, { sessionId, toolName })
       : { text, hits: 0, saved: 0 };
-    const working = intra.text;
+    const wEnv = splitEnvelope(intra.text);
+    const skill = toolName === 'run_code' ? splitProtectedSkill(wEnv.body, sessionId) : { prefix: '', suffix: wEnv.body };
+    const working = skill.suffix;
     const threshold = effectiveMinBytes(isError ? cfg.errorMinBytes : cfg.minBytes, cfg.minSavingBytes, cfg.keepRatioMax);
-    const candidate = utf8Bytes(working) > threshold ? buildCandidate(working, cfg) : null;
+    const candidate = compOn && utf8Bytes(working) > threshold ? buildCandidate(working, cfg) : null;
     if (candidate === null && intra.hits === 0) { noteSkip(); return null; }
     const ref = await spillOriginal(ctx, agent, toolName, callId, original);
     if (ref === undefined) { noteSpillFailure(); return null; }
@@ -201,8 +239,14 @@ export function installCompression(ctx, raw) {
     const trailer = candidate !== null
       ? marker({ id, candidate, locator: ref.locator, hint: ref.retrievalHint || '', verbose, stats: candidate.stats })
       : duplicateMarker({ id, hits: intra.hits, locator: ref.locator, verbose });
-    const finalText = (candidate !== null ? candidate.text : working) + '\n\n' + trailer;
-    if (estTokens(finalText) >= estTokens(text)) { noteSkip(); return null; }
+    const leadSep = candidate !== null && skill.prefix !== '' && !candidate.text.startsWith('\n')
+      ? ((/^\r?\n/.exec(working) || [''])[0])
+      : '';
+    const shapedSuffix = (candidate !== null ? leadSep + candidate.text : working) + '\n\n' + trailer;
+    const finalText = wEnv.head + skill.prefix + shapedSuffix + wEnv.tail;
+    const beforeTokenText = skill.prefix !== '' ? skill0.suffix : text;
+    const afterTokenText = skill.prefix !== '' ? shapedSuffix : finalText;
+    if (estTokens(afterTokenText) >= estTokens(beforeTokenText)) { noteSkip(); return null; }
     adopted += 1;
     if (intra.hits > 0) noteDedupe(intra.saved);
     rememberOriginal(id, { text: original, locator: ref.locator, toolName, at: Date.now() });
@@ -214,29 +258,60 @@ export function installCompression(ctx, raw) {
   /** Ordinal + dedupe + shaping for one text block: the order the model reads it in. */
   async function deliverText({ text, toolName, isError, agent, callId, sessionId, rootCallId, ordinal }) {
     if (typeof text !== 'string' || text.length === 0) return null;
-    if (!cfg.enabled || !RUNTIME.enabled) return null;
     if (DEDUPE_EXEMPT.has(toolName)) return null;
-    const skipDedupe = rootCallId !== undefined && FIND_MESSAGES_ROOTS.has(rootCallId);
-    const tagged = tagResult({ text, toolName, sessionId, cfg, skipDedupe, ordinal, rootCallId });
-    if (tagged.hits > 0) noteDedupe(tagged.savedBytes);
-    let body = tagged.text;
+    const compOn = FEATURES.compression === true;
+    const dedupeOn = FEATURES.dedupe === true;
+    const intraOn = FEATURES.intraDedupe === true;
+    const ordinalOn = FEATURES.ordinalPrefix === true;
+    if (!compOn && !dedupeOn && !(intraOn && toolName === 'run_code')) return null;
+    let body = text;
+    let allocatedOrdinal = null;
+    let verboseOrdinal = false;
+    let entry;
+    if (dedupeOn) {
+      const skipDedupe = rootCallId !== undefined && FIND_MESSAGES_ROOTS.has(rootCallId);
+      const tagged = tagResult({
+        text,
+        toolName,
+        sessionId,
+        cfg,
+        skipDedupe,
+        ordinal,
+        rootCallId,
+        dedupeEnabled: true,
+        ordinalPrefix: ordinalOn,
+      });
+      if (tagged.hits > 0) noteDedupe(tagged.savedBytes);
+      body = tagged.text;
+      allocatedOrdinal = tagged.ordinal;
+      verboseOrdinal = tagged.verbose;
+      entry = tagged.entry;
+    }
     if (!COMPRESS_EXEMPT.has(toolName)) {
-      const shaped = await shapeOne({ text: body, source: text, toolName, isError, agent, callId });
+      const shaped = await shapeOne({ text: body, source: text, toolName, isError, agent, callId, sessionId });
       if (shaped !== null) {
         body = shaped;
         // A compressed delivery showed a marker and a restore pointer, not the body, so it must
         // never become a dedupe source: a later span read would cite text the model never saw,
         // and find_messages would hand back the marker again.
-        if (tagged.entry !== undefined) tagged.entry.pristine = false;
+        if (entry !== undefined) entry.pristine = false;
       }
     }
-    return { text: body, ordinal: tagged.ordinal, verbose: tagged.verbose };
+    if (body === text && allocatedOrdinal === null) return null;
+    return { text: body, ordinal: allocatedOrdinal, verbose: verboseOrdinal };
 
   }
   const disposers = [];
   disposers.push(ctx.on('tools/post-execute', async (exec, result, next) => {
     const decision = await next();
     try {
+      if (isSkillLoad(exec)) {
+        if (decision?.kind === 'accept' && result?.isError !== true) {
+          const skillBlocks = Array.isArray(decision.content) ? decision.content : (Array.isArray(result?.content) ? result.content : null);
+          if (skillBlocks !== null) rememberSkillBlocks(sessionIdOf(exec?.agent), skillBlocks);
+        }
+        return decision;
+      }
       if (!decision || decision.kind !== 'accept') return decision;
       if (Object.prototype.hasOwnProperty.call(decision, 'value')) return decision;
       if (exec?.parent !== undefined) return decision;
@@ -280,6 +355,9 @@ export function installCompression(ctx, raw) {
       const toolName = typeof dispatch?.name === 'string' ? dispatch.name : '';
       const rootCallId = dispatch?.exec?.rootCallId;
       if (toolName === 'find_messages' && rootCallId !== undefined) rememberFindMessages(rootCallId);
+      if ((isSkillLoad(dispatch) || isSkillLoad(dispatch?.exec)) && dispatch?.isError !== true) {
+        rememberSkillBlocks(sessionIdOf(dispatch?.agent ?? dispatch?.exec?.agent), blocks);
+      }
     } catch (error) {
       noteError(String((error && error.message) || error));
     }

@@ -100,10 +100,10 @@ profile 解析顺序：`DSH_PROFILE_DIR` 环境变量 → `DSH_PROFILE` 环境�
 
 ```bash
 dsh plugin --profile desktop add link:<本目录绝对路径>
-dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.4.0
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.4.1
 ```
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=45 fail=0
+# RESULT security-officer: pass=51 fail=0
 ```

@@ -100,10 +100,10 @@ Profile resolution order: `DSH_PROFILE_DIR` environment variable → `$DSH_HOME/
 
 ```bash
 dsh plugin --profile desktop add link:<absolute path of this directory>
-dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.4.0
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.4.1
 ```
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=45 fail=0
+# RESULT security-officer: pass=51 fail=0
 ```

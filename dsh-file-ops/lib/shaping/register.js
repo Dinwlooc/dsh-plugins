@@ -15,6 +15,7 @@ import {
   fingerprint, mdOutline, parseGrepOutput, splitLines, verifyWindow,
 } from './shape.js';
 import { buildGdOutlineStub, gdOutlineEntries } from './gd-outline.js';
+import { FEATURES, setFeatures } from './telemetry.js';
 
 export const SHAPING_DEFAULTS = Object.freeze({
   enabled: true,
@@ -32,16 +33,48 @@ export const SHAPING_DEFAULTS = Object.freeze({
 });
 
 const EDIT_ANCHOR_LIMIT = 16;
+const SESSION_LIMIT = 200;
 
-/** 每 agent 一份读写锚点：记录 edit/write 落在哪个文件、锚点是什么。 */
-const STATES = new WeakMap();
+/** 按 sessionId 有界保存读写锚点（跨 agent 包装实例共享），无 sessionId 时回退 WeakMap(agent)。 */
+const SESSION_STATES = new Map();
+const AGENT_STATES = new WeakMap();
+
+const SHAPED_PREFIX = /^\[file-ops (?:grepSummary|outline|verifyRead)\]/;
+
+/** True when text already starts with a file-ops shaped stub header. */
+export function isShapedOutput(text) {
+  if (typeof text !== 'string') return false;
+  return SHAPED_PREFIX.test(text.trimStart());
+}
+
+function sessionIdOf(agent) {
+  const id = agent?.session?.header?.id ?? agent?.session?.id ?? agent?.sessionId;
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
 
 function stateFor(agent) {
   if (agent === null || typeof agent !== 'object') return undefined;
-  let state = STATES.get(agent);
+  const sid = sessionIdOf(agent);
+  if (sid !== undefined) {
+    let state = SESSION_STATES.get(sid);
+    if (state !== undefined) {
+      SESSION_STATES.delete(sid);
+      SESSION_STATES.set(sid, state);
+      return state;
+    }
+    state = { edits: new Map() };
+    SESSION_STATES.set(sid, state);
+    while (SESSION_STATES.size > SESSION_LIMIT) {
+      const oldest = SESSION_STATES.keys().next();
+      if (oldest.done) break;
+      SESSION_STATES.delete(oldest.value);
+    }
+    return state;
+  }
+  let state = AGENT_STATES.get(agent);
   if (state === undefined) {
     state = { edits: new Map() };
-    STATES.set(agent, state);
+    AGENT_STATES.set(agent, state);
   }
   return state;
 }
@@ -125,15 +158,61 @@ export function normalizeShaping(raw) {
   return out;
 }
 
+/**
+ * Explicit bypass for skill-loaded markdown: `skill` tool results (and any `read` triggered on
+ * behalf of `skill`) must never be turned into an outline, regardless of feature switches.
+ */
+export function isSkillLoad(exec) {
+  if (!exec || typeof exec !== 'object') return false;
+  const toolName = typeof exec.name === 'string' ? exec.name.trim().toLowerCase() : '';
+  if (toolName === 'skill') return true;
+  const origin = typeof exec.source === 'string' ? exec.source.trim().toLowerCase()
+    : typeof exec.origin === 'string' ? exec.origin.trim().toLowerCase()
+    : typeof exec.caller === 'string' ? exec.caller.trim().toLowerCase()
+    : '';
+  if (origin === 'skill') return true;
+  let parent = exec.parent;
+  let depth = 0;
+  while (parent && typeof parent === 'object' && depth < 32) {
+    const pName = typeof parent.name === 'string' ? parent.name.trim().toLowerCase()
+      : typeof parent.toolName === 'string' ? parent.toolName.trim().toLowerCase()
+      : '';
+    const pOrigin = typeof parent.source === 'string' ? parent.source.trim().toLowerCase()
+      : typeof parent.origin === 'string' ? parent.origin.trim().toLowerCase()
+      : typeof parent.caller === 'string' ? parent.caller.trim().toLowerCase()
+      : '';
+    if (pName === 'skill' || pOrigin === 'skill') return true;
+    parent = parent.parent;
+    depth += 1;
+  }
+  return false;
+}
+
 /** 装上 `tools/post-execute` 整形钩子；返回 disposer。 */
 export function registerShaping(ctx, config = {}) {
-  const cfg = normalizeShaping(config);
+  const raw = config !== null && typeof config === 'object' ? config : {};
+  const cfg = normalizeShaping(raw);
+  const srcFor = (key) => (typeof raw.enabled === 'boolean' && raw.enabled === false) || typeof raw[key] === 'boolean' ? 'config' : 'default';
+  setFeatures(
+    {
+      mdOutline: cfg.enabled && cfg.mdOutline,
+      gdOutline: cfg.enabled && cfg.gdOutline,
+      verifyRegion: cfg.enabled && cfg.verifyRegion,
+      grepSummary: cfg.enabled && cfg.grepSummary,
+    },
+    {
+      mdOutline: srcFor('mdOutline'),
+      gdOutline: srcFor('gdOutline'),
+      verifyRegion: srcFor('verifyRegion'),
+      grepSummary: srcFor('grepSummary'),
+    },
+  );
   // 夹具的假 ctx 只有 tools/fs/get：没有事件总成就当成未装配，给空 disposer。
   if (typeof ctx?.on !== 'function') return () => {};
   const dispose = ctx.on('tools/post-execute', async (exec, result, next) => {
     const decision = await next();
     try {
-      if (!cfg.enabled) return decision;
+      if (isSkillLoad(exec)) return decision;
       if (!decision || decision.kind !== 'accept') return decision;
       if (Object.prototype.hasOwnProperty.call(decision, 'value')) return decision;
       if (result !== undefined && result !== null && result.isError === true) return decision;
@@ -163,11 +242,12 @@ export function registerShaping(ctx, config = {}) {
 function readShape(cfg, state, exec, result, decision, abs, args) {
   // 显式窗口读永不被整形：那是模型自己指名的范围。
   if (args.offset !== undefined || args.limit !== undefined) return decision;
+  if (isSkillLoad(exec)) return decision;
   const ext = path.extname(abs).toLowerCase();
-  const wantsMd = (ext === '.md' || ext === '.mdx') && cfg.mdOutline;
-  const wantsGd = ext === '.gd' && cfg.gdOutline;
+  const wantsMd = (ext === '.md' || ext === '.mdx') && FEATURES.mdOutline === true;
+  const wantsGd = ext === '.gd' && FEATURES.gdOutline === true;
   const pending = takeEdit(state, abs, cfg);
-  const verify = pending !== undefined && cfg.verifyRegion;
+  const verify = pending !== undefined && FEATURES.verifyRegion === true;
   if (!verify && !wantsMd && !wantsGd) return decision;
 
   const fullText = textOf(decision, result);
@@ -228,7 +308,7 @@ function readShape(cfg, state, exec, result, decision, abs, args) {
 
 /** grep 整形：命中过多改成「每文件计数 + 前几条 + 其余行号」，全量落 spill 可原样取回。 */
 async function grepShape(ctx, cfg, exec, result, decision) {
-  if (!cfg.grepSummary) return decision;
+  if (FEATURES.grepSummary !== true) return decision;
   const fullText = textOf(decision, result);
   if (fullText === null) return decision;
   if (fullText.length > 512 * 1024) return decision;

@@ -29,8 +29,8 @@ const DEFAULTS = Object.freeze({
     ptcHardSteps: 25,
     hardAbortTolerance: 2,
     resumeAfterAbort: true,
-    progressTools: Object.freeze(['todo_write', 'create_goal', 'update_goal']),
-    allowAlways: Object.freeze(['todo_write', 'get_goal', 'create_goal', 'update_goal', 'ask_user_question', 'meta_route', 'meta_sign', 'run_code', 'send_message']),
+    progressTools: Object.freeze(['todo_write', 'update_goal', 'timeline_tasks', 'timeline_tree', 'create_goal', 'timeline_reply']),
+    allowAlways: Object.freeze(['todo_write', 'get_goal', 'create_goal', 'update_goal', 'timeline_read', 'timeline_pull', 'ask_user_question', 'meta_route', 'meta_sign', 'run_code', 'send_message']),
     noTaskMode: 'count',
     resetOnIdle: true,
 });
@@ -175,6 +175,7 @@ export function apply(ctx, config = {}) {
                     state.hasTaskList = false;
                     state.denied = 0;
                     state.completedKeys = new Set();
+                    state.timelineDone = new Set();
                     state.ultimatumSent = false;
                     state.ptcCalls = 0;
                     state.ptcRunBlocked = false;
@@ -205,6 +206,7 @@ export function apply(ctx, config = {}) {
             state.calls = 0;
             state.lastProgressCall = 0;
             state.ultimatumSent = false;
+            state.timelineDone = new Set();
             state.ptcCalls = 0;
             state.ptcRunBlocked = false;
             state.ptcBatchFirst = false;
@@ -284,7 +286,7 @@ export function apply(ctx, config = {}) {
                     const overSoft = state.ptcCalls >= cfg.ptcSoftSteps;
                     if (overSoft && !cfg.allowAlways.includes('run_code')) {
                         state.denied += 1;
-                        return render(MESSAGES.softBlockPtc, ptcValues);
+                        return render(MESSAGES.softBlockPtc, { ...ptcValues, unlock: unlockHint(ctx, exec?.agent, cfg) });
                     }
                     // 一次 run_code 内统一裁决：被拦截工具全部失败或全部执行；allowAlways 永不拦截。
                     state.ptcRunBlocked = overSoft;
@@ -302,6 +304,7 @@ export function apply(ctx, config = {}) {
                         soft: cfg.ptcSoftSteps,
                         hard: cfg.ptcHardSteps,
                         done: Math.max(0, state.completed),
+                        unlock: unlockHint(ctx, exec?.agent, cfg),
                     });
                 }
                 if (advanced) {
@@ -349,7 +352,7 @@ export function apply(ctx, config = {}) {
             if (since < cfg.softSteps) return undefined;
             if (cfg.allowAlways.includes(toolName)) return undefined;
             state.denied += 1;
-            return render(MESSAGES.softBlock, values);
+            return render(MESSAGES.softBlock, { ...values, unlock: unlockHint(ctx, exec?.agent, cfg) });
         } catch {
             return undefined;
         }
@@ -483,7 +486,7 @@ function stateFor(states, agent) {
     if (state === undefined) {
         state = {
             sessionId: undefined, steps: 0, lastProgress: 0, calls: 0, lastProgressCall: 0, completed: -1,
-            completedKeys: new Set(), hasTaskList: false, denied: 0, edits: new Map(), ultimatumSent: false,
+            completedKeys: new Set(), timelineDone: new Set(), hasTaskList: false, denied: 0, edits: new Map(), ultimatumSent: false,
             ptcCalls: 0, ptcRunBlocked: false, ptcBatchFirst: false, hardReached: false, hardAbortSent: false,
             hardStep: 0, loopSteps: 0, hardRetries: 0,
         };
@@ -601,15 +604,81 @@ function isProgress(state, toolName, args, config) {
             state.completedKeys = new Set(keys);
             return advanced;
         }
+        if (toolName === 'timeline_tree') {
+            const action = String(args?.action ?? '');
+            if (action === 'start') {
+                state.hasTaskList = true;
+                return true;
+            }
+            if (action === 'select') state.hasTaskList = true;
+            return false;
+        }
+        if (toolName === 'timeline_tasks') {
+            const tasks = Array.isArray(args?.tasks) ? args.tasks : [];
+            if (tasks.length === 0) return false;
+            state.hasTaskList = true;
+            if (!(state.timelineDone instanceof Set)) state.timelineDone = new Set();
+            let advanced = false;
+            for (const task of tasks) {
+                if (!task || typeof task !== 'object' || typeof task.id !== 'string' || task.id.length === 0) continue;
+                const done = Array.isArray(task.done) && task.done.length >= 2 && Number(task.done[1]) > 0 && Number(task.done[0]) >= Number(task.done[1]);
+                const finished = task.status === 'done' || (task.status === undefined && done);
+                if (finished && !state.timelineDone.has(task.id)) {
+                    state.timelineDone.add(task.id);
+                    advanced = true;
+                }
+                if (task.status !== undefined && task.status !== 'done') state.timelineDone.delete(task.id);
+            }
+            return advanced;
+        }
+        if (toolName === 'timeline_reply') {
+            return typeof args?.id === 'string' && args.id.length > 0 && typeof args?.text === 'string' && args.text.length > 0;
+        }
         if (toolName === 'create_goal') return true;
         if (toolName === 'update_goal') {
             const action = String(args?.action ?? '');
             return action === 'complete' || action === 'blocked';
         }
-        return false;
+        // A user-declared progress tool without built-in semantics refreshes on every call.
+        return true;
     } catch {
         return false;
     }
 }
 
-export { isProgress, completedCount, completedKeys, DEFAULTS };
+const PROGRESS_ACTIONS = Object.freeze({
+    todo_write: 'mark a genuinely finished item completed with todo_write',
+    update_goal: 'set update_goal complete or blocked',
+    create_goal: 'create a goal with create_goal',
+    timeline_tasks: 'mark a finished timeline task done with timeline_tasks',
+    timeline_tree: 'start a timeline tree with timeline_tree(action="start")',
+    timeline_reply: 'reply to a resolved discussion with timeline_reply',
+});
+
+/** Tools declared to this agent that can actually unlock a soft block, in declaration order. */
+function declaredProgressTools(ctx, agent, config) {
+    if (typeof ctx?.tools?.getAll !== 'function') return config.progressTools.slice(0, 3);
+    let declared = [];
+    try {
+        const entries = ctx.tools.getAll(agent);
+        if (Array.isArray(entries)) {
+            declared = entries.map((entry) => (typeof entry === 'string' ? entry : entry?.name)).filter((name) => typeof name === 'string' && name.length > 0);
+        }
+    } catch {
+        declared = [];
+    }
+    const matched = declared.filter((name) => config.progressTools.includes(name));
+    if (matched.length > 0) return matched.slice(0, 3);
+    // PTC root declares only run_code; nested progress tools are still callable inside the program.
+    if (declared.length > 0 && declared.every((name) => name === 'run_code')) return config.progressTools.slice(0, 3);
+    return [];
+}
+
+/** Model-facing unlock instruction built only from declared, actually available progress tools. */
+function unlockHint(ctx, agent, config) {
+    const names = declaredProgressTools(ctx, agent, config);
+    if (names.length === 0) return 'no declared progress tool is available — stop the loop and report to the Owner';
+    return names.map((name) => PROGRESS_ACTIONS[name] ?? `call ${name} to refresh progress`).join('; ');
+}
+
+export { isProgress, completedCount, completedKeys, declaredProgressTools, unlockHint, DEFAULTS };

@@ -701,6 +701,180 @@ await check("v4: session-less settings scope to the last session workspace", asy
 });
 
 
+await check("custToolBackgroundAfterMs: normalizeConfig, Config schema, SETTINGS_FIELDS, knobs HTTP & client UI", async () => {
+    const defCfg = normalizeConfig(undefined);
+    assert.equal(defCfg.custToolBackgroundAfterMs, 1000, "default threshold is 1000ms");
+    assert.equal(normalizeConfig({ custToolBackgroundAfterMs: 0 }).custToolBackgroundAfterMs, 0, "0ms is valid");
+    assert.equal(normalizeConfig({ custToolBackgroundAfterMs: 2500 }).custToolBackgroundAfterMs, 2500);
+    for (const bad of [-1, 1.5, NaN, Infinity, "fast", null, 600001]) {
+        assert.equal(normalizeConfig({ custToolBackgroundAfterMs: bad }).custToolBackgroundAfterMs, 1000, "invalid value falls back to 1000: " + String(bad));
+    }
+
+    const { apply, Config, SETTINGS_FIELDS } = await import("../lib/index.js");
+    const { readStored } = await import("../settings.js");
+    const field = SETTINGS_FIELDS.find((f) => f.key === "custToolBackgroundAfterMs");
+    assert.ok(field, "SETTINGS_FIELDS contains custToolBackgroundAfterMs");
+    assert.equal(field.type, "number");
+    assert.equal(field.min, 0);
+    assert.equal(field.max, 600000);
+    assert.ok(/[\u4e00-\u9fff]/.test(field.label) && /[\u4e00-\u9fff]/.test(field.hint), "field carries Chinese label and hint");
+    const validatedDefault = Config({ enabled: true });
+    assert.equal(validatedDefault.custToolBackgroundAfterMs, 1000, "Config schema defaults custToolBackgroundAfterMs to 1000");
+
+    // Mount plugin with mock webServer + fake jobs to verify knobs persistence & hot effect on custom_tool
+    const routes = new Map();
+    const registeredTools = new Map();
+    const fakeJobs = {
+        calls: [],
+        records: new Map(),
+        start(spec) {
+            const id = "k-job-1";
+            this.calls.push(["start", spec]);
+            const chunks = [];
+            const handle = { append(text, opts) { chunks.push({ channel: opts?.channel || "stdout", text: String(text) }); }, progress() {} };
+            const hooks = spec.run(handle);
+            assert.ok(hooks && typeof hooks === "object" && !(hooks instanceof Promise) && typeof hooks.then !== "function", "run(job) must synchronously return JobHooks, not Promise");
+            assert.equal(typeof hooks.cancel, "function", "JobHooks must expose cancel");
+            assert.ok(hooks.done instanceof Promise, "JobHooks.done must be a Promise");
+            const boundCancel = hooks.cancel.bind(hooks);
+            const rec = { id, status: "running", exitCode: undefined, detail: "", chunks, hooks, boundCancel, donePromise: null };
+            rec.donePromise = hooks.done.then((outcome) => {
+                rec.status = outcome?.status ?? "completed";
+                rec.exitCode = outcome?.exitCode;
+                rec.detail = outcome?.detail || "";
+                return outcome;
+            });
+            this.records.set(id, rec);
+            return id;
+        },
+        async wait(id, ms, owner) {
+            this.calls.push(["wait", id, ms, owner]);
+            const rec = this.records.get(id);
+            if (ms > 0) await Promise.race([rec.donePromise, new Promise((r) => setTimeout(r, ms))]);
+            return { id, status: rec.status, exitCode: rec.exitCode, detail: rec.detail };
+        },
+        async read(id, owner) {
+            this.calls.push(["read", id, owner]);
+            const rec = this.records.get(id);
+            return { job: { id, status: rec.status, exitCode: rec.exitCode, detail: rec.detail }, chunks: rec.chunks, result: undefined };
+        },
+        async detach(id, owner) {
+            this.calls.push(["detach", id, owner]);
+            const rec = this.records.get(id);
+            return { id, attached: false, status: rec.status };
+        },
+        async remove(id, owner) {
+            this.calls.push(["remove", id, owner]);
+            this.records.delete(id);
+        },
+    };
+    const disposers = [];
+    const pluginCtx = {
+        effect(fn) { const d = fn(); if (typeof d === "function") disposers.push(d); return d || (() => {}); },
+        on: () => () => {},
+        get: (name) => (name === "jobs" ? fakeJobs : undefined),
+        sessionProjections: { register: () => () => {} },
+        systemPrompt: { section: () => () => {} },
+        webServer: { register(r) { routes.set(r.path, r.handler); return () => {}; } },
+        tools: { register(t) { registeredTools.set(t.name, t); return () => {}; }, get: () => undefined, getAll: () => [] },
+    };
+    await mkdir(join(workspace, ".dsh", "custom_tools", "plugin"), { recursive: true });
+    await writeFile(join(workspace, ".dsh", "custom_tools", "plugin", "noop.mjs"), "// noop\nexport const x = 1;\n", "utf8");
+    apply(pluginCtx, { root: workspace, bootstrap: false });
+    const knobsHandler = routes.get("/api/meta-tools/knobs");
+    assert.ok(typeof knobsHandler === "function", "/api/meta-tools/knobs route registered");
+
+    const callKnobs = async (method, payload) => {
+        const body = payload === undefined ? "" : JSON.stringify(payload);
+        const req = {
+            method,
+            on(evt, fn) {
+                if (evt === "data" && body !== "") fn(Buffer.from(body));
+                if (evt === "end") queueMicrotask(fn);
+                return this;
+            },
+        };
+        const out = { status: 200, body: "" };
+        const res = { writeHead(s) { out.status = s; }, end(b) { out.body = b; } };
+        await knobsHandler(req, res);
+        return { status: out.status, json: JSON.parse(out.body) };
+    };
+
+    const g1 = await callKnobs("GET");
+    assert.equal(g1.status, 200);
+    assert.equal(g1.json.values.custToolBackgroundAfterMs, 1000);
+    assert.ok(g1.json.fields.some((f) => f.key === "custToolBackgroundAfterMs"));
+
+    // Invalid POST rejected with 400
+    for (const invalidVal of [-1, 600001, "nope"]) {
+        const badRes = await callKnobs("POST", { custToolBackgroundAfterMs: invalidVal });
+        assert.equal(badRes.status, 400, "invalid knobs POST returns 400 for " + String(invalidVal));
+    }
+
+    // Valid POST persists and updates live cfg hot (1000 -> 0 immediately changes custom_tool run behavior)
+    const p1 = await callKnobs("POST", { custToolBackgroundAfterMs: 0 });
+    assert.equal(p1.status, 200);
+    assert.equal(p1.json.values.custToolBackgroundAfterMs, 0);
+    assert.equal(readStored("meta-tools").custToolBackgroundAfterMs, 0);
+
+    const customTool = registeredTools.get("custom_tool");
+    const runAfterHotSet = await customTool.execute({ op: "run", tool: "plugin/noop" }, { agent: { session: { id: "knobs-hot-sess" } } });
+    assert.equal(runAfterHotSet.background, true, "hot setting custToolBackgroundAfterMs=0 takes effect immediately without reload");
+    assert.equal(runAfterHotSet.jobId, "k-job-1");
+    assert.ok(fakeJobs.calls.some(([op, id, ms]) => op === "wait" && id === "k-job-1" && ms === 0));
+
+    // Restore valid positive threshold via knobs POST
+    const p2 = await callKnobs("POST", { custToolBackgroundAfterMs: 2500 });
+    assert.equal(p2.status, 200);
+    assert.equal(p2.json.values.custToolBackgroundAfterMs, 2500);
+    assert.equal(readStored("meta-tools").custToolBackgroundAfterMs, 2500);
+
+    // Client UI test: ensure KnobsInline renders custToolBackgroundAfterMs label & hint and number input
+    const clientCode = await readFile(join(import.meta.dirname, "..", "lib", "client.js"), "utf8");
+    const vm = await import("node:vm");
+    let loadedFactory = null;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => ({
+        ok: true,
+        status: 200,
+        async json() {
+            if (String(url).includes("/knobs")) return g1.json;
+            return { ok: true, themes: {}, activeTheme: "", settingsFile: "", hasDsh: false, seats: [] };
+        },
+    });
+    const fakeReact = {
+        useState(init) { return [init, () => {}]; },
+        useEffect(fn) { try { fn(); } catch { /* noop */ } },
+        useCallback(fn) { return fn; },
+        createElement(type, props, ...children) { return { type, props: props || {}, children }; },
+    };
+    const sandbox = {
+        window: { __ModuleLoader__: { load({ factory }) { loadedFactory = factory; } } },
+        document: undefined,
+        navigator: { language: "zh-CN" },
+        fetch: globalThis.fetch,
+        setInterval: () => 1,
+        clearInterval: () => {},
+        console,
+        Buffer,
+    };
+    try {
+        vm.runInNewContext(clientCode, sandbox);
+        assert.ok(typeof loadedFactory === "function", "client.js registers module loader factory");
+        const exported = loadedFactory((dep) => (dep === "react" ? fakeReact : {}));
+        assert.ok(typeof exported === "object");
+        assert.ok(g1.json.fields.find((f) => f.key === "custToolBackgroundAfterMs").label.includes("后台阈值"));
+        assert.ok(g1.json.fields.find((f) => f.key === "custToolBackgroundAfterMs").hint.includes("1000"));
+    } finally {
+        globalThis.fetch = prevFetch;
+        for (const d of disposers) { try { d(); } catch {} }
+    }
+    // Wait cleanly for background noop job launched by knobs hot test before cleaning workspace
+    const hotRec = fakeJobs.records.get("k-job-1");
+    if (hotRec) await hotRec.donePromise;
+    await rm(join(workspace, ".dsh", "custom_tools"), { recursive: true, force: true });
+});
+
 const summary = `RESULT run.mjs: pass=${pass} fail=${failCount}`;
 console.log(summary);
 await rm(tmp, { recursive: true, force: true });

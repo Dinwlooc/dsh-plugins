@@ -233,8 +233,8 @@ try {
             listVersionExemptions() { return { exemptions, warnings: [] }; },
             async setVersionExemption(target, runtimeVersion, enabled, risk) {
                 calls.push({ target, runtimeVersion, enabled, risk });
-                if (target === 'dsh-score@0.2.42' && runtimeVersion === '0.4.0-alpha.1' && enabled === true && risk === true) {
-                    exemptions[target] = [runtimeVersion];
+                if (target === 'dsh-score@0.2.42' && (runtimeVersion === '0.4.0-alpha.1' || runtimeVersion === '0.5.0-rc.1') && enabled === true && risk === true) {
+                    exemptions[target] = [...new Set([...(exemptions[target] || []), runtimeVersion])];
                     delete bundles[0].error;
                     return { changed: true, application: 'applied' };
                 }
@@ -259,6 +259,19 @@ try {
         const after = await unifiedChecks({ pluginManager: manager, config: state.config, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, serviceProbe: toolsProbe });
         assert.equal(after.inventory.find((item) => item.name === 'dsh-score').exempted, true);
         assert.equal(after.inventory.find((item) => item.name === 'dsh-score').error, null);
+        // Host runtime updated: the old exact exemption no longer applies, so the badge must clear and re-exemption must work.
+        bundles[0].error = { code: 'incompatible-version', incompatible: [{ name: 'dsh-score', version: '0.2.42', runtimeVersion: '0.5.0-rc.1', requirements: { 'engines.dsh': '>=0.5.0-rc.1' } }] };
+        const stale = await unifiedChecks({ pluginManager: manager, config: state.config, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, serviceProbe: toolsProbe });
+        const staleItem = stale.inventory.find((item) => item.name === 'dsh-score');
+        assert.equal(staleItem.exempted, false, 'stale runtime exemption is not shown as active');
+        assert.deepEqual(staleItem.exemptionRuntimes, ['0.4.0-alpha.1'], 'historical exemption runtimes stay visible');
+        assert.equal(staleItem.error.code, 'incompatible-version');
+        const regranted = await actions.exemptInstall({ name: 'dsh-score' });
+        assert.equal(regranted.ok, true, 'stale exemption can be re-granted for the new runtime');
+        assert.equal(calls[calls.length - 1].runtimeVersion, '0.5.0-rc.1');
+        const fixed = await unifiedChecks({ pluginManager: manager, config: state.config, env: { DSH_HOME: home, DSH_PROFILE: 'testp' }, serviceProbe: toolsProbe });
+        assert.equal(fixed.inventory.find((item) => item.name === 'dsh-score').exempted, true);
+        assert.equal(fixed.inventory.find((item) => item.name === 'dsh-score').error, null);
         const registrations = [];
         mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
         const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');

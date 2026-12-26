@@ -4,8 +4,7 @@
 export const MESSAGES = Object.freeze({
     softBlock:
         'Blocked: {steps} step(s) since the last completed todo (soft={soft}, completed={done}). '
-        + 'Rewriting the list does not count. Honest ways out: mark a genuinely finished item completed, '
-        + 'update_goal blocked, or ask the Owner.',
+        + 'Rewriting the list does not count. Unlock by: {unlock}.',
     hardBlock:
         '[exploration-guard] The hard limit ({hard} step(s)) is reached. All tools are disabled: '
         + 'stop the loop and report to the Owner in a short message. '
@@ -13,7 +12,7 @@ export const MESSAGES = Object.freeze({
     softBlockPtc:
         'Blocked: {calls} run_code call(s) since the last completed todo (ptcSoft={soft}, completed={done}). '
         + 'Non-allowAlways tools in this program fail; allowAlways tools still pass. '
-        + 'Honest ways out: mark a genuinely finished item completed, update_goal blocked, or stop the loop.',
+        + 'Unlock by: {unlock}.',
     hardBlockPtc:
         '[exploration-guard] The PTC hard limit ({hard} run_code call(s)) is reached. All tools are disabled: '
         + 'stop the loop and report to the Owner in a short message. '

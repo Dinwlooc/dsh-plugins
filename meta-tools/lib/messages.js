@@ -38,6 +38,7 @@ export const MESSAGES = Object.freeze({
     customToolList: 'custom_tool: {n} tools (cache hit {cached}) at {root}\n{rows}',
     customToolTypes: 'custom_tool: {n} task types ({m} tools) at {root}\n{rows}\n{hint}',
     customToolRun: 'custom_tool run {id}: exit={exit} {ms}ms',
+    customToolRunBackground: 'custom_tool run {id}: background job started after {thresholdMs}ms (jobId={jobId}); retrieve output with job_output / job_list',
     customToolError: 'custom_tool {code}{hint}',
     // meta_kb：知识库清点与规范校验
     kbError: 'meta_kb {code}{hint}',
