@@ -618,14 +618,36 @@ function createOfficerShell(options) {
       'funding.probeHint': '点“探测标定”会以你的身份发送一次最小请求（只回复 OK、不调用工具），会消耗一点额度；探测进行中请不要重复点击。',
       'funding.probeDone': '探测完成，已更新标定',
       'funding.probeFailed': '探测未完成',
-      'funding.windowUsedPct': '按窗口覆写占比 JSON',
-      'funding.windowPctHint': '形如 {"2026-12-03":40}；共用套餐不得用全池剩余百分比代替。',
-      'funding.invalidWindowPct': '按窗口覆写占比必须是合法的 JSON 对象。',
+      'funding.windowUsedPct': '按窗口覆写占比',
+      'funding.windowPctHint': '每行填日期（YYYY-MM-DD）与占比（0-100）；共用套餐不得用全池剩余百分比代替。',
+      'funding.invalidWindowPct': '按窗口覆写占比每行需要合法日期与 0-100 的占比。',
       'funding.discountRate': '折扣率核销',
       'funding.discountFactor': '单段折扣因子（0-1）',
-      'funding.segments': '分段折扣 JSON',
-      'funding.segmentsHint': '数组 [{startAt,endAt,discountFactor,windowQuotaCny?}]，ISO8601 显式时区，半开区间 [startAt,endAt)，windowQuotaCny 为可选正数（段完整月额度面值），与单段折扣因子互斥。',
-      'funding.invalidSegments': '分段折扣必须是合法的 JSON 数组。',
+      'funding.modelDiscountFactors': '按模型折扣因子',
+      'funding.invalidModelDiscountFactors': '按模型折扣因子每行需要非空模型前缀（不能是 *）与 (0,1] 的折扣因子。',
+      'funding.modelDiscountFactorsHint': '每行填模型前缀与折扣因子；命中前缀覆盖默认折扣因子或分段，需同时提供默认折扣因子或分段。',
+      'funding.modelMultipliers': '按模型额度倍率',
+      'funding.invalidModelMultipliers': '按模型倍率每行需要非空模型前缀（不能是 *）与大于 0 的倍率数字。',
+      'funding.modelMultipliersHint': '每行填模型前缀与相对默认模型的额度消耗倍率（如 3）；生效折扣因子 = 默认或分段折扣因子 × 倍率，绝对折扣因子优先。',
+      'funding.probeModels': '标定模型（前缀 → CLI 模型）',
+      'funding.probeModelsHint': '每行填模型前缀（* 表示默认折扣因子）与 CLI 模型 id；点“探测标定”按行逐模型标定并自动写回折扣因子。',
+      'funding.invalidProbeModels': '标定模型每行需要模型前缀（或 *）与非空 CLI 模型 id。',
+      'funding.segments': '分段折扣',
+      'funding.segmentsHint': '每行填起止时间（ISO8601 显式时区，半开区间）、折扣因子与可选 windowQuotaCny（段完整月额度面值）；与单段折扣因子互斥。',
+      'funding.invalidSegments': '分段折扣每行需要 startAt、endAt 与 (0,1] 的折扣因子，windowQuotaCny 可选且须为正数。',
+      'funding.rowPrefix': '模型前缀',
+      'funding.rowPrefixOrStar': '前缀或 *',
+      'funding.rowFactor': '折扣因子',
+      'funding.rowMultiplier': '倍率（如 3）',
+      'funding.rowCliModel': 'CLI 模型 id',
+      'funding.rowDate': '日期 YYYY-MM-DD',
+      'funding.rowPct': '占比 0-100',
+      'funding.rowStartAt': 'startAt ISO8601',
+      'funding.rowEndAt': 'endAt ISO8601',
+      'funding.rowDiscountFactor': '折扣因子',
+      'funding.rowQuotaCny': 'windowQuotaCny（可选）',
+      'funding.addRow': '添加一行',
+      'funding.removeRow': '删除',
       'funding.invalidDiscountFactor': '折扣因子必须是大于 0 且不超过 1 的数字。',
       'funding.windowPct': '按窗口',
       'funding.configured': '已配置 {n} 个套餐',
@@ -891,14 +913,36 @@ function createOfficerShell(options) {
       'funding.probeHint': '“Calibrate probe” sends one minimal request as you (replies OK only, uses no tools) and consumes a little quota; do not click it twice while a probe is running.',
       'funding.probeDone': 'Probe finished, calibration updated',
       'funding.probeFailed': 'Probe did not finish',
-      'funding.windowUsedPct': 'Per-window used % JSON',
-      'funding.windowPctHint': 'e.g. {"2026-12-03":40}; never use a shared pool remaining percentage as self-use.',
-      'funding.invalidWindowPct': 'Per-window used % must be a valid JSON object.',
+      'funding.windowUsedPct': 'Per-window used %',
+      'funding.windowPctHint': 'Each row takes a date (YYYY-MM-DD) and a percentage (0-100); never use a shared pool remaining percentage as self-use.',
+      'funding.invalidWindowPct': 'Each per-window row needs a valid date and a percentage from 0 to 100.',
       'funding.discountRate': 'Discount rate',
       'funding.discountFactor': 'Discount factor (0-1)',
-      'funding.segments': 'Discount segments JSON',
-      'funding.segmentsHint': 'Array [{startAt,endAt,discountFactor,windowQuotaCny?}] with explicit ISO8601 timezone offsets and half-open [startAt,endAt) intervals; windowQuotaCny is an optional positive full-month quota face value; mutually exclusive with discountFactor.',
-      'funding.invalidSegments': 'Discount segments must be a valid JSON array.',
+      'funding.modelDiscountFactors': 'Per-model discount factors',
+      'funding.invalidModelDiscountFactors': 'Each per-model discount row needs a non-empty prefix (not *) and a factor in (0, 1].',
+      'funding.modelDiscountFactorsHint': 'Each row takes a model prefix and a factor; matched prefixes override the default discountFactor or segments, and a default discountFactor or segments is required.',
+      'funding.modelMultipliers': 'Per-model quota multipliers',
+      'funding.invalidModelMultipliers': 'Each per-model multiplier row needs a non-empty prefix (not *) and a positive number.',
+      'funding.modelMultipliersHint': 'Each row takes a model prefix and a quota-consumption multiplier relative to the default model (e.g. 3); effective factor = default or segment factor × multiplier, with absolute model discount factors taking precedence.',
+      'funding.probeModels': 'Calibration models (prefix → CLI model)',
+      'funding.probeModelsHint': 'Each row takes a model prefix (* means the default factor) and a CLI model id; clicking “Calibrate probe” calibrates each row and writes the factors back.',
+      'funding.invalidProbeModels': 'Each calibration row needs a prefix (or *) and a non-empty CLI model id.',
+      'funding.segments': 'Discount segments',
+      'funding.segmentsHint': 'Each row takes start/end ISO8601 timestamps with explicit timezone offsets (half-open), a discount factor and an optional windowQuotaCny (positive full-month quota face value); mutually exclusive with discountFactor.',
+      'funding.invalidSegments': 'Each segment row needs startAt, endAt and a discount factor in (0, 1]; windowQuotaCny is optional and must be positive.',
+      'funding.rowPrefix': 'Model prefix',
+      'funding.rowPrefixOrStar': 'Prefix or *',
+      'funding.rowFactor': 'Discount factor',
+      'funding.rowMultiplier': 'Multiplier (e.g. 3)',
+      'funding.rowCliModel': 'CLI model id',
+      'funding.rowDate': 'Date YYYY-MM-DD',
+      'funding.rowPct': 'Used % 0-100',
+      'funding.rowStartAt': 'startAt ISO8601',
+      'funding.rowEndAt': 'endAt ISO8601',
+      'funding.rowDiscountFactor': 'Discount factor',
+      'funding.rowQuotaCny': 'windowQuotaCny (optional)',
+      'funding.addRow': 'Add row',
+      'funding.removeRow': 'Remove',
       'funding.invalidDiscountFactor': 'Discount factor must be a number greater than 0 and at most 1.',
       'funding.windowPct': 'per-window',
       'funding.configured': '{n} plan(s) configured',
@@ -1503,7 +1547,7 @@ function createOfficerShell(options) {
       return Number(value) || 0;
     }
     function emptyFundingCard() {
-      return { name: '', price: '', currency: 'CNY', startAt: '', endAt: '', cycleDays: '30', refreshDays: '7', refreshHour: '', refreshAnchorDay: '', shared: false, windowUsedPct: '', quotaTotal: '', quotaValueCny: '', discountFactor: '', segments: '', providerPrefixes: '', modelPrefixes: '', note: '' };
+      return { name: '', price: '', currency: 'CNY', startAt: '', endAt: '', cycleDays: '30', refreshDays: '7', refreshHour: '', refreshAnchorDay: '', shared: false, windowPctRows: [], quotaTotal: '', quotaValueCny: '', discountFactor: '', modelFactorRows: [], modelMultiplierRows: [], probeModelRows: [], segmentRows: [], providerPrefixes: '', modelPrefixes: '', note: '' };
     }
     function fundingPlansToCards(plans) {
       const list = Array.isArray(plans) ? plans : [];
@@ -1518,11 +1562,14 @@ function createOfficerShell(options) {
         refreshHour: plan.refreshHour !== undefined && plan.refreshHour !== null ? String(plan.refreshHour) : '',
         refreshAnchorDay: plan.refreshAnchorDay !== undefined && plan.refreshAnchorDay !== null ? String(plan.refreshAnchorDay) : '',
         shared: plan.shared === true,
-        windowUsedPct: plan.windowUsedPct && typeof plan.windowUsedPct === 'object' && Object.keys(plan.windowUsedPct).length ? JSON.stringify(plan.windowUsedPct) : '',
+        windowPctRows: plan.windowUsedPct && typeof plan.windowUsedPct === 'object' && !Array.isArray(plan.windowUsedPct) ? Object.entries(plan.windowUsedPct).map(([date, pct]) => ({ date: String(date), pct: String(pct) })) : [],
         quotaTotal: plan.quotaTotal !== undefined && plan.quotaTotal !== null ? String(plan.quotaTotal) : '',
         quotaValueCny: plan.quotaValueCny !== undefined && plan.quotaValueCny !== null ? String(plan.quotaValueCny) : '',
         discountFactor: plan.discountFactor !== undefined && plan.discountFactor !== null ? String(plan.discountFactor) : '',
-        segments: Array.isArray(plan.segments) && plan.segments.length ? JSON.stringify(plan.segments) : '',
+        modelFactorRows: plan.modelDiscountFactors && typeof plan.modelDiscountFactors === 'object' && !Array.isArray(plan.modelDiscountFactors) ? Object.entries(plan.modelDiscountFactors).map(([prefix, factor]) => ({ prefix: String(prefix), factor: String(factor) })) : [],
+        modelMultiplierRows: plan.modelMultipliers && typeof plan.modelMultipliers === 'object' && !Array.isArray(plan.modelMultipliers) ? Object.entries(plan.modelMultipliers).map(([prefix, multiplier]) => ({ prefix: String(prefix), multiplier: String(multiplier) })) : [],
+        probeModelRows: plan.probeModels && typeof plan.probeModels === 'object' && !Array.isArray(plan.probeModels) ? Object.entries(plan.probeModels).map(([prefix, model]) => ({ prefix: String(prefix), model: String(model) })) : [],
+        segmentRows: (Array.isArray(plan.segments) ? plan.segments : []).map((segment) => ({ startAt: String(segment && segment.startAt || ''), endAt: String(segment && segment.endAt || ''), discountFactor: segment && segment.discountFactor !== undefined && segment.discountFactor !== null ? String(segment.discountFactor) : '', windowQuotaCny: segment && segment.windowQuotaCny !== undefined && segment.windowQuotaCny !== null ? String(segment.windowQuotaCny) : '' })),
         providerPrefixes: Array.isArray(plan.providerPrefixes) ? plan.providerPrefixes.join(', ') : '',
         modelPrefixes: Array.isArray(plan.modelPrefixes) ? plan.modelPrefixes.join(', ') : '',
         note: typeof plan.note === 'string' ? plan.note : ''
@@ -1533,11 +1580,14 @@ function createOfficerShell(options) {
     }
     function fundingCardsToPlans(cards, t) {
       return (Array.isArray(cards) ? cards : []).map((card) => {
-        let windowUsedPct = {};
-        const rawWindowPct = String(card.windowUsedPct || '').trim();
-        if (rawWindowPct !== '') {
-          try { windowUsedPct = JSON.parse(rawWindowPct); } catch { throw new Error(typeof t === 'function' ? t('funding.invalidWindowPct') : 'windowUsedPct must be a valid JSON object'); }
-          if (!windowUsedPct || typeof windowUsedPct !== 'object' || Array.isArray(windowUsedPct)) throw new Error(typeof t === 'function' ? t('funding.invalidWindowPct') : 'windowUsedPct must be a valid JSON object');
+        const windowUsedPct = {};
+        for (const row of Array.isArray(card.windowPctRows) ? card.windowPctRows : []) {
+          const date = String(row && row.date || '').trim();
+          const pctRaw = row && row.pct !== undefined && row.pct !== null ? String(row.pct).trim() : '';
+          if (date === '' && pctRaw === '') continue;
+          const pct = Number(pctRaw);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(pct) || pct < 0 || pct > 100) throw new Error(typeof t === 'function' ? t('funding.invalidWindowPct') : 'windowUsedPct row needs YYYY-MM-DD and a percentage 0-100');
+          windowUsedPct[date] = pct;
         }
         const plan = {
           name: String(card.name || '').trim(),
@@ -1564,13 +1614,53 @@ function createOfficerShell(options) {
           }
           plan.discountFactor = discountFactor;
         }
-        const rawSegments = card.segments === null || card.segments === undefined ? '' : String(card.segments).trim();
-        if (rawSegments !== '') {
-          let segments;
-          try { segments = JSON.parse(rawSegments); } catch { throw new Error(typeof t === 'function' ? t('funding.invalidSegments') : 'segments must be a valid JSON array'); }
-          if (!Array.isArray(segments)) throw new Error(typeof t === 'function' ? t('funding.invalidSegments') : 'segments must be a valid JSON array');
-          if (segments.length > 0) plan.segments = segments;
+        const modelDiscountFactors = {};
+        for (const row of Array.isArray(card.modelFactorRows) ? card.modelFactorRows : []) {
+          const prefix = String(row && row.prefix || '').trim().toLowerCase();
+          const factorRaw = row && row.factor !== undefined && row.factor !== null ? String(row.factor).trim() : '';
+          if (prefix === '' && factorRaw === '') continue;
+          const factor = Number(factorRaw);
+          if (!prefix || prefix === '*' || !Number.isFinite(factor) || !(factor > 0 && factor <= 1)) throw new Error(typeof t === 'function' ? t('funding.invalidModelDiscountFactors') : 'modelDiscountFactors rows need a non-empty prefix (not *) and a factor in (0, 1]');
+          modelDiscountFactors[prefix] = factor;
         }
+        if (Object.keys(modelDiscountFactors).length > 0) plan.modelDiscountFactors = modelDiscountFactors;
+        const modelMultipliers = {};
+        for (const row of Array.isArray(card.modelMultiplierRows) ? card.modelMultiplierRows : []) {
+          const prefix = String(row && row.prefix || '').trim().toLowerCase();
+          const multiplierRaw = row && row.multiplier !== undefined && row.multiplier !== null ? String(row.multiplier).trim() : '';
+          if (prefix === '' && multiplierRaw === '') continue;
+          const multiplier = Number(multiplierRaw);
+          if (!prefix || prefix === '*' || !Number.isFinite(multiplier) || !(multiplier > 0)) throw new Error(typeof t === 'function' ? t('funding.invalidModelMultipliers') : 'modelMultipliers rows need a non-empty prefix (not *) and a positive multiplier');
+          modelMultipliers[prefix] = multiplier;
+        }
+        if (Object.keys(modelMultipliers).length > 0) plan.modelMultipliers = modelMultipliers;
+        const probeModels = {};
+        for (const row of Array.isArray(card.probeModelRows) ? card.probeModelRows : []) {
+          const prefix = String(row && row.prefix || '').trim().toLowerCase();
+          const model = String(row && row.model || '').trim();
+          if (prefix === '' && model === '') continue;
+          if (!prefix || !model) throw new Error(typeof t === 'function' ? t('funding.invalidProbeModels') : 'probeModels rows need both a prefix (or *) and a CLI model id');
+          probeModels[prefix] = model;
+        }
+        if (Object.keys(probeModels).length > 0) plan.probeModels = probeModels;
+        const segments = [];
+        for (const row of Array.isArray(card.segmentRows) ? card.segmentRows : []) {
+          const startAt = String(row && row.startAt || '').trim();
+          const endAt = String(row && row.endAt || '').trim();
+          const factorRaw = row && row.discountFactor !== undefined && row.discountFactor !== null ? String(row.discountFactor).trim() : '';
+          const quotaRaw = row && row.windowQuotaCny !== undefined && row.windowQuotaCny !== null ? String(row.windowQuotaCny).trim() : '';
+          if (startAt === '' && endAt === '' && factorRaw === '' && quotaRaw === '') continue;
+          const discountFactor = Number(factorRaw);
+          if (!startAt || !endAt || !Number.isFinite(discountFactor) || !(discountFactor > 0 && discountFactor <= 1)) throw new Error(typeof t === 'function' ? t('funding.invalidSegments') : 'segments rows need startAt, endAt and discountFactor in (0, 1]');
+          const segment = { startAt, endAt, discountFactor };
+          if (quotaRaw !== '') {
+            const windowQuotaCny = Number(quotaRaw);
+            if (!Number.isFinite(windowQuotaCny) || windowQuotaCny <= 0) throw new Error(typeof t === 'function' ? t('funding.invalidSegments') : 'segments windowQuotaCny must be a positive number');
+            segment.windowQuotaCny = windowQuotaCny;
+          }
+          segments.push(segment);
+        }
+        if (segments.length > 0) plan.segments = segments;
         const endAt = String(card.endAt || '').trim();
         if (endAt) plan.endAt = endAt;
         const note = String(card.note || '').trim();
@@ -2166,6 +2256,18 @@ function createOfficerShell(options) {
               const { field: fieldName, ...rest } = inputProps;
               return h('label', { className: 'bo-field' + (full ? ' bo-field-full' : '') }, h('span', null, t(key)), h('input', { className: 'bo-input', value: plan[fieldName] || '', onChange: (e) => updateFundingCard(index, fieldName, e.target.value), ...rest }));
             };
+            const rowUpdate = (listKey, rowIndex, patch) => setFundingDraft((draft) => (Array.isArray(draft) ? draft.map((item, i) => i === index ? { ...item, [listKey]: (Array.isArray(item[listKey]) ? item[listKey] : []).map((row, j) => j === rowIndex ? { ...row, ...patch } : row) } : item) : draft));
+            const rowAdd = (listKey, row) => setFundingDraft((draft) => (Array.isArray(draft) ? draft.map((item, i) => i === index ? { ...item, [listKey]: [...(Array.isArray(item[listKey]) ? item[listKey] : []), row] } : item) : draft));
+            const rowRemove = (listKey, rowIndex) => setFundingDraft((draft) => (Array.isArray(draft) ? draft.map((item, i) => i === index ? { ...item, [listKey]: (Array.isArray(item[listKey]) ? item[listKey] : []).filter((_, j) => j !== rowIndex) } : item) : draft));
+            const subRows = (labelKey, listKey, columns, blankRow, hintKey) => h('div', { className: 'bo-field bo-field-full', style: { marginTop: '4px' } },
+              h('span', null, t(labelKey)),
+              (Array.isArray(plan[listKey]) ? plan[listKey] : []).map((row, rowIndex) => h('div', { key: rowIndex, style: { display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px', flexWrap: 'wrap' } },
+                columns.map((column) => h('input', { key: column.key, className: 'bo-input', style: { flex: column.flex || '1 1 0', minWidth: column.minWidth || '0' }, value: row[column.key] || '', placeholder: t(column.placeholder), type: 'text', onChange: (e) => rowUpdate(listKey, rowIndex, { [column.key]: e.target.value }) })),
+                h('button', { type: 'button', className: 'bo-btn bo-btn-mini', onClick: () => rowRemove(listKey, rowIndex) }, t('funding.removeRow'))
+              )),
+              h('div', { style: { marginTop: '4px' } }, h('button', { type: 'button', className: 'bo-btn bo-btn-mini', onClick: () => rowAdd(listKey, { ...blankRow }) }, t('funding.addRow'))),
+              hintKey ? h('div', { className: 'bo-rec-note' }, t(hintKey)) : null
+            );
             return h('div', { className: 'bo-fund-card', key: index },
               h('div', { className: 'bo-fund-card-head' },
                 h('span', { className: 'bo-fund-card-title' }, plan.name || (t('funding.cardTitle') + ' #' + (index + 1))),
@@ -2185,13 +2287,16 @@ function createOfficerShell(options) {
                 field('funding.quotaTotal', { field: 'quotaTotal', type: 'number', min: '0', step: '1' }),
                 field('funding.quotaValueCny', { field: 'quotaValueCny', type: 'number', min: '0', step: '0.00001' }),
                 field('funding.discountFactor', { field: 'discountFactor', type: 'number', min: '0', max: '1', step: 'any' }),
-                field('funding.segments', { field: 'segments', placeholder: '[{"startAt":"2026-12-01T00:00:00+08:00","endAt":"2026-12-15T00:00:00+08:00","discountFactor":0.5}]' }, true),
-                field('funding.windowUsedPct', { field: 'windowUsedPct', placeholder: '{"2026-12-03":40}' }, true),
+                subRows('funding.modelDiscountFactors', 'modelFactorRows', [{ key: 'prefix', placeholder: 'funding.rowPrefix', minWidth: '140px' }, { key: 'factor', placeholder: 'funding.rowFactor', minWidth: '100px' }], { prefix: '', factor: '' }, 'funding.modelDiscountFactorsHint'),
+                subRows('funding.modelMultipliers', 'modelMultiplierRows', [{ key: 'prefix', placeholder: 'funding.rowPrefix', minWidth: '140px' }, { key: 'multiplier', placeholder: 'funding.rowMultiplier', minWidth: '100px' }], { prefix: '', multiplier: '' }, 'funding.modelMultipliersHint'),
+                subRows('funding.probeModels', 'probeModelRows', [{ key: 'prefix', placeholder: 'funding.rowPrefixOrStar', minWidth: '140px' }, { key: 'model', placeholder: 'funding.rowCliModel', minWidth: '180px' }], { prefix: '', model: '' }, 'funding.probeModelsHint'),
+                subRows('funding.windowUsedPct', 'windowPctRows', [{ key: 'date', placeholder: 'funding.rowDate', minWidth: '130px' }, { key: 'pct', placeholder: 'funding.rowPct', minWidth: '90px' }], { date: '', pct: '' }, 'funding.windowPctHint'),
+                subRows('funding.segments', 'segmentRows', [{ key: 'startAt', placeholder: 'funding.rowStartAt', minWidth: '190px' }, { key: 'endAt', placeholder: 'funding.rowEndAt', minWidth: '190px' }, { key: 'discountFactor', placeholder: 'funding.rowDiscountFactor', minWidth: '90px' }, { key: 'windowQuotaCny', placeholder: 'funding.rowQuotaCny', minWidth: '120px' }], { startAt: '', endAt: '', discountFactor: '', windowQuotaCny: '' }, 'funding.segmentsHint'),
                 field('funding.providerPrefixes', { field: 'providerPrefixes', placeholder: 'antigravity' }, true),
                 field('funding.modelPrefixes', { field: 'modelPrefixes', placeholder: 'gemini' }, true),
                 field('funding.note', { field: 'note' }, true)
               ),
-              h('div', { className: 'bo-rec-note' }, t('funding.windowPctHint') + ' · ' + t('funding.quotaHint') + ' · ' + t('funding.segmentsHint'))
+              h('div', { className: 'bo-rec-note' }, t('funding.quotaHint'))
             );
           })),
           h('div', { className: 'bo-actions-row' },

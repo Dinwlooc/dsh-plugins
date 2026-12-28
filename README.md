@@ -22,7 +22,7 @@ The packages are grouped by development track and availability. Integration-plat
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
 | `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.4.1 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
-| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.1.0 | published | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
+| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.2.0 | published | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
 
 #### Other published plugins
 
@@ -34,7 +34,7 @@ The packages are grouped by development track and availability. Integration-plat
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.2.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, DSH 0.3.x/0.4.x-compatible tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.2 | published | Warn-only token budget watchdog |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.5.0 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
-| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.1.2 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
+| `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.2.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
 
 #### Internal plugins (unpublished)
 
@@ -87,7 +87,7 @@ node dsh-request-guard/test/auto-repair.mjs # RESULT auto-repair.mjs: pass=11 fa
 node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=31 fail=0
 node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=134 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
-node dsh-budget-officer/test/run.mjs        # RESULT budget-officer test: pass=316 fail=0
+node dsh-budget-officer/test/run.mjs        # RESULT budget-officer test: pass=45 fail=0
 node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=51 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=147 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=233 fail=0
@@ -99,7 +99,7 @@ node test/version-declarations.test.mjs     # RESULT version-declarations: pass=
 
 `meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 32/32, run 32, tool-search 72/72, tool-lib 30, seat-tool 10, seat-presets 35, seat-skills 12, etc.); extra suites attention-tool 14, memory 51, names-only 5 and skill-visibility 7 also pass.
 
-`godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (81 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=60), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
+`godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (81 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=65), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
 
 `tools/session-repair` has no test suite.
 

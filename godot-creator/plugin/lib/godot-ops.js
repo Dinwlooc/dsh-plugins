@@ -545,7 +545,101 @@ function injectionResult(state, path, entryId, blockText) {
     else if (state === "plain-row") detail = `${entryId} in ${path} is a plain top-level row (inert in DSH; must be nested under - insert:)`;
     else if (state === "incomplete") detail = `${entryId} in ${path} is nested under insert but has no complete config/port`;
     else detail = `${entryId} not injected: DSH MCP tool surface is not configured (no insert entry found in ${path}); use Godot AI's DeepSeek Harness configuration to write it`;
-    return { state, path, entryId, port, hasConfig, detail };
+    return { state, path, entryId, port, hasConfig, ...(blockText === undefined ? {} : { blockText }), detail };
+}
+
+/** Directories where uv keeps its cache; config first, then UV_CACHE_DIR and platform default. */
+function uvCacheRoots(cfg) {
+    const roots = [];
+    const configured = cfg?.uvCacheDirs;
+    if (Array.isArray(configured)) {
+        for (const item of configured) if (typeof item === "string" && item !== "") roots.push(item);
+    } else if (typeof configured === "string" && configured.trim() !== "") {
+        for (const part of configured.split(/[;\n]/u)) if (part.trim() !== "") roots.push(part.trim());
+    }
+    const env = process.env;
+    if (typeof env.UV_CACHE_DIR === "string" && env.UV_CACHE_DIR !== "") roots.push(env.UV_CACHE_DIR);
+    if (process.platform === "win32") {
+        if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA !== "") roots.push(join(env.LOCALAPPDATA, "uv", "cache"));
+    } else if (process.platform === "darwin") {
+        roots.push(join(homedir(), "Library", "Caches", "uv"));
+    } else {
+        const xdg = typeof env.XDG_CACHE_HOME === "string" && env.XDG_CACHE_HOME !== "" ? env.XDG_CACHE_HOME : join(homedir(), ".cache");
+        roots.push(join(xdg, "uv"));
+    }
+    return [...new Set(roots)];
+}
+
+/** Static facts about a uvx-backed mcp-godot-ai launch configuration. */
+function mcpUvLaunchInfo(blockText) {
+    const text = String(blockText ?? "");
+    const hasUvx = /\buvx(?:\.exe)?\b/iu.test(text) || /--from\s+["']?godot-ai==/u.test(text);
+    const offline = /--offline(?:\s|"|'|,|\]|$)/u.test(text);
+    const pinMatch = /godot-ai==([0-9A-Za-z][0-9A-Za-z._+-]*)/u.exec(text);
+    const onlineResolution = /--(?:index|default-index|find-links)\b/u.test(text);
+    return { hasUvx, offline, version: pinMatch === null ? undefined : pinMatch[1], onlineResolution };
+}
+
+/** True when the uv cache already contains the exact packaged godot-ai version. */
+async function hasCachedGodotAi(version, cfg, io) {
+    const target = `godot_ai-${version}.dist-info`;
+    for (const root of uvCacheRoots(cfg)) {
+        const archive = join(root, "archive-v0");
+        let entries;
+        try { entries = await io.readdir(archive, { withFileTypes: true }); } catch { continue; }
+        for (const entry of entries) {
+            if (!entry || entry.isDirectory?.() === false) continue;
+            const base = join(archive, String(entry.name));
+            for (const candidate of [base, join(base, "Lib", "site-packages")]) {
+                try {
+                    const names = await io.readdir(candidate);
+                    if (Array.isArray(names) && names.includes(target)) return true;
+                } catch { /* try next layout */ }
+            }
+        }
+    }
+    return false;
+}
+
+async function inspectMcpStartupPolicy(cfg, injection, io) {
+    if (injection?.state !== "injected" || typeof injection.blockText !== "string") {
+        return { applicable: false, ok: true, needsOffline: false, cached: false, detail: "MCP injection row is not available for startup policy inspection" };
+    }
+    const info = mcpUvLaunchInfo(injection.blockText);
+    if (!info.hasUvx) return { applicable: false, ok: true, needsOffline: false, cached: false, detail: "mcp-godot-ai does not launch through uvx" };
+    if (info.offline) return { applicable: true, ok: true, needsOffline: false, cached: true, version: info.version, detail: "mcp-godot-ai uvx args already include --offline" };
+    if (!info.onlineResolution || info.version === undefined) {
+        return { applicable: true, ok: true, needsOffline: false, cached: false, version: info.version, detail: "mcp-godot-ai uvx launch has no pinned online resolution" };
+    }
+    const cached = await hasCachedGodotAi(info.version, cfg, io);
+    if (cached) {
+        return { applicable: true, ok: false, needsOffline: true, cached: true, version: info.version, detail: `mcp-godot-ai launches uvx online without --offline (godot-ai==${info.version}); cached package is available — repair adds --offline so startup does not depend on PyPI` };
+    }
+    return { applicable: true, ok: false, needsOffline: true, cached: false, version: info.version, detail: `mcp-godot-ai launches uvx online without --offline (godot-ai==${info.version}); no cached godot-ai ${info.version} package found — check network/proxy access to PyPI or warm the uv cache` };
+}
+
+async function repairMcpOffline(cfg, io, injection) {
+    try {
+        const text = await io.readFile(injection.path, "utf8");
+        const eol = text.includes("\r\n") ? "\r\n" : "\n";
+        const lines = text.split(/\r?\n/u);
+        const block = findPatchEntries(text, injection.entryId).find((entry) => entry.nested && entryHasConfig(entry.blockText));
+        if (block === undefined) return { ok: false, changed: false, detail: "mcp-godot-ai injected block disappeared before offline repair" };
+        let changed = false;
+        for (let i = block.start; i < block.end; i += 1) {
+            if (!/\buvx(?:\.exe)?\b/iu.test(lines[i]) || /--offline\b/u.test(lines[i])) continue;
+            const token = /("(?:[^"\\]|\\.)*uvx(?:\.exe)?")(\s*,)/iu;
+            if (!token.test(lines[i])) continue;
+            lines[i] = lines[i].replace(token, '$1$2 "--offline",');
+            changed = true;
+            break;
+        }
+        if (!changed) return { ok: false, changed: false, detail: "could not locate the uvx executable token in mcp-godot-ai args" };
+        await io.writeFile(injection.path, lines.join(eol), "utf8");
+        return { ok: true, changed: true, detail: `added --offline to mcp-godot-ai uvx args for cached godot-ai==${mcpUvLaunchInfo(injection.blockText).version ?? "?"}; restart DSH to relaunch the MCP server from cache` };
+    } catch (error) {
+        return { ok: false, changed: false, detail: `failed to add --offline to ${injection.path}: ${errorMessage(error)}` };
+    }
 }
 
 async function inspectMcpInjection(cfg, io) {
@@ -649,7 +743,7 @@ export function createGodotTroubleshootTool(probe, options = {}) {
     return {
         name: GODOT_TROUBLESHOOT_TOOL_NAME,
         description:
-            "Diagnose and try to recover the Godot editor MCP channel: reset the held MCP session, refresh the transport capability, rediscover the port, re-probe, and (unless launch=false) start the configured or discovered Godot editor when the channel stays down. Also detects missing dependencies (no Godot executable, Godot AI addon not enabled, missing DSH mcp-godot-ai injection / tool surface), distinguishes the real editor process from the MCP session (including editor_starting), repairs the addon configuration and an inserted mcp-godot-ai tool-surface entry (via Godot AI client_manage configure deepseek_harness when the entry is missing), and scans the filesystem for the newest Godot executable.",
+            "Diagnose and try to recover the Godot editor MCP channel: reset the held MCP session, refresh the transport capability, rediscover the port, re-probe, and (unless launch=false) start the configured or discovered Godot editor when the channel stays down. Also detects missing dependencies (no Godot executable, Godot AI addon not enabled, missing DSH mcp-godot-ai injection / tool surface), uvx-based mcp-godot-ai launches that resolve online without --offline when the cached package exists (repair adds --offline), distinguishes the real editor process from the MCP session (including editor_starting), repairs the addon configuration and an inserted mcp-godot-ai tool-surface entry (via Godot AI client_manage configure deepseek_harness when the entry is missing), and scans the filesystem for the newest Godot executable.",
         parameters: {
             type: "object",
             additionalProperties: false,
@@ -717,6 +811,7 @@ export function createGodotTroubleshootTool(probe, options = {}) {
             const backendReachable = snapshot?.backend?.reachable === true;
             let addon = await detectAddon(root, readFileImpl, readdirImpl);
             let injection = await inspectMcpInjection(cfg, io);
+            let startupPolicy = await inspectMcpStartupPolicy(cfg, injection, io);
             if (argv.repair !== false) {
                 if (!addon.enabled && root !== undefined) {
                     if (editorProcessRunning && !editorSessionActive) {
@@ -734,7 +829,18 @@ export function createGodotTroubleshootTool(probe, options = {}) {
                 if (injection.state !== "injected") {
                     const repaired = await repairMcpInjection(cfg, io, probe);
                     recovery.push({ step: "repair_mcp_injection", ok: repaired.ok, detail: repaired.detail });
-                    if (repaired.changed) injection = await inspectMcpInjection(cfg, io);
+                    if (repaired.changed) {
+                        injection = await inspectMcpInjection(cfg, io);
+                        startupPolicy = await inspectMcpStartupPolicy(cfg, injection, io);
+                    }
+                }
+                if (!mcpConnected && startupPolicy.needsOffline && startupPolicy.cached && injection.state === "injected") {
+                    const repaired = await repairMcpOffline(cfg, io, injection);
+                    recovery.push({ step: "repair_mcp_offline", ok: repaired.ok, detail: repaired.detail });
+                    if (repaired.changed) {
+                        injection = await inspectMcpInjection(cfg, io);
+                        startupPolicy = await inspectMcpStartupPolicy(cfg, injection, io);
+                    }
                 }
             }
             const editorStarting =
@@ -759,6 +865,13 @@ export function createGodotTroubleshootTool(probe, options = {}) {
                 ok: injected,
                 detail: injected ? injection.detail : `${injection.detail}${portSource === "config" ? " (plugin port pin does not replace host injection)" : ""}`,
             });
+            if (startupPolicy.applicable) {
+                checks.push({
+                    id: "mcp_startup",
+                    ok: startupPolicy.ok || mcpConnected,
+                    detail: mcpConnected && startupPolicy.needsOffline ? `${startupPolicy.detail} (current MCP channel is up)` : startupPolicy.detail,
+                });
+            }
             checks.push({
                 id: "godot_ai_addon",
                 ok: addon.enabled,
@@ -811,7 +924,7 @@ export function createGodotTroubleshootTool(probe, options = {}) {
                     detail: launched.launched === true ? `pid=${launched.pid ?? "?"}` : launched.error,
                 });
             }
-            const missing = checks.filter((check) => !check.ok && ["godot_executable", "dsh_mcp_config", "godot_ai_addon"].includes(check.id)).map((check) => check.id);
+            const missing = checks.filter((check) => !check.ok && ["godot_executable", "dsh_mcp_config", "godot_ai_addon", "mcp_startup"].includes(check.id)).map((check) => check.id);
             let status;
             if (editorSessionActive) status = initiallyDown ? "recovered" : "healthy";
             else if (editorStarting) status = "editor_starting";

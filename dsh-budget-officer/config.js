@@ -1,4 +1,4 @@
-import { normalizeFundingPlans, hasHalfCalibration, fundingPlanScheduleError } from './funding.js';
+import { normalizeFundingPlans, hasHalfCalibration, fundingPlanScheduleError, fundingPlanProbeModelsError } from './funding.js';
 import { createConfigStore, resolveHomeDir, resolveProfileDir, configFileFor, readJsonFile, writeAtomicJson } from './lib/officer-kit/index.js';
 
 export const CONFIG_KEYS = ['enabled','displayCurrency','cnyPerUsd','refreshIntervalSec','conversionPolicy','weightedPriceCnyPerMillion','weightedRatios','watchedPlugins','enableModelsDev','pricingCacheTtlMs','pricingFetchTimeoutMs','crossCheckDeltaPct','providerAliases','fundingPlans','probe','patchesEnabled','syncEnabled','syncIntervalSec','syncConflictWindowMs','syncConflictPriority','syncToBudgetWatch','syncToBudgetGuard','syncLocalHost','guardPriceAssist','guardPriceAssistIntervalSec','guardPriceAssistMaxModels','guardPriceAssistProviderHints'];
@@ -158,6 +158,8 @@ export function validateField(key, value) {
                 if (hasHalfCalibration(raw)) return { ok: false, error: 'quotaTotal and quotaValueCny must be filled together (half calibration is rejected)' };
                 const scheduleError = fundingPlanScheduleError(raw);
                 if (scheduleError) return { ok: false, error: 'funding plan invalid schedule: ' + scheduleError };
+                const probeModelsError = fundingPlanProbeModelsError(raw);
+                if (probeModelsError) return { ok: false, error: 'funding plan invalid probeModels: ' + probeModelsError };
                 if (raw && typeof raw === 'object') {
                     if (raw.refreshHour !== undefined && raw.refreshHour !== null && raw.refreshHour !== '' && (!Number.isFinite(Number(raw.refreshHour)) || Number(raw.refreshHour) < 0 || Number(raw.refreshHour) >= 24)) return { ok: false, error: 'refreshHour must be a number from 0 to under 24' };
                     if (raw.refreshAnchorDay !== undefined && raw.refreshAnchorDay !== null && raw.refreshAnchorDay !== '' && ((typeof raw.refreshAnchorDay !== 'number' && typeof raw.refreshAnchorDay !== 'string') || !Number.isFinite(Number(raw.refreshAnchorDay)) || !Number.isInteger(Number(raw.refreshAnchorDay)) || Number(raw.refreshAnchorDay) < 1 || Number(raw.refreshAnchorDay) > 31)) return { ok: false, error: 'refreshAnchorDay must be an integer from 1 to 31' };
@@ -232,6 +234,6 @@ const CONFIG_META = {
     pricingFetchTimeoutMs: { range: '1000..120000 整数毫秒', effect: '挂牌定价拉取超时' },
     crossCheckDeltaPct: { range: '0.1..1000', effect: '账本与挂牌估算偏差核验阈值百分比' },
     providerAliases: { range: '字符串映射对象', effect: '供应商别名到规范名的精确映射（禁止自环与链式映射）' },
-    fundingPlans: { range: '套餐对象数组（可选 refreshDays > 0 固定刷新间隔，或 refreshAnchorDay 1..31 月历刷新日；可选 refreshHour 0..23）', effect: '资金核销套餐卡牌' },
+    fundingPlans: { range: '套餐对象数组（可选 refreshDays > 0 固定刷新间隔，或 refreshAnchorDay 1..31 月历刷新日；可选 refreshHour 0..23；可选 discountFactor 或 segments，配可选 modelDiscountFactors 绝对因子、modelMultipliers 相对默认因子的倍率与 probeModels 逐模型标定映射）', effect: '资金核销套餐卡牌' },
     probe: { range: '探测配置对象', effect: '手动探测标定的时限、阈值与 CLI 名称' },
 };

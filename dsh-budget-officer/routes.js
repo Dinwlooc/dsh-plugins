@@ -603,43 +603,93 @@ export function createDashboardActions({ state, envProvider, serviceProbe, probe
                 return { ok: false, code: 'no-plan', message: record.message, history: viewHistory() };
             }
             record.planName = plan.name; record.provider = requestedProvider || '';
+            const payloadModels = payload.models && typeof payload.models === 'object' && !Array.isArray(payload.models) ? payload.models : null;
+            const planProbeModels = plan.probeModels && typeof plan.probeModels === 'object' && !Array.isArray(plan.probeModels) ? plan.probeModels : null;
+            const configuredTargets = payloadModels || planProbeModels;
+            const discountMode = Boolean(configuredTargets && Object.keys(configuredTargets).length > 0);
+            const targets = discountMode
+                ? Object.entries(configuredTargets).map(([prefix, modelId]) => ({ prefix: String(prefix || '').trim().toLowerCase(), modelId: String(modelId || '').trim() }))
+                : [{ prefix: '*', modelId: '' }];
+            if (discountMode) {
+                if (targets.some((target) => !target.prefix || !target.modelId)) {
+                    record.code = 'bad-targets'; record.message = '标定模型映射不完整：每个条目都要有模型前缀（或 *）与非空 CLI 模型 id。';
+                    return { ok: false, code: record.code, message: record.message, history: viewHistory() };
+                }
+                if (targets.some((target) => target.prefix === '*') && Array.isArray(plan.segments) && plan.segments.length > 0) {
+                    record.code = 'segments-conflict'; record.message = '这个套餐使用分段折扣，不能把 * 写入单段默认折扣因子；请改成具体的模型前缀。';
+                    return { ok: false, code: record.code, message: record.message, history: viewHistory() };
+                }
+                if (!targets.some((target) => target.prefix === '*') && plan.discountFactor === undefined && !(Array.isArray(plan.segments) && plan.segments.length > 0)) {
+                    record.code = 'no-default-factor'; record.message = '按模型标定需要先有默认折扣因子或分段折扣，请先给出默认折扣因子或加入 * 目标。';
+                    return { ok: false, code: record.code, message: record.message, history: viewHistory() };
+                }
+            }
             const today = localDateKey(new Date());
             const usedToday = probeHistory.filter((item) => (item.day || localDateKey(item.at)) === today && item.sent === true).length;
-            if (usedToday >= probeCfg.dailyLimit) {
-                record.code = 'daily-limit'; record.message = '今天已经探测 ' + usedToday + ' 次，达到每日上限（' + probeCfg.dailyLimit + ' 次），明天再试或手动填写标定。';
+            const needed = discountMode ? targets.length : 1;
+            if (usedToday + needed > probeCfg.dailyLimit) {
+                record.code = 'daily-limit'; record.message = '今天已经探测 ' + usedToday + ' 次，本次需要 ' + needed + ' 次，超过每日上限（' + probeCfg.dailyLimit + ' 次），明天再试或手动填写标定。';
                 return { ok: false, code: 'daily-limit', message: record.message, history: viewHistory() };
             }
             const overrides = probeOptions && typeof probeOptions === 'object' ? probeOptions : {};
-            const result = await runProbe({
-                config: state.config, env, plan, provider: requestedProvider || undefined,
-                adapters: overrides.adapters, runCommand: overrides.runCommand, sleep: overrides.sleep, now: overrides.now,
-                ledgerSnapshot: overrides.ledgerSnapshot || (async () => readLedgerCny(env, state.config.cnyPerUsd)),
-                priceOf: overrides.priceOf || (async (usage, adapter) => {
-                    try {
-                        const catalog = await loadPriceCatalog({ env, config: state.config, allowFetch: state.config.enableModelsDev === true });
-                        const providerHint = adapter && adapter.id === 'antigravity' ? 'google' : String((plan.providerPrefixes || [])[0] || (adapter && adapter.id) || '');
-                        const match = matchModel(providerHint, usage.model || '', catalog.entries || []);
-                        if (!match) return null;
-                        const estimate = estimateCostFromMatch(usage.tokens || {}, match, state.config);
-                        return estimate && Number.isFinite(Number(estimate.cny)) ? Number(estimate.cny) : null;
-                    } catch { return null; }
-                }),
+            const priceOf = overrides.priceOf || (async (usage, adapter) => {
+                try {
+                    const catalog = await loadPriceCatalog({ env, config: state.config, allowFetch: state.config.enableModelsDev === true });
+                    const providerHint = adapter && adapter.id === 'antigravity' ? 'google' : String((plan.providerPrefixes || [])[0] || (adapter && adapter.id) || '');
+                    const match = matchModel(providerHint, usage.model || '', catalog.entries || []);
+                    if (!match) return null;
+                    const estimate = estimateCostFromMatch(usage.tokens || {}, match, state.config);
+                    return estimate && Number.isFinite(Number(estimate.cny)) ? Number(estimate.cny) : null;
+                } catch { return null; }
             });
-            record.sent = Boolean(result && result.sent === true);
-            if (!result || !result.ok) {
-                record.code = (result && result.code) || 'failed';
-                record.message = (result && result.message) || '探测失败';
-                return { ok: false, ...result, message: record.message, history: viewHistory() };
+            const results = [];
+            for (const target of targets) {
+                const result = await runProbe({
+                    config: state.config, env, plan, provider: requestedProvider || undefined, model: target.modelId || undefined,
+                    adapters: overrides.adapters, runCommand: overrides.runCommand, sleep: overrides.sleep, now: overrides.now,
+                    ledgerSnapshot: overrides.ledgerSnapshot || (async () => readLedgerCny(env, state.config.cnyPerUsd)),
+                    priceOf,
+                });
+                record.sent = record.sent || Boolean(result && result.sent === true);
+                if (!result || !result.ok) {
+                    record.code = (result && result.code) || 'failed';
+                    record.message = (target.modelId ? '[' + target.modelId + '] ' : '') + ((result && result.message) || '探测失败');
+                    return { ok: false, ...result, message: record.message, history: viewHistory() };
+                }
+                results.push({ ...result, targetPrefix: target.prefix });
             }
-            const nextPlans = plans.map((item) => item.name === plan.name ? { ...item, quotaTotal: result.quotaTotal, quotaValueCny: result.quotaValueCny } : item);
+            let nextPlans;
+            if (discountMode) {
+                const updated = { ...plan };
+                for (const result of results) {
+                    if (!(Number(result.discountFactor) > 0 && Number(result.discountFactor) <= 1)) {
+                        record.code = 'bad-factor'; record.message = '标定得到的折扣因子无效：' + String(result.discountFactor);
+                        return { ok: false, code: record.code, message: record.message, history: viewHistory() };
+                    }
+                    if (result.targetPrefix === '*') updated.discountFactor = result.discountFactor;
+                    else updated.modelDiscountFactors = { ...(updated.modelDiscountFactors && typeof updated.modelDiscountFactors === 'object' ? updated.modelDiscountFactors : {}), [result.targetPrefix]: result.discountFactor };
+                }
+                delete updated.quotaTotal;
+                delete updated.quotaValueCny;
+                nextPlans = plans.map((item) => item.name === plan.name ? updated : item);
+            } else {
+                const primary = results[0];
+                nextPlans = plans.map((item) => item.name === plan.name ? { ...item, quotaTotal: primary.quotaTotal, quotaValueCny: primary.quotaValueCny } : item);
+            }
             const saved = state.set('fundingPlans', nextPlans);
             if (!saved || saved.ok === false) {
                 record.code = 'save-failed'; record.message = '标定算出来了但保存失败：' + String((saved && saved.error) || '');
                 return { ok: false, code: 'save-failed', message: record.message, history: viewHistory() };
             }
-            record.ok = true; record.code = 'ok'; record.provider = result.provider; record.bucket = result.bucket;
-            record.deltaUsed = result.deltaUsed; record.costCny = result.costCny; record.costSource = result.costSource; record.windowValueCny = result.windowValueCny;
-            return { ...result, ok: true, message: result.message + ' 核销金额会按新的标定重新计算。', history: viewHistory() };
+            const primary = results[0];
+            record.ok = true; record.code = 'ok'; record.provider = primary.provider; record.bucket = primary.bucket;
+            record.deltaUsed = primary.deltaUsed; record.costCny = primary.costCny; record.costSource = primary.costSource; record.windowValueCny = primary.windowValueCny;
+            if (discountMode) {
+                record.models = results.map((result) => ({ prefix: result.targetPrefix, model: result.model, windowValueCny: result.windowValueCny, discountFactor: result.discountFactor }));
+                const summary = results.map((result) => (result.targetPrefix === '*' ? '默认' : result.targetPrefix) + ' = ' + Number(result.discountFactor).toFixed(8)).join('，');
+                return { ...primary, ok: true, models: record.models, message: '标定完成：' + summary + '；核销金额会按新的标定重新计算。', history: viewHistory() };
+            }
+            return { ...primary, ok: true, message: primary.message + ' 核销金额会按新的标定重新计算。', history: viewHistory() };
         } catch (error) {
             record.code = 'failed'; record.message = String(error && error.message ? error.message : error);
             return { ok: false, code: 'failed', message: '探测失败：' + record.message, history: viewHistory() };

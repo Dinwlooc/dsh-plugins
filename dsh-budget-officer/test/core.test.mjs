@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createConfigState, DEFAULTS, validateField } from '../config.js';
 import { convertBudget } from '../convert.js';
 import { listSchemes, previewScheme, applyScheme } from '../schemes.js';
@@ -11,6 +12,8 @@ import { syncOnce, resolveMaster, classifyWatchGrant, guardFingerprint } from '.
 import { writeCachedCatalog } from '../pricing.js';
 import { resolveGuardModelPrice, runPriceAssist, readPriceAssistLedger } from '../price_assist.mjs';
 import { createHarness, printResult } from './harness.mjs';
+import { computeFundingAmortization, fundingPlanScheduleError, normalizeFundingPlans } from '../funding.js';
+import { runProbe } from '../probe.js';
 
 export async function runCoreFixtures() {
     const { check, summary } = createHarness('core');
@@ -189,6 +192,76 @@ export async function runCoreFixtures() {
         fs.writeFileSync(path.join(paHome, 'budget-guard', 'snapshots.1.json'), JSON.stringify({ version: 2, savedAt: 2000, sessions: { sp: { sessionId: 'sp', unknownModels: { 'gemini-4-neon': 1 }, cost: 0, shadowCost: 0, totalTokens: 0 } } }));
         const offPa = await runPriceAssist({ env: paEnv, home: paHome, config: { ...paCfg, guardPriceAssist: false }, writePrices: async () => { throw new Error('disabled'); }, now: 7000 });
         check('price assist config switch disables writes and validation covers new keys', offPa.enabled === false && validateField('guardPriceAssist', true).ok === true && validateField('guardPriceAssistIntervalSec', 9).ok === false && validateField('guardPriceAssistIntervalSec', 10).ok === true && validateField('guardPriceAssistMaxModels', 0).ok === false && validateField('guardPriceAssistProviderHints', { deepseek: 'deepseek' }).ok === true && validateField('guardPriceAssistProviderHints', { '': 'x' }).ok === false && validateField('guardPriceAssistProviderHints', ['deepseek']).ok === false);
+        // funding: per-model discountFactor overrides scale one model differently from the default factor
+        const modelRatePlan = {
+            name: 'fixture-plan', price: 100, currency: 'USD', startAt: '2026-01-01', endAt: '2026-12-31', cycleDays: 365, refreshDays: 7,
+            discountFactor: 0.04, modelDiscountFactors: { 'model-b': 0.12 },
+            providerPrefixes: ['fixture-provider'], modelPrefixes: [], shared: true,
+        };
+        const modelRateEvents = [
+            { id: 'ev-a', day: '2026-01-10', provider: 'fixture-provider', model: 'model-a', costCny: 10 },
+            { id: 'ev-b', day: '2026-01-10', provider: 'fixture-provider', model: 'model-b', costCny: 10 },
+        ];
+        const fundingModelRates = computeFundingAmortization({ plans: [modelRatePlan], cnyPerUsd: 7.2, today: '2026-01-10', events: modelRateEvents, horizonDays: 365 });
+        const carbonExpected = 10 * 0.12;
+        const otherExpected = 10 * 0.04;
+        const fr = fundingModelRates.plans[0];
+        const carbonBucket = fundingModelRates.days['2026-01-10'];
+        const carbonModel = carbonBucket && carbonBucket.amortizedModels.find((m) => m.model === 'model-b');
+        const neonModel = carbonBucket && carbonBucket.amortizedModels.find((m) => m.model === 'model-a');
+        check('funding modelDiscountFactors scales matched models by override and others by default', fr && fr.usedPctSources.includes('discount-rate') && Math.abs(fr.selfAmortizedCny - (carbonExpected + otherExpected)) < 1e-6 && carbonModel && Math.abs(carbonModel.costCny - carbonExpected) < 1e-6 && neonModel && Math.abs(neonModel.costCny - otherExpected) < 1e-6 && fr.modelDiscountFactors && fr.modelDiscountFactors['model-b'] === 0.12, JSON.stringify({ summary: fr && { self: fr.selfAmortizedCny, sources: fr.usedPctSources, mdf: fr.modelDiscountFactors }, carbonModel, neonModel }));
+        check('funding modelDiscountFactors validates shape, factor range and default factor', fundingPlanScheduleError({ discountFactor: 0.1, modelDiscountFactors: { X: 1.5 } }).length > 0 && fundingPlanScheduleError({ discountFactor: 0.1, modelDiscountFactors: [] }).length > 0 && fundingPlanScheduleError({ modelDiscountFactors: { x: 0.1 } }).length > 0 && fundingPlanScheduleError({ discountFactor: 0.1, modelDiscountFactors: { 'Model-B': 0.2 } }) === '' && normalizeFundingPlans([{ ...modelRatePlan, modelDiscountFactors: { 'Model-B': 0.2 } }])[0].modelDiscountFactors['model-b'] === 0.2 && validateField('fundingPlans', [modelRatePlan]).ok === true && validateField('fundingPlans', [{ ...modelRatePlan, modelDiscountFactors: { 'model-b': 2 } }]).ok === false);
+        // funding: relative quota multiplier scales the default factor; absolute override wins
+        const modelMultPlan = { ...modelRatePlan, modelMultipliers: { 'model-b': 3 } };
+        delete modelMultPlan.modelDiscountFactors;
+        const fundingModelMults = computeFundingAmortization({ plans: [modelMultPlan], cnyPerUsd: 7.2, today: '2026-01-10', events: modelRateEvents, horizonDays: 365 });
+        const fmr = fundingModelMults.plans[0];
+        const fmrBucket = fundingModelMults.days['2026-01-10'];
+        const fmrCarbon = fmrBucket && fmrBucket.amortizedModels.find((m) => m.model === 'model-b');
+        const fmrNeon = fmrBucket && fmrBucket.amortizedModels.find((m) => m.model === 'model-a');
+        const expectedCarbonMult = 10 * 0.04 * 3;
+        check('funding modelMultipliers scale default factor for matched models', fmr && fmr.usedPctSources.includes('discount-rate') && Math.abs(fmr.selfAmortizedCny - (expectedCarbonMult + otherExpected)) < 1e-6 && fmrCarbon && Math.abs(fmrCarbon.costCny - expectedCarbonMult) < 1e-6 && fmrNeon && Math.abs(fmrNeon.costCny - otherExpected) < 1e-6 && fmr.modelMultipliers && fmr.modelMultipliers['model-b'] === 3, JSON.stringify({ summary: fmr && { self: fmr.selfAmortizedCny, mm: fmr.modelMultipliers }, fmrCarbon, fmrNeon }));
+        const bothPlan = { ...modelRatePlan, modelMultipliers: { 'model-b': 3 } };
+        const bothFunding = computeFundingAmortization({ plans: [bothPlan], cnyPerUsd: 7.2, today: '2026-01-10', events: modelRateEvents, horizonDays: 365 });
+        const bothCarbon = bothFunding.days['2026-01-10'].amortizedModels.find((m) => m.model === 'model-b');
+        check('funding modelMultipliers validate values and default requirement, absolute factor wins', fundingPlanScheduleError({ discountFactor: 0.1, modelMultipliers: { X: 0 } }).length > 0 && fundingPlanScheduleError({ discountFactor: 0.1, modelMultipliers: { x: -2 } }).length > 0 && fundingPlanScheduleError({ discountFactor: 0.1, modelMultipliers: [] }).length > 0 && fundingPlanScheduleError({ modelMultipliers: { x: 3 } }).length > 0 && fundingPlanScheduleError({ discountFactor: 0.1, modelMultipliers: { 'Model-B': 3 } }) === '' && normalizeFundingPlans([{ ...modelMultPlan, modelMultipliers: { 'Model-B': 3 } }])[0].modelMultipliers['model-b'] === 3 && validateField('fundingPlans', [modelMultPlan]).ok === true && bothCarbon && Math.abs(bothCarbon.costCny - carbonExpected) < 1e-6);
+        // probe: per-model discount-factor calibration (generic adapter model override)
+        const probeCfg = { ...DEFAULTS, probe: { ...DEFAULTS.probe, refreshWaitMs: 0, minimalPrompt: 'Reply OK only.' } };
+        const probePlan = { ...modelRatePlan, providerPrefixes: ['mock-provider'], modelPrefixes: [], windowUsedPct: {} };
+        delete probePlan.discountFactor;
+        delete probePlan.modelDiscountFactors;
+        const probeDeltas = [0.001, 0.002];
+        let probeRemaining = 0.5; let probeDeltaIndex = 0; const probeSeenModels = [];
+        const mockProbeAdapter = {
+            id: 'mock-provider', cli: 'mock', model: 'model-a-low', supportsModel: true,
+            detect: async () => ({ ok: true }),
+            snapshot: async () => ({ ok: true, buckets: [{ name: '7d', remainingFraction: probeRemaining, resetTime: 'r1' }] }),
+            sendMinimal: async (ctx) => { probeSeenModels.push(ctx.model); probeRemaining -= probeDeltas[probeDeltaIndex++]; return { ok: true, stdout: '', usage: { model: ctx.model, tokens: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, costCny: null } }; },
+        };
+        const runMockProbe = (model, adapters = [mockProbeAdapter]) => runProbe({ config: probeCfg, plan: probePlan, provider: 'mock-provider', adapters, model, sleep: async () => {}, now: () => new Date('2026-01-10T00:00:00Z'), priceOf: async () => 1 });
+        const pp1 = await runMockProbe('model-a-low');
+        const pp2 = await runMockProbe('model-b-low');
+        const pp3 = await runMockProbe('model-b-low', [{ ...mockProbeAdapter, supportsModel: false }]);
+        const probeAlloc = 100 * 7.2 * 7 / 365;
+        check('probe derives per-model discountFactor and honors model override', pp1.ok === true && pp2.ok === true && probeSeenModels.join(',') === 'model-a-low,model-b-low' && Math.abs(pp1.windowValueCny - 1000) < 1e-6 && Math.abs(pp1.discountFactor - probeAlloc / 1000) < 1e-9 && Math.abs(pp2.windowValueCny - 500) < 1e-6 && Math.abs(pp2.discountFactor - probeAlloc / 500) < 1e-9 && pp1.model === 'model-a-low' && pp2.model === 'model-b-low' && pp3.ok === false && pp3.code === 'model-override-unsupported', JSON.stringify({ pp1: { ok: pp1.ok, w: pp1.windowValueCny, f: pp1.discountFactor, m: pp1.model }, pp2: { ok: pp2.ok, w: pp2.windowValueCny, f: pp2.discountFactor, m: pp2.model }, pp3: { ok: pp3.ok, code: pp3.code }, probeSeenModels }));
+        check('funding probeModels normalization and validation are generic', validateField('fundingPlans', [{ ...modelRatePlan, probeModels: { '*': 'model-a-low', 'Model-B': 'model-b-low' } }]).ok === true && validateField('fundingPlans', [{ ...modelRatePlan, probeModels: { '*': 1 } }]).ok === false && validateField('fundingPlans', [{ ...modelRatePlan, probeModels: [] }]).ok === false && normalizeFundingPlans([{ ...modelRatePlan, probeModels: { '*': 'model-a-low', 'Model-B': 'model-b-low' } }])[0].probeModels['model-b'] === 'model-b-low');
+        // client: structured funding card rows roundtrip without JSON from the user
+        const clientCode = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+        let clientFactory = null;
+        const clientSandbox = { window: { __ModuleLoader__: { load: (def) => { clientFactory = def.factory; } }, addEventListener() {}, removeEventListener() {}, location: { href: 'http://localhost/' }, setTimeout, clearTimeout, setInterval, clearInterval }, document: { createElement: () => ({ style: {} }), head: { appendChild() {} }, getElementById: () => null, addEventListener() {} }, console, setTimeout, clearTimeout, setInterval, clearInterval, Promise, URL, URLSearchParams };
+        clientSandbox.globalThis = clientSandbox;
+        vm.createContext(clientSandbox);
+        vm.runInContext(clientCode, clientSandbox);
+        const clientExports = clientFactory((name) => { if (name === 'react') return { createElement: () => null, useState: (value) => [value, () => {}], useEffect: () => {}, useCallback: (fn) => fn, useMemo: (fn) => fn(), useRef: (value) => ({ current: value }) }; throw new Error('unexpected require ' + name); });
+        const clientInternals = clientExports.__internals;
+        const clientPlan = { ...modelRatePlan, modelMultipliers: { 'model-b': 3 }, probeModels: { '*': 'model-a-low', 'model-b': 'model-b-low' } };
+        const clientCards = clientInternals.fundingPlansToCards([clientPlan]);
+        const clientBack = clientInternals.fundingCardsToPlans(clientCards, (key) => key)[0];
+        let clientBadThrown = false;
+        try { clientInternals.fundingCardsToPlans([{ ...clientInternals.emptyFundingCard(), name: 'x', price: '1', startAt: '2026-01-01', modelFactorRows: [{ prefix: '*', factor: '0.5' }] }], (key) => key); } catch { clientBadThrown = true; }
+        let clientBadMultiplierThrown = false;
+        try { clientInternals.fundingCardsToPlans([{ ...clientInternals.emptyFundingCard(), name: 'x', price: '1', startAt: '2026-01-01', modelMultiplierRows: [{ prefix: 'model-b', multiplier: '-3' }] }], (key) => key); } catch { clientBadMultiplierThrown = true; }
+        check('client funding cards roundtrip model rows without raw JSON', clientCards[0].probeModelRows.length === 2 && clientCards[0].modelFactorRows.length === 1 && clientCards[0].modelMultiplierRows.length === 1 && clientBack.discountFactor === 0.04 && clientBack.modelDiscountFactors['model-b'] === 0.12 && clientBack.modelMultipliers['model-b'] === 3 && clientBack.probeModels['*'] === 'model-a-low' && clientBack.probeModels['model-b'] === 'model-b-low' && clientBadThrown === true && clientBadMultiplierThrown === true, JSON.stringify({ rows: clientCards[0].probeModelRows, multipliers: clientCards[0].modelMultiplierRows, back: { factor: clientBack.discountFactor, mdf: clientBack.modelDiscountFactors, mm: clientBack.modelMultipliers, pm: clientBack.probeModels }, clientBadThrown, clientBadMultiplierThrown }));
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }

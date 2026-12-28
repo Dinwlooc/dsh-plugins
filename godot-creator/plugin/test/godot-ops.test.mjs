@@ -266,6 +266,38 @@ try {
     const incompleteCheck = incomplete.checks.find((c) => c.id === "dsh_mcp_config");
     check("nested injection without config is detected incomplete", incompleteCheck?.ok === false && /no complete config/u.test(incompleteCheck.detail), incompleteCheck?.detail);
 
+    // --- uvx offline/startup policy detection and repair ---
+    const offlineArgs = '        args: ["C:\\\\uvx.exe", "--isolated", "--index", "https://pypi.org/simple", "--from", "godot-ai==4.6.2", "godot-ai", "attach", "--port", "8001", "--ws-port", "8002"]';
+    const makeOfflineHome = (name, argsLine) => {
+        const dir = join(tmp, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "cordis.patch.yml"), ["- insert:", "    - id: mcp-godot-ai", "      name: '@deepseek-ai/dsh-mcp-client'", "      config:", "        serverName: godot-ai", "        transport: stdio", "        command: \"uvx.exe\"", argsLine].join("\n") + "\n", "utf8");
+        return dir;
+    };
+    const offlineHome = makeOfflineHome("offline-dsh", offlineArgs);
+    const offlineCache = join(tmp, "uv-cache");
+    mkdirSync(join(offlineCache, "archive-v0", "hash1", "Lib", "site-packages", "godot_ai-4.6.2.dist-info"), { recursive: true });
+    const offlineConfig = { godotExe: newEditor, godotScanRoots: [scanRoot], dshHome: offlineHome, uvCacheDirs: [offlineCache] };
+    const offlineDiagTool = createGodotTroubleshootTool(downProbe, { config: offlineConfig, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const offlineDiag = await offlineDiagTool.execute({ launch: false, repair: false });
+    const offlineCheck = offlineDiag.checks.find((c) => c.id === "mcp_startup");
+    check("uvx online args without --offline are detected when a cached package exists", offlineCheck?.ok === false && /cached package is available/u.test(offlineCheck.detail) && offlineDiag.missing.includes("mcp_startup"), offlineCheck?.detail);
+    check("diagnose-only leaves the MCP config unchanged", !readFileSync(join(offlineHome, "cordis.patch.yml"), "utf8").includes("--offline"));
+    const offlineRepairTool = createGodotTroubleshootTool(downProbe, { config: offlineConfig, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const offlineRepaired = await offlineRepairTool.execute({ launch: false });
+    const offlineStep = offlineRepaired.recovery.find((s) => s.step === "repair_mcp_offline");
+    const offlineRewritten = readFileSync(join(offlineHome, "cordis.patch.yml"), "utf8");
+    check("repair adds --offline after the uvx executable and clears the check", offlineStep?.ok === true && /"--offline", "--isolated"/u.test(offlineRewritten) && offlineRepaired.checks.find((c) => c.id === "mcp_startup")?.ok === true, offlineRewritten);
+    const noCacheHome = makeOfflineHome("nocache-dsh", offlineArgs);
+    const noCacheTool = createGodotTroubleshootTool(downProbe, { config: { ...offlineConfig, dshHome: noCacheHome, uvCacheDirs: [join(tmp, "empty-uv-cache")] }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const noCacheRes = await noCacheTool.execute({ launch: false });
+    const noCacheCheck = noCacheRes.checks.find((c) => c.id === "mcp_startup");
+    check("uncached offline repair is refused with a clear network/cache hint", noCacheCheck?.ok === false && /no cached godot-ai 4\.6\.2 package found/u.test(noCacheCheck.detail) && !noCacheRes.recovery.some((s) => s.step === "repair_mcp_offline") && !readFileSync(join(noCacheHome, "cordis.patch.yml"), "utf8").includes("--offline"), noCacheCheck?.detail);
+    const alreadyOfflineHome = makeOfflineHome("already-offline-dsh", offlineArgs.replace('"--isolated"', '"--offline", "--isolated"'));
+    const alreadyOfflineTool = createGodotTroubleshootTool(downProbe, { config: { ...offlineConfig, dshHome: alreadyOfflineHome }, spawn: fakeSpawn(), detectEditorProcess: noProcess, resolveRoot: async () => projectRoot });
+    const alreadyOffline = await alreadyOfflineTool.execute({ launch: false, repair: false });
+    check("uvx args already carrying --offline are reported healthy", alreadyOffline.checks.find((c) => c.id === "mcp_startup")?.ok === true);
+
     // --- editor process vs MCP session distinction ---
     function makeDisabledRoot(name) {
         const dir = join(tmp, name);

@@ -94,6 +94,7 @@ DSH bundle：把 Godot AI 的连接状态做成两个常驻界面件，并向模
 - **文件系统扫描**：扫描根取 `godotScanRoots`（数组或分号分隔字符串）或环境变量 `GODOT_SCAN_ROOTS`；都未配置时取工程根及其上两级目录、用户 Desktop 与 Downloads。只下钻名称以 `Godot` 开头的目录，按 `Godot_vX.Y[.Z]-channel` 版本号排序取最新（stable > rc > beta > alpha），忽略 `.lnk` 等非 `.exe` 文件，并配对同目录的 `_console.exe`。
 - **`godot_launch({force?})`**：用解析到的可执行文件启动 Godot 编辑器；未配置时自动扫描。若选中的可执行文件版本低于扫描到的最新版本，则不带工程参数启动（停在编辑器开始界面，不打开工程文件）；`force=true` 仍打开工程（`--editor --path <项目根>`）。返回 pid、来源、版本、`stale` 与 `openedProject`。启动后观察 `launchVerifyMs`（默认 1500ms）窗口：进程立即退出或异步启动报错时返回 `launched=false`、`exitCode`/`signal` 与错误原因（如被反作弊或安全软件拦截），不再把 spawn 成功当作已是启动成功。
 - **`godot_troubleshoot({repair?, launch?, scan_roots?})`**：检测 Godot 可执行文件、DSH 的 `mcp-godot-ai` 端口配置、Godot AI Addon（`project.godot` 的 `[editor_plugins]`）、MCP 通道与端口占用；默认尝试恢复：清缓存、释放并重置 MCP 会话与退避、重读 capability、重新发现端口、重探；仍不可达且端口未被外部占用、可执行文件存在时（`launch` 未设为 false）启动编辑器。返回 `status`（`healthy`/`recovered`/`launched`/`editor_not_running`/`unrecovered`）、`editorRunning`、`checks`（含 `editor_running`）、`missing`、`recovery` 与扫描结果；MCP 服务应答但无活动编辑器会话时判为 `editor_not_running`；`repair=false` 只诊断不恢复。
+- **MCP 启动解析检查（`mcp_startup`）**：当 `mcp-godot-ai` 通过 `uvx` 启动且参数固定 `godot-ai==<version>` 并带 `--index`/`--default-index`/`--find-links` 在线解析、缺少 `--offline` 时，检查本地 uv 缓存（配置 `uvCacheDirs`、环境 `UV_CACHE_DIR` 或平台默认缓存目录）是否存在对应 `godot_ai-<version>.dist-info`；缓存存在且 MCP 通道不可达时判为失败，默认修复会在 `uvx` 可执行文件参数后插入 `--offline` 并记录 `recovery repair_mcp_offline`（提示重启 DSH 以从缓存重启 MCP 服务器）；无缓存时给出网络/代理或预热缓存提示而不写配置。通道已恢复时该项按通过处理。
 - **停用与注入检出**：`godot_ai_addon` 仅当 `project.godot` 的 `[editor_plugins]` 已启用 Godot AI Addon 且磁盘存在其 `plugin.cfg` 时通过（MCP 服务应答不再掩盖插件停用），修复会把 Addon 条目写入 `project.godot`，并同步恢复 Addon 的 `_mcp_game_helper` 自动加载条目；`dsh_mcp_config` 解析 `$DSH_HOME/cordis.patch.yml`（及 profile patch），要求 `mcp-godot-ai` 条目位于 `- insert:` 下且带完整配置与端口，缺失报未注入，顶层普通行报惰性，修复可把普通行迁移为 insert 行；完全缺失时通过 Godot AI 的 `client_manage`（`op=configure`、`params={client:"deepseek_harness"}`，超时由 `toolSurfaceConfigureTimeoutMs` 控制，默认 90000ms 以覆盖其 85s 上限）自动写入注入并回读校验；调用失败则给出可操作提示。注入格式与 Godot AI 的 `deepseek_harness` / `McpDshStrategy` 一致：`$DSH_HOME/cordis.patch.yml` 顶层列表中的 `- insert:` 行，内含 `id: mcp-godot-ai`、`name: '@deepseek-ai/dsh-mcp-client'` 与 `config`（`serverName`、`transport: stdio`、`command`、`args`，或 `transport: streamable-http` 与 `url`）；顶层普通行在 DSH 中惰性无效。`editor_running` 独立检测真实 Godot 编辑器进程与 MCP 会话：进程在但无会话时状态为 `editor_running_mcp_down`，不修改运行中编辑器的配置，也不重复启动编辑器；进程探测不可用时拒绝盲启动。刚启动且仍在 `editorStartupGraceMs`（默认 15000ms）内的编辑器进程在 MCP 会话建立前报 `editor_starting`，明确等待 Addon 与 MCP 初始化，不误报插件停用。
 
 #### 工具成本量级
@@ -147,6 +148,6 @@ node test/audit.mjs            # 81 passed, 0 failed
 node test/godot-files.test.mjs # RESULT godot-files: pass=41 fail=0
 node test/autotest.mjs         # RESULT autotest: PASS
 node test/settings.mjs         # RESULT settings: PASS
-node test/godot-ops.test.mjs   # RESULT godot-ops: pass=59 fail=0
+node test/godot-ops.test.mjs   # RESULT godot-ops: pass=65 fail=0
 node test/tool-cost.mjs        # 成本量级报告
 ```

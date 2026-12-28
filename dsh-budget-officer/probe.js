@@ -258,10 +258,12 @@ export function createProbeAdapters({ config = {} } = {}) {
             id: 'antigravity',
             cli: probe.antigravityCli,
             model: probe.antigravityModel,
+            supportsModel: true,
             snapshotArgs: ['usage', '--json'],
             smokeArgs: (prompt, ctx) => {
                 const args = ['--print', prompt];
-                if (ctx.probe.antigravityModel) args.push('--model', ctx.probe.antigravityModel);
+                const model = (ctx && ctx.model) || ctx.probe.antigravityModel;
+                if (model) args.push('--model', model);
                 args.push('--output-format', 'json');
                 return args;
             },
@@ -277,7 +279,8 @@ export function createProbeAdapters({ config = {} } = {}) {
                 const result = await ctx.runCommand(this.cli, this.smokeArgs(prompt, ctx), { timeoutMs: ctx.probe.timeoutMs });
                 if (!result || !result.ok) return wrap({}, result, this.cli);
                 const usage = parseProbeUsage(result.stdout);
-                if (usage && !usage.model && this.model) usage.model = this.model;
+                const effectiveModel = (ctx && ctx.model) || this.model;
+                if (usage && !usage.model && effectiveModel) usage.model = effectiveModel;
                 return { ok: true, stdout: result.stdout, usage };
             },
         },
@@ -319,7 +322,9 @@ export async function runProbe(options = {}) {
     const provider = resolveProviderAlias(options.provider || '', config.providerAliases || {}) || resolveProbeProvider(plan, config.providerAliases || {});
     const adapter = adapters.find((item) => item && item.id === provider);
     if (!adapter) return fail('no-adapter', '这个套餐还没有对应的探测适配器，请在套餐的供应商前缀里填写 antigravity 或 qianwen。');
-    const ctx = { config: { ...config, probe }, probe, env: options.env || {}, now, runCommand };
+    const requestedModel = typeof options.model === 'string' ? options.model.trim() : '';
+    if (requestedModel && adapter.supportsModel !== true) return fail('model-override-unsupported', '这个探测适配器不支持指定模型，无法按模型标定。');
+    const ctx = { config: { ...config, probe }, probe, env: options.env || {}, now, runCommand, model: requestedModel || adapter.model || '' };
     const label = adapter.cli || provider;
     const detect = await adapter.detect(ctx);
     if (!detect || !detect.ok) {
@@ -391,12 +396,13 @@ export async function runProbe(options = {}) {
     }
     const quotaTotal = 100;
     const quotaValueCny = windowValueCny / quotaTotal;
+    const discountFactor = Number.isFinite(allocation) && allocation > 0 ? allocation / windowValueCny : null;
     return {
         ok: true, code: 'ok', sent: true,
-        provider: adapter.id, planName: plan.name, bucket: beforeBucket.name, refreshDays: plan.refreshDays,
+        provider: adapter.id, planName: plan.name, model: ctx.model || null, bucket: beforeBucket.name, refreshDays: plan.refreshDays,
         remainingBefore: beforeBucket.remainingFraction, remainingAfter: afterBucket.remainingFraction,
         deltaUsed, resetTime: beforeBucket.resetTime, costCny, costSource, windowValueCny,
-        quotaTotal, quotaValueCny,
+        quotaTotal, quotaValueCny, allocationCny: Number.isFinite(allocation) ? allocation : null, discountFactor,
         message: '标定完成：这次请求约 ' + costCny.toFixed(4) + ' 元，对应额度桶窗口上限约 ' + windowValueCny.toFixed(2) + ' 元，已写入套餐“' + plan.name + '”。',
     };
 }

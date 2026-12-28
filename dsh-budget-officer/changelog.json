@@ -3,6 +3,48 @@
   "plugin": "@dinwlooc/dsh-budget-officer",
   "entries": [
     {
+      "version": "0.2.0",
+      "date": "2026-12-28",
+      "title": {
+        "zh": "预算官 0.2.0：按模型折扣核销与通用标定",
+        "en": "Budget Officer 0.2.0: per-model discount amortization and generic calibration"
+      },
+      "summary": {
+        "zh": "预算官 0.2.0 发布：套餐核销支持按模型折扣因子、相对额度倍率与通用 probeModels 逐模型标定，套餐卡片改用结构化行编辑并补齐校验、摘要输出与夹具。",
+        "en": "Budget Officer 0.2.0 release: plan amortization adds per-model discount factors, relative quota multipliers and generic per-model probe calibration via probeModels; the plan card editor uses structured rows with validation, summary output and fixtures."
+      },
+      "changes": [
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "资金核销套餐可配置 modelDiscountFactors（模型前缀到 (0,1] 折扣因子的对象），最长前缀命中时覆盖该事件生效的 discountFactor 或分段因子，未命中模型沿用默认；必须同时提供默认 discountFactor 或非空 segments。",
+            "en": "Funding plans accept modelDiscountFactors (model prefix to factor in (0, 1]); the longest matching prefix overrides the active discountFactor or segment factor, unmatched models keep the default, and a default discountFactor or non-empty segments is required."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增 probeModels（模型前缀或 * 到 CLI 模型 id 的映射）；探测标定在存在 probeModels 或请求传 models 时逐模型发送固定最小请求，按 discountFactor = 窗口分摊额 / 窗口等值回写（* 写默认 discountFactor，其余写 modelDiscountFactors），否则保持旧的 quotaTotal/quotaValueCny 标定；适配器以 supportsModel 声明是否支持指定模型。",
+            "en": "Adds probeModels (model prefix or * to CLI model id). When probeModels or a models request payload is present, calibration probes each model sequentially and writes discountFactor = window allocation / window equivalent (* to the default discountFactor, other prefixes to modelDiscountFactors); otherwise the legacy quotaTotal/quotaValueCny write is kept. Adapters declare model override support with supportsModel."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "套餐卡片编辑器将模型折扣、标定模型、按窗口占比与分段折扣改为结构化行编辑，新增配置校验、摘要输出与夹具覆盖。",
+            "en": "The plan card editor edits per-model factors, calibration models, per-window percentages and discount segments as structured rows, with validation, summary output and fixture coverage."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增 modelMultipliers（模型前缀到正数倍率的对象）：命中模型的生效折扣因子 = 默认或分段折扣因子 × 倍率，绝对 modelDiscountFactors 优先；已知相对额度消耗（如 Carbon 约 3 倍）时只需配置倍率并标定一次默认模型。配置校验、面板行编辑、摘要输出与夹具同步覆盖。",
+            "en": "Adds modelMultipliers (model prefix to positive multiplier): a matched model's effective factor = active default or segment factor × multiplier, with absolute modelDiscountFactors taking precedence; when relative quota consumption is already known (for example Carbon ≈ 3×), one multiplier plus a single default-model calibration suffices. Validation, card row editing, summary output and fixtures cover it."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.1.0",
       "date": "2026-12-23",
       "title": {
@@ -65,23 +107,23 @@
             "zh": "面板内的会话预算拨款功能尚未验证，用户暂时不要使用；其余只读聚合、控制方案与配置功能不受影响。",
             "en": "Session budget grants from the panel are not yet verified; users should not use this feature for now. Other read-only aggregation, control schemes and configuration features are unaffected."
           }
-      },
-      {
-        "kind": "compatibility",
-        "action": "added",
-        "text": {
-          "zh": "手动拨款跨控制器同步（实验性）：budget-watch grant 增 origin/syncId；预算官在授予后、后台巡检与 POST /budget-officer/api/sync 节点把手动拨款换算后同步到另一控制器，自动拨款只按主控方案生效，同步按金额口径（加权 token 按 weightedPriceCnyPerMillion 换算 CNY，只写金额线并清零纯 token 维，纯 token 预算不反算），短期竞争按 syncConflictPriority 协调，并发布 budget.sync 读模型段；适配层经 guard workbench/action 或 /budget 命令写入，只同步会话预算额度。",
-          "en": "Experimental cross-controller sync for manual grants: budget-watch grants carry origin/syncId; the budget officer converts and pushes manual grants to the other controller after a grant, on its polling tick and via POST /budget-officer/api/sync, lets automatic grants follow only the master scheme, syncs amount only (weighted tokens convert to CNY via weightedPriceCnyPerMillion; the raw-token dimension is cleared and token-only budgets are never converted back), resolves short-window conflicts by syncConflictPriority, and publishes a budget.sync read-model section; the adaptation layer writes only per-session budget through the guard workbench action or /budget command."
+        },
+        {
+          "kind": "compatibility",
+          "action": "added",
+          "text": {
+            "zh": "手动拨款跨控制器同步（实验性）：budget-watch grant 增 origin/syncId；预算官在授予后、后台巡检与 POST /budget-officer/api/sync 节点把手动拨款换算后同步到另一控制器，自动拨款只按主控方案生效，同步按金额口径（加权 token 按 weightedPriceCnyPerMillion 换算 CNY，只写金额线并清零纯 token 维，纯 token 预算不反算），短期竞争按 syncConflictPriority 协调，并发布 budget.sync 读模型段；适配层经 guard workbench/action 或 /budget 命令写入，只同步会话预算额度。",
+            "en": "Experimental cross-controller sync for manual grants: budget-watch grants carry origin/syncId; the budget officer converts and pushes manual grants to the other controller after a grant, on its polling tick and via POST /budget-officer/api/sync, lets automatic grants follow only the master scheme, syncs amount only (weighted tokens convert to CNY via weightedPriceCnyPerMillion; the raw-token dimension is cleared and token-only budgets are never converted back), resolves short-window conflicts by syncConflictPriority, and publishes a budget.sync read-model section; the adaptation layer writes only per-session budget through the guard workbench action or /budget command."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "added",
+          "text": {
+            "zh": "强控制插件模型定价补配：guard 快照报告 unknownModels 时，预算官用自身定价目录按 provider 前缀提示解析模型，换算 CNY/1M 价格并经 guard 官方 POST /dsh-budget/prices/save 写入 local-prices.json（HTTP 不可用时回退原子合并写入该文件并保留既有条目）；补配台账 price-assist.json 去重，配置键 guardPriceAssist/guardPriceAssistIntervalSec/guardPriceAssistMaxModels/guardPriceAssistProviderHints，读模型新增 budget.priceAssist 段与 POST /budget-officer/api/price-assist 触发路由。",
+            "en": "Guard model price assist: when guard snapshots report unknownModels, the budget officer resolves them from its own pricing catalog using provider prefix hints, converts to CNY/1M prices and writes guard's local-prices.json through guard's official POST /dsh-budget/prices/save (falling back to an atomic merge into that file, preserving existing entries, when HTTP is unavailable); the price-assist.json ledger deduplicates writes, config keys guardPriceAssist/guardPriceAssistIntervalSec/guardPriceAssistMaxModels/guardPriceAssistProviderHints and the budget.priceAssist read-model section plus POST /budget-officer/api/price-assist are added."
+          }
         }
-      },
-      {
-        "kind": "compatibility",
-        "action": "added",
-        "text": {
-          "zh": "强控制插件模型定价补配：guard 快照报告 unknownModels 时，预算官用自身定价目录按 provider 前缀提示解析模型，换算 CNY/1M 价格并经 guard 官方 POST /dsh-budget/prices/save 写入 local-prices.json（HTTP 不可用时回退原子合并写入该文件并保留既有条目）；补配台账 price-assist.json 去重，配置键 guardPriceAssist/guardPriceAssistIntervalSec/guardPriceAssistMaxModels/guardPriceAssistProviderHints，读模型新增 budget.priceAssist 段与 POST /budget-officer/api/price-assist 触发路由。",
-          "en": "Guard model price assist: when guard snapshots report unknownModels, the budget officer resolves them from its own pricing catalog using provider prefix hints, converts to CNY/1M prices and writes guard's local-prices.json through guard's official POST /dsh-budget/prices/save (falling back to an atomic merge into that file, preserving existing entries, when HTTP is unavailable); the price-assist.json ledger deduplicates writes, config keys guardPriceAssist/guardPriceAssistIntervalSec/guardPriceAssistMaxModels/guardPriceAssistProviderHints and the budget.priceAssist read-model section plus POST /budget-officer/api/price-assist are added."
-        }
-      }
       ]
     }
   ]

@@ -114,6 +114,53 @@ function parseIsoTimestampMs(value) {
 function discountFactorValue(value) {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1 ? value : null;
 }
+function parseProbeModels(value) {
+    if (value === undefined || value === null || value === '') return { error: '', map: null };
+    if (typeof value !== 'object' || Array.isArray(value)) return { error: 'probeModels must be an object mapping model prefixes (or *) to CLI model ids', map: null };
+    const out = {};
+    for (const [rawKey, rawValue] of Object.entries(value)) {
+        const key = String(rawKey || '').trim().toLowerCase();
+        if (!key) return { error: 'probeModels prefix must be a non-empty string or *', map: null };
+        if (typeof rawValue !== 'string' || !rawValue.trim()) return { error: 'probeModels.' + key + ' must be a non-empty CLI model id string', map: null };
+        if (Object.prototype.hasOwnProperty.call(out, key)) return { error: 'duplicate probeModels prefix: ' + key, map: null };
+        out[key] = rawValue.trim();
+    }
+    return { error: '', map: Object.keys(out).length > 0 ? out : null };
+}
+export function fundingPlanProbeModelsError(raw) {
+    if (!raw || typeof raw !== 'object') return '';
+    return parseProbeModels(raw.probeModels).error;
+}
+function parseModelMultipliers(value) {
+    if (value === undefined || value === null || value === '') return { error: '', entries: [] };
+    if (typeof value !== 'object' || Array.isArray(value)) return { error: 'modelMultipliers must be an object mapping model prefixes to positive multipliers', entries: [] };
+    const out = [];
+    const seen = new Set();
+    for (const [rawKey, rawValue] of Object.entries(value)) {
+        const key = String(rawKey || '').trim().toLowerCase();
+        if (!key) return { error: 'modelMultipliers prefix must be a non-empty string', entries: [] };
+        if (seen.has(key)) return { error: 'duplicate modelMultipliers prefix: ' + key, entries: [] };
+        seen.add(key);
+        if (typeof rawValue !== 'number' || !Number.isFinite(rawValue) || !(rawValue > 0)) return { error: 'modelMultipliers.' + key + ' must be a finite number greater than 0', entries: [] };
+        out.push([key, rawValue]);
+    }
+    return { error: '', entries: out };
+}
+function parseModelDiscountFactors(value) {
+    if (value === undefined || value === null || value === '') return { error: '', entries: [] };
+    if (typeof value !== 'object' || Array.isArray(value)) return { error: 'modelDiscountFactors must be an object mapping model prefixes to discount factors', entries: [] };
+    const out = [];
+    const seen = new Set();
+    for (const [rawKey, rawValue] of Object.entries(value)) {
+        const key = String(rawKey || '').trim().toLowerCase();
+        if (!key) return { error: 'modelDiscountFactors prefix must be a non-empty string', entries: [] };
+        if (seen.has(key)) return { error: 'duplicate modelDiscountFactors prefix: ' + key, entries: [] };
+        seen.add(key);
+        if (typeof rawValue !== 'number' || !Number.isFinite(rawValue) || !(rawValue > 0 && rawValue <= 1)) return { error: 'modelDiscountFactors.' + key + ' must be a finite number greater than 0 and at most 1', entries: [] };
+        out.push([key, rawValue]);
+    }
+    return { error: '', entries: out };
+}
 export function fundingPlanScheduleError(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
     const hasDiscount = raw.discountFactor !== undefined && raw.discountFactor !== null && raw.discountFactor !== '';
@@ -139,10 +186,16 @@ export function fundingPlanScheduleError(raw) {
         }
     }
     if (hasDiscount && segmentCount > 0) return 'discountFactor and non-empty segments are mutually exclusive';
+    const model = parseModelDiscountFactors(raw.modelDiscountFactors);
+    if (model.error) return model.error;
+    if (model.entries.length > 0 && !hasDiscount && segmentCount === 0) return 'modelDiscountFactors requires discountFactor or non-empty segments as the default factor';
+    const multipliers = parseModelMultipliers(raw.modelMultipliers);
+    if (multipliers.error) return multipliers.error;
+    if (multipliers.entries.length > 0 && !hasDiscount && segmentCount === 0) return 'modelMultipliers requires discountFactor or non-empty segments as the default factor';
     return '';
 }
 function parsePlanDiscount(raw) {
-    if (fundingPlanScheduleError(raw)) return { error: true, discountFactor: null, segments: [] };
+    if (fundingPlanScheduleError(raw)) return { error: true, discountFactor: null, segments: [], modelDiscountFactors: {}, modelMultipliers: {} };
     const hasDiscount = raw.discountFactor !== undefined && raw.discountFactor !== null && raw.discountFactor !== '';
     const discountFactor = hasDiscount ? discountFactorValue(raw.discountFactor) : null;
     const segments = Array.isArray(raw.segments) ? raw.segments.map((segment) => {
@@ -154,7 +207,13 @@ function parsePlanDiscount(raw) {
         if (segment.windowQuotaCny !== undefined) parsed.windowQuotaCny = segment.windowQuotaCny;
         return parsed;
     }) : [];
-    return { error: false, discountFactor, segments };
+    const model = parseModelDiscountFactors(raw.modelDiscountFactors);
+    const modelDiscountFactors = {};
+    for (const [prefix, factor] of model.entries) modelDiscountFactors[prefix] = factor;
+    const multipliers = parseModelMultipliers(raw.modelMultipliers);
+    const modelMultipliers = {};
+    for (const [prefix, multiplier] of multipliers.entries) modelMultipliers[prefix] = multiplier;
+    return { error: false, discountFactor, segments, modelDiscountFactors, modelMultipliers };
 }
 function modelMatches(plan, model, providerAliases = {}) {
     const provider = resolveProviderAlias(model && model.provider, providerAliases);
@@ -209,6 +268,8 @@ export function normalizeFundingPlans(plans) {
         if (hasRefreshAnchor && ((typeof raw.refreshAnchorDay !== 'number' && typeof raw.refreshAnchorDay !== 'string') || !Number.isFinite(refreshAnchorNumber) || !Number.isInteger(refreshAnchorNumber) || refreshAnchorNumber < 1 || refreshAnchorNumber > 31)) continue;
         const discount = parsePlanDiscount(raw);
         if (discount.error) continue;
+        const probeModels = parseProbeModels(raw.probeModels);
+        if (probeModels.error) continue;
         const plan = {
             name, price, currency, startAt, endAt: resolvedEnd, cycleDays: dayCount, refreshDays,
             shared, windowUsedPct, quotaTotal: calibratedQuota, quotaValueCny: calibratedValue,
@@ -219,6 +280,9 @@ export function normalizeFundingPlans(plans) {
         if (hasRefreshAnchor) plan.refreshAnchorDay = refreshAnchorNumber;
         if (discount.discountFactor !== null) plan.discountFactor = discount.discountFactor;
         if (discount.segments.length > 0) plan.segments = discount.segments;
+        if (Object.keys(discount.modelDiscountFactors).length > 0) plan.modelDiscountFactors = discount.modelDiscountFactors;
+        if (Object.keys(discount.modelMultipliers).length > 0) plan.modelMultipliers = discount.modelMultipliers;
+        if (probeModels.map) plan.probeModels = probeModels.map;
         out.push(plan);
     }
     return out;
@@ -273,12 +337,14 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
         const windowList = plan.refreshAnchorDay !== undefined
             ? anchoredFundingWindows(plan.startAt, addDays(plan.startAt, dayCount - 1), plan.refreshAnchorDay)
             : fixedFundingWindows(plan.startAt, dayCount, plan.refreshDays);
-        const planHasDiscountRate = plan.discountFactor !== undefined || (Array.isArray(plan.segments) && plan.segments.length > 0);
+        const modelFactorEntries = plan.modelDiscountFactors ? Object.entries(plan.modelDiscountFactors).sort((a, b) => b[0].length - a[0].length) : [];
+        const modelMultiplierEntries = plan.modelMultipliers ? Object.entries(plan.modelMultipliers).sort((a, b) => b[0].length - a[0].length) : [];
+        const planHasDiscountRate = plan.discountFactor !== undefined || (Array.isArray(plan.segments) && plan.segments.length > 0) || modelFactorEntries.length > 0 || modelMultiplierEntries.length > 0;
         let cashBaseTotal = 0;
         for (const { wStart, wEnd, span, naturalEnd, naturalSpan } of windowList) {
             const quotaWindowCny = plan.quotaTotal !== null && plan.quotaValueCny !== null ? plan.quotaTotal * plan.quotaValueCny : null;
             const discountSegments = Array.isArray(plan.segments) && plan.segments.length > 0 ? plan.segments : null;
-            const hasDiscountRate = plan.discountFactor !== undefined || discountSegments !== null;
+            const hasDiscountRate = plan.discountFactor !== undefined || discountSegments !== null || modelFactorEntries.length > 0 || modelMultiplierEntries.length > 0;
             let allocation = dailyRate * span;
             if (hasDiscountRate) {
                 let resolved = null;
@@ -396,6 +462,12 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
                     } else {
                         factor = plan.discountFactor;
                     }
+                    const modelKey = String(entry.model || '').toLowerCase();
+                    const baseFactor = factor;
+                    const override = modelFactorEntries.find(([prefix]) => modelKey.startsWith(prefix));
+                    const multiplier = override ? null : modelMultiplierEntries.find(([prefix]) => modelKey.startsWith(prefix));
+                    if (override) factor = override[1];
+                    else if (multiplier && Number.isFinite(baseFactor)) factor = baseFactor * multiplier[1];
                     hits.push({ entry, factor, rawSelf: entry.cost * factor });
                 }
                 let hitPanelCost = 0;
@@ -495,6 +567,8 @@ export function computeFundingAmortization({ plans = [], days = [], cnyPerUsd = 
         };
         if (plan.refreshAnchorDay !== undefined) summary.refreshAnchorDay = plan.refreshAnchorDay;
         if (plan.discountFactor !== undefined) summary.discountFactor = plan.discountFactor;
+        if (plan.modelDiscountFactors && Object.keys(plan.modelDiscountFactors).length > 0) summary.modelDiscountFactors = { ...plan.modelDiscountFactors };
+        if (plan.modelMultipliers && Object.keys(plan.modelMultipliers).length > 0) summary.modelMultipliers = { ...plan.modelMultipliers };
         if (Array.isArray(plan.segments) && plan.segments.length > 0) summary.segments = plan.segments.map((segment) => ({ ...segment }));
         summaries.push(summary);
     }
