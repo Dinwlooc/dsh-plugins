@@ -6,7 +6,6 @@ export const DEFAULTS = Object.freeze({
     enabled: true,
     patchesEnabled: true,
     profile: '',
-    includePrerelease: false,
     updateCheckTtlSeconds: 1800,
     sentinelRefreshOnIdle: true,
     sentinelRefreshTtlSeconds: 1800,
@@ -27,7 +26,6 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'enabled', type: 'boolean', description: 'Master switch for security-officer tools. When false, checks return a disabled result.' },
     { key: 'patchesEnabled', type: 'boolean', description: 'Enable the declarative local patch channel. Individual patches remain disabled until explicitly enabled with their matching sha256.' },
     { key: 'profile', type: 'string', description: 'Profile name to inspect when DSH_PROFILE_DIR and DSH_PROFILE are unset.' },
-    { key: 'includePrerelease', type: 'boolean', description: 'Allow prerelease versions when choosing the latest update target.' },
     { key: 'updateCheckTtlSeconds', type: 'integer', min: 0, max: 86400, description: 'Automatic version-check switch: >0 enables event-driven checks on first read and host plugin changes; 0 disables automatic checks.' },
     { key: 'sentinelRefreshOnIdle', type: 'boolean', description: 'Allow the linked open-source sentinel service to be refreshed when the agent becomes idle.' },
     { key: 'sentinelRefreshTtlSeconds', type: 'integer', min: 0, max: 86400, description: 'Minimum seconds between idle sentinel refreshes; 0 allows every idle event.' },
@@ -87,8 +85,6 @@ export function validateField(key, value) {
             if (typeof value !== 'string') return { ok: false, error: 'expected string' };
             return { ok: true, value: value.trim() };
         }
-        case 'includePrerelease':
-            return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
         case 'updateCheckTtlSeconds': {
             const v = clampInt(value, 0, 86400);
             return v === undefined ? { ok: false, error: 'expected integer between 0 and 86400' } : { ok: true, value: v };

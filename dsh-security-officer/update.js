@@ -82,6 +82,7 @@ function buildPatchIntegrationItem(adapter, record, inventory) {
         summary: record.summary || null,
         source: record.source || null,
         actions: Array.isArray(record.actions) ? record.actions : [],
+        mechanisms: record.mechanisms || null,
         origin: 'patch',
         patchId: record.id || null,
     } : null;
@@ -140,13 +141,46 @@ function managerOf(manager) {
     return manager;
 }
 
+/** Ask the host plugin-market service for a pinned Git spec the host accepts as an update for this bundle. */
+async function findGitUpdateCandidate(pluginMarket, bundle) {
+    if (!pluginMarket || typeof pluginMarket.listIndexes !== 'function' || typeof pluginMarket.search !== 'function') return null;
+    let indexes;
+    try { indexes = await pluginMarket.listIndexes(); } catch { return null; }
+    const list = Array.isArray(indexes) ? indexes : (indexes && Array.isArray(indexes.indexes) ? indexes.indexes : []);
+    const urls = list.map((entry) => (typeof entry === 'string' ? entry : (entry && typeof entry.url === 'string' ? entry.url : ''))).filter((url) => url !== '');
+    for (const url of urls) {
+        let page;
+        try { page = await pluginMarket.search(url, { text: bundle.name, limit: 100 }); } catch { continue; }
+        const entries = page && Array.isArray(page.entries) ? page.entries : [];
+        const entry = entries.find((candidate) => candidate && candidate.name === bundle.name);
+        const versions = entry && Array.isArray(entry.versions) ? entry.versions : [];
+        for (const version of versions) {
+            if (!version || version.update !== true || typeof version.version !== 'string') continue;
+            if (version.compatibility && version.compatibility.compatible === false) continue;
+            if (version.prerelease === true) continue;
+            if (version.prerelease === undefined && version.version.includes('-')) continue;
+            const spec = version.install && typeof version.install.spec === 'string' ? version.install.spec : '';
+            if (spec === '') continue;
+            return {
+                version: version.version,
+                publishedAt: typeof version.publishTimestamp === 'number' ? new Date(version.publishTimestamp * 1000).toISOString() : null,
+                tags: [],
+                prerelease: false,
+                deprecated: null,
+                spec,
+                source: version.source && typeof version.source === 'object' ? jsonSafe(version.source) : null,
+            };
+        }
+    }
+    return null;
+}
+
 export async function scanUpdates(pluginManager, options = {}) {
     const manager = managerOf(pluginManager);
     const base = {
         ok: false,
         schema: 'dsh-security-officer/update-scan@1',
         capturedAt: new Date().toISOString(),
-        includePrerelease: options.includePrerelease === true,
         bundles: [],
         issues: [],
         summary: { totalBundles: 0, updatable: 0, updateAvailable: 0, upToDate: 0, refused: 0, needsSpec: 0, skipped: 0 },
@@ -160,7 +194,6 @@ export async function scanUpdates(pluginManager, options = {}) {
         return { ...base, error: message, issues: [officerErrorIssue(message, { code: 'E_HOST_LIST_BUNDLES_FAILED', layer: 'host' })] };
     }
     if (!Array.isArray(bundles)) bundles = [];
-    const includePrerelease = options.includePrerelease === true;
     const rows = [];
     const summary = { ...base.summary, totalBundles: bundles.length };
     const push = (row) => {
@@ -183,6 +216,7 @@ export async function scanUpdates(pluginManager, options = {}) {
             availability: bundle.availability ?? null,
             installed: bundle.installed === true,
             update: bundle.update ?? null,
+            source: typeof bundle.source === 'string' ? bundle.source : null,
         };
         if (!bundle.update) {
             push({ ...row, status: 'not-updatable' });
@@ -191,8 +225,25 @@ export async function scanUpdates(pluginManager, options = {}) {
         }
         summary.updatable += 1;
         if (bundle.update === 'git') {
-            push({ ...row, status: 'needs-spec', reason: 'Git bundles update only with a pinned commit spec from the plugin index.' });
-            summary.needsSpec += 1;
+            const candidate = await findGitUpdateCandidate(options.pluginMarket, bundle);
+            if (!candidate) {
+                push({ ...row, status: 'needs-spec', reason: 'Git bundles update only with a pinned commit spec from the plugin index.' });
+                summary.needsSpec += 1;
+                continue;
+            }
+            const candidateSummary = { version: candidate.version, publishedAt: candidate.publishedAt, tags: [], prerelease: false, deprecated: null };
+            push({
+                ...row,
+                status: 'update-available',
+                registry: null,
+                sourceKind: 'git',
+                available: 1,
+                omitted: 0,
+                attempts: [],
+                candidates: [{ ...candidateSummary, spec: candidate.spec, source: candidate.source }],
+                latest: { ...candidateSummary, spec: candidate.spec, source: candidate.source },
+            });
+            summary.updateAvailable += 1;
             continue;
         }
         if (typeof manager.listVersions !== 'function') {
@@ -216,15 +267,24 @@ export async function scanUpdates(pluginManager, options = {}) {
             continue;
         }
         const versions = Array.isArray(listing.versions) ? listing.versions : [];
+        const attempts = jsonSafe(Array.isArray(listing.attempts) ? listing.attempts : []);
+        const omitted = Number.isFinite(listing.omitted) ? Number(listing.omitted) : 0;
         const candidates = versions.filter((version) => version
             && version.bundle === true
             && version.incompatible === undefined
             && version.deprecated === undefined
-            && (includePrerelease || version.prerelease !== true));
-        const latest = candidates[0] || null;
+            && version.prerelease !== true);
+        const candidateList = candidates.map((version) => ({
+            version: version.version,
+            publishedAt: version.publishedAt ?? null,
+            tags: Array.isArray(version.tags) ? [...version.tags] : [],
+            prerelease: version.prerelease === true,
+            deprecated: version.deprecated ?? null,
+        }));
+        const latest = candidateList[0] || null;
         if (!latest) {
             const status = versions.length > 0 ? 'no-compatible-version' : 'up-to-date';
-            push({ ...row, status, registry: listing.registry ?? null, available: versions.length, latest: null });
+            push({ ...row, status, registry: listing.registry ?? null, available: versions.length, omitted, attempts, candidates: [], latest: null });
             if (status === 'up-to-date') summary.upToDate += 1; else summary.skipped += 1;
             continue;
         }
@@ -233,19 +293,15 @@ export async function scanUpdates(pluginManager, options = {}) {
             status: 'update-available',
             registry: listing.registry ?? null,
             available: versions.length,
-            latest: {
-                version: latest.version,
-                publishedAt: latest.publishedAt ?? null,
-                tags: Array.isArray(latest.tags) ? [...latest.tags] : [],
-                prerelease: latest.prerelease === true,
-                deprecated: latest.deprecated ?? null,
-            },
+            omitted,
+            attempts,
+            candidates: candidateList,
+            latest,
         });
         summary.updateAvailable += 1;
     }
     return { ...base, ok: true, bundles: rows, summary };
 }
-
 export async function applyUpdates(pluginManager, scan, options = {}) {
     const base = {
         ok: false,
@@ -270,14 +326,19 @@ export async function applyUpdates(pluginManager, scan, options = {}) {
         let raw = null;
         let thrown = null;
         try {
-            const options = target.registry ? { registry: target.registry } : undefined;
-            raw = await manager.updateBundle(target.name, target.latest.version, options);
+            const callOptions = {};
+            if (target.registry) callOptions.registry = target.registry;
+            if (target.latest && typeof target.latest.spec === 'string' && target.latest.spec !== '') callOptions.spec = target.latest.spec;
+            raw = await manager.updateBundle(target.name, target.latest.version, Object.keys(callOptions).length > 0 ? callOptions : undefined);
         } catch (error) {
             thrown = String(error && error.message ? error.message : error);
         }
         const result = raw && raw.result ? raw.result : null;
         const application = result && typeof result.application === 'string' ? result.application : 'failed';
         const changed = result ? result.changed === true : false;
+        const pendingBuilds = result && Array.isArray(result.pendingBuilds) ? result.pendingBuilds.map(String) : (raw && Array.isArray(raw.pendingBuilds) ? raw.pendingBuilds.map(String) : []);
+        const approvedBuilds = result && Array.isArray(result.approvedBuilds) ? result.approvedBuilds.map(String) : (raw && Array.isArray(raw.approvedBuilds) ? raw.approvedBuilds.map(String) : []);
+        const failedAt = result && typeof result.failedAt === 'string' ? result.failedAt : null;
         const entry = {
             name: target.name,
             from: raw && raw.from ? raw.from : target.installedVersion ?? null,
@@ -285,6 +346,9 @@ export async function applyUpdates(pluginManager, scan, options = {}) {
             step: raw && raw.step ? raw.step : null,
             changed,
             application,
+            failedAt,
+            pendingBuilds,
+            approvedBuilds,
             error: jsonSafe(result && result.error ? result.error : (thrown ? { code: 'exception', diagnostic: thrown } : null)),
             restore: raw && raw.restore ? { changed: raw.restore.changed === true, application: raw.restore.application ?? 'failed', error: jsonSafe(raw.restore.error ?? null) } : null,
         };
@@ -607,7 +671,7 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
     return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities: capabilitiesOut, host, integrations, fiveDimensions, inventory, targetCatalog, runtime, risk, decisions, anomalies, privacy, patches: patchCollection, patchSection, issues };
 }
 
-export async function runSecurityUpdate({ action = 'scan', pluginManager, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe, preview = false, selected } = {}) {
+export async function runSecurityUpdate({ action = 'scan', pluginManager, pluginMarket, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe, preview = false, selected } = {}) {
     const capturedAt = now.toISOString();
     const base = { schema: UPDATE_TOOL_SCHEMA, action, capturedAt, issues: [] };
     if (!['scan', 'update', 'check', 'full'].includes(action)) {
@@ -626,7 +690,7 @@ export async function runSecurityUpdate({ action = 'scan', pluginManager, config
         const checks = await unifiedChecks({ pluginManager, config, env, now, runtimeProvider, updateScan: scanState ? scanState.scan : undefined, serviceProbe });
         return { ...base, ok: true, checks, issues: checks.issues || [] };
     }
-    const scan = await scanUpdates(pluginManager, { includePrerelease: config.includePrerelease === true });
+    const scan = await scanUpdates(pluginManager, { pluginMarket });
     if (!scan.ok) return { ...base, ok: false, error: scan.error, scan, issues: scan.issues || [] };
     if (scanState) { scanState.scan = scan; scanState.checkedAt = Date.now(); }
     let profileDir = '';
@@ -637,7 +701,23 @@ export async function runSecurityUpdate({ action = 'scan', pluginManager, config
     const updateTargets = scan.bundles
         .filter((bundle) => bundle && bundle.status === 'update-available' && bundle.latest && typeof bundle.latest.version === 'string')
         .map((bundle) => bundle.name);
-    const mechanisms = collectUpdateMechanisms({ bundles: scan.bundles, env, profileDir })
+    let patchProviders = [];
+    try {
+        const patchCollection = collectOfficerPatches({
+            officerId: PATCH_OFFICER_ID,
+            dirName: PATCH_DIR_NAME,
+            env,
+            profileDir,
+            patchesEnabled: config.patchesEnabled !== false,
+            existingAdapters: Object.keys(INTEGRATION_ADAPTERS),
+            serviceProbe,
+            now,
+        });
+        patchProviders = (Array.isArray(patchCollection.patches) ? patchCollection.patches : [])
+            .filter((record) => record && record.status === 'enabled' && record.mechanisms && typeof record.mechanisms === 'object')
+            .map((record) => ({ name: record.targetPlugin, mechanisms: record.mechanisms }));
+    } catch { patchProviders = []; }
+    const mechanisms = collectUpdateMechanisms({ bundles: scan.bundles, env, profileDir, providers: patchProviders })
         .map((mechanism) => ({ ...mechanism, targets: updateTargets }));
     const previewMechanisms = updateTargets.length > 0 ? mechanisms : [];
     if (action === 'scan') return { ...base, ok: true, scan, mechanisms, issues: scan.issues || [] };

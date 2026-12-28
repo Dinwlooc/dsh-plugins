@@ -27,7 +27,7 @@ import { MESSAGES } from './messages.js';
 export const OFFICER_ID = 'security-officer';
 export const OFFICER_PACKAGE_NAME = '@dinwlooc/dsh-security-officer';
 const CHANGELOG_FILE = new URL('./changelog.json', import.meta.url);
-export const OFFICER_VERSION = '0.5.0';
+export const OFFICER_VERSION = '0.5.1';
 export const OFFICER_DISPLAY_NAME = 'Security Officer';
 export const OFFICER_CAPABILITIES = Object.freeze([
     'security.checks',
@@ -163,7 +163,7 @@ function buildReadModel(current) {
     });
 }
 
-export function createDashboardActions({ state, getPluginManager, runtimeProvider, env = process.env, envProvider, scanState, serviceProbe, getAgents, getCommands, sentinelLink }) {
+export function createDashboardActions({ state, getPluginManager, getPluginMarket, runtimeProvider, env = process.env, envProvider, scanState, serviceProbe, getAgents, getCommands, sentinelLink }) {
     const resolveEnv = () => (typeof envProvider === 'function' ? envProvider() : env);
     let lastUpdate = null;
     const hub = createSseHub({ eventName: 'overview' });
@@ -205,8 +205,9 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
         if (scanState.scan && scanState.checkedAt) return;
         scanState.pending = (async () => {
             try {
+                const pluginMarket = typeof getPluginMarket === 'function' ? getPluginMarket() : undefined;
                 const scan = await scanUpdates(manager, {
-                    includePrerelease: state.config.includePrerelease === true,
+                    pluginMarket,
                     onProgress: (partial) => { scanState.scan = partial; },
                 });
                 if (scan.ok) scanState.scan = scan;
@@ -267,7 +268,7 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
                 options.selected = params.selected.slice();
             }
         }
-        const result = await runSecurityUpdate({ action, pluginManager: getPluginManager(), config: state.config, env: resolveEnv(), runtimeProvider, scanState, serviceProbe, ...options });
+        const result = await runSecurityUpdate({ action, pluginManager: getPluginManager(), pluginMarket: typeof getPluginMarket === 'function' ? getPluginMarket() : undefined, config: state.config, env: resolveEnv(), runtimeProvider, scanState, serviceProbe, ...options });
         if ((action === 'scan' || action === 'update' || action === 'full') && result.preview !== true) {
             lastUpdate = {
                 action,

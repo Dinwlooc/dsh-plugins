@@ -246,7 +246,10 @@ try {
         assert.equal(scan.bundles.find((bundle) => bundle.name === 'linked').status, 'not-updatable');
         assert.deepEqual(scan.summary, { totalBundles: 4, updatable: 2, updateAvailable: 1, upToDate: 0, refused: 0, needsSpec: 1, skipped: 2 });
         const pre = await scanUpdates(manager, { includePrerelease: true });
-        assert.equal(pre.bundles.find((bundle) => bundle.name === 'upd').latest.version, '2.0.0-beta.1');
+        assert.equal(pre.bundles.find((bundle) => bundle.name === 'upd').latest.version, '1.5.0', 'prerelease candidates follow the host native rule and are never selected');
+        assert.deepEqual(scan.bundles.find((bundle) => bundle.name === 'upd').candidates.map((version) => version.version), ['1.5.0', '1.4.0']);
+        assert.equal(scan.bundles.find((bundle) => bundle.name === 'upd').omitted, 0);
+        assert.deepEqual(scan.bundles.find((bundle) => bundle.name === 'upd').attempts, []);
     });
 
     await test('applyUpdates calls host updateBundle only for update-available targets', async () => {
@@ -259,6 +262,69 @@ try {
         assert.equal(applied.summary.failed, 0);
         assert.equal(applied.updates[0].application, 'applied');
         assert.equal(JSON.stringify(applied).includes('undefined'), false);
+    });
+
+    await test('host update metadata and pinned Git candidates are forwarded completely', async () => {
+        const calls = [];
+        const manager = {
+            async listBundles() {
+                return [
+                    { name: 'upd-meta', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd-meta@1.0.0' },
+                    { name: 'gitpkg2', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'git', source: 'git+https://github.com/acme/gitpkg2.git#old' },
+                ];
+            },
+            async listVersions() {
+                return {
+                    status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, omitted: 3,
+                    attempts: [{ registry: 'https://r1.example', ok: false }],
+                    versions: [
+                        { version: '1.2.0', publishedAt: '2026-01-02T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true },
+                        { version: '1.1.0', publishedAt: '2026-01-01T00:00:00Z', tags: [], prerelease: false, bundle: true },
+                    ],
+                };
+            },
+            async updateBundle(name, version, options) {
+                calls.push({ name, version, options });
+                return { from: '1.0.0', to: version, step: 'install', result: { changed: false, application: 'failed', stage: 'install', target: name, failedAt: 'registry', pendingBuilds: ['esbuild'], error: { code: 'stale-approval', diagnostic: 'approve build scripts' } } };
+            },
+        };
+        const pluginMarket = {
+            async listIndexes() { return [{ url: 'https://market.example/index.json' }]; },
+            async search(url, query) {
+                if (query.text !== 'gitpkg2') return { entries: [] };
+                return {
+                    entries: [{
+                        name: 'gitpkg2',
+                        versions: [{
+                            version: '1.1.0', update: true, compatibility: { compatible: true },
+                            install: { spec: 'git+https://github.com/acme/gitpkg2.git#newsha' },
+                            source: { type: 'git', url: 'https://github.com/acme/gitpkg2', commit: 'newsha' },
+                            publishTimestamp: 1767225600,
+                        }],
+                    }],
+                };
+            },
+        };
+        const scan = await scanUpdates(manager, { pluginMarket });
+        const registryRow = scan.bundles.find((bundle) => bundle.name === 'upd-meta');
+        assert.equal(registryRow.omitted, 3);
+        assert.deepEqual(registryRow.attempts, [{ registry: 'https://r1.example', ok: false }]);
+        assert.deepEqual(registryRow.candidates.map((version) => version.version), ['1.2.0', '1.1.0']);
+        assert.equal(registryRow.latest.version, '1.2.0');
+        const gitRow = scan.bundles.find((bundle) => bundle.name === 'gitpkg2');
+        assert.equal(gitRow.status, 'update-available');
+        assert.equal(gitRow.latest.version, '1.1.0');
+        assert.equal(gitRow.latest.spec, 'git+https://github.com/acme/gitpkg2.git#newsha');
+        assert.equal(gitRow.sourceKind, 'git');
+        const applied = await applyUpdates(manager, scan, { selected: ['upd-meta', 'gitpkg2'] });
+        assert.equal(applied.ok, true);
+        assert.deepEqual(calls[0], { name: 'upd-meta', version: '1.2.0', options: { registry: REGISTRY_URL } });
+        assert.deepEqual(calls[1], { name: 'gitpkg2', version: '1.1.0', options: { spec: 'git+https://github.com/acme/gitpkg2.git#newsha' } });
+        const failedEntry = applied.updates.find((entry) => entry.name === 'upd-meta');
+        assert.equal(failedEntry.failedAt, 'registry');
+        assert.deepEqual(failedEntry.pendingBuilds, ['esbuild']);
+        assert.deepEqual(failedEntry.approvedBuilds, []);
+        assert.equal(failedEntry.error.code, 'stale-approval');
     });
 
     await test('full update runs scan, host update and unified checks with sentinel capabilities and risk mapping', async () => {
@@ -477,6 +543,14 @@ try {
         const scanResult = await updateWithService.execute({ action: 'scan' });
         assert.equal(scanResult.ok, true);
         assert.equal(scanResult.scan.bundles.find((bundle) => bundle.name === 'upd').latest.version, '1.5.0');
+        const updateAttempt = await updateWithService.execute({ action: 'update' });
+        assert.equal(updateAttempt.ok, false);
+        assert.equal(updateAttempt.issues[0].code, 'E_TOOL_UPDATE_DISABLED');
+        assert.equal(updateAttempt.error, MESSAGES.toolUpdateDisabled);
+        const fullAttempt = await updateWithService.execute({ action: 'full' });
+        assert.equal(fullAttempt.ok, false);
+        assert.equal(fullAttempt.issues[0].code, 'E_TOOL_UPDATE_DISABLED');
+        assert.equal(manager.calls.length, 0, 'the model tool never installs updates');
     });
 
 
@@ -2914,6 +2988,188 @@ try {
         assert.deepEqual(actionCalls[2].params, { selected: ['beta'] });
         assert.equal(serialized.includes('so-update-dialog'), false);
         assert.ok(serialized.includes('Complete the review request'));
+    });
+
+    await test('declarative local patch weakly links review-after-update mechanisms into the update flow', async () => {
+        const patchHome = path.join(tmp, 'patch-mech-home');
+        const profileDir = path.join(patchHome, 'profiles', 'patchp');
+        write(path.join(profileDir, 'package.json'), JSON.stringify({ name: 'patch-profile' }));
+        write(path.join(patchHome, 'weak-guard', 'settings.json'), JSON.stringify({ enforcement: { unscanned: 'disable' } }));
+        const env = { DSH_HOME: patchHome, DSH_PROFILE: 'patchp' };
+        const conditionalPatch = {
+            schema: 'dsh-officer-kit/patch@1',
+            id: 'weak-review',
+            officer: 'security-officer',
+            targetPlugin: 'weak-guard',
+            version: '1.0.0',
+            display: { capabilityLabel: { zh: '更新审阅闸', en: 'Update review gate' } },
+            source: { kind: 'json-file', root: 'dsh-home', relativePath: 'weak-guard/settings.json', maxBytes: 4096 },
+            mechanisms: { reviewAfterUpdate: { whenPath: 'enforcement.unscanned', op: '!=', value: 'flag', effectivePath: 'enforcement.unscanned', message: { zh: '弱耦合插件提醒：更新后需完成审阅请求。', en: 'Weakly linked plugin: complete the review request after updating.' } } },
+        };
+        const badMissingSource = normalizeOfficerPatch({ ...conditionalPatch, id: 'bad-source', source: undefined }, { officerId: 'security-officer', existingAdapters: Object.keys(INTEGRATION_ADAPTERS) });
+        assert.equal(badMissingSource.ok, false);
+        assert.ok(badMissingSource.issues.some((issue) => issue.code === 'E_PATCH_MECHANISM'));
+        const badUnknown = normalizeOfficerPatch({ ...conditionalPatch, id: 'bad-unknown', mechanisms: { installDisable: true } }, { officerId: 'security-officer', existingAdapters: Object.keys(INTEGRATION_ADAPTERS) });
+        assert.equal(badUnknown.ok, false);
+        const normalized = normalizeOfficerPatch(conditionalPatch, { officerId: 'security-officer', existingAdapters: Object.keys(INTEGRATION_ADAPTERS) });
+        assert.equal(normalized.ok, true);
+        assert.equal(normalized.patch.mechanisms.reviewAfterUpdate.whenPath, 'enforcement.unscanned');
+        const saved = saveOfficerPatch({ officerId: 'security-officer', dirName: 'security-officer', env, input: conditionalPatch, existingAdapters: Object.keys(INTEGRATION_ADAPTERS), enabledBy: 'llm' });
+        assert.equal(saved.ok, true);
+        const enabled = enableOfficerPatch({ officerId: 'security-officer', existingAdapters: Object.keys(INTEGRATION_ADAPTERS), dirName: 'security-officer', env, id: 'weak-review', sha256: saved.sha256, enabledBy: 'llm', patchesEnabled: true });
+        assert.equal(enabled.ok, true);
+        const staticPatch = { ...conditionalPatch, id: 'weak-static', targetPlugin: 'weak-guard-static', mechanisms: { reviewAfterUpdate: true } };
+        delete staticPatch.source;
+        const savedStatic = saveOfficerPatch({ officerId: 'security-officer', dirName: 'security-officer', env, input: staticPatch, existingAdapters: Object.keys(INTEGRATION_ADAPTERS), enabledBy: 'llm' });
+        assert.equal(savedStatic.ok, true);
+        const enabledStatic = enableOfficerPatch({ officerId: 'security-officer', existingAdapters: Object.keys(INTEGRATION_ADAPTERS), dirName: 'security-officer', env, id: 'weak-static', sha256: savedStatic.sha256, enabledBy: 'llm', patchesEnabled: true });
+        assert.equal(enabledStatic.ok, true);
+        const manager = {
+            async listBundles() {
+                return [
+                    { name: 'weak-guard', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'weak-guard@1.0.0' },
+                    { name: 'weak-guard-static', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'weak-guard-static@1.0.0' },
+                ];
+            },
+            async listVersions() { return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], versions: [{ version: '1.1.0', publishedAt: '2026-01-01T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true }] }; },
+            async updateBundle() { throw new Error('preview must not install'); },
+        };
+        const config = { ...DEFAULTS, profile: 'patchp', watchedPlugins: [], patchesEnabled: true };
+        const preview = await runSecurityUpdate({ action: 'full', preview: true, pluginManager: manager, config, env });
+        assert.equal(preview.ok, true);
+        const byProvider = new Map(preview.mechanisms.map((item) => [item.provider, item]));
+        assert.equal(byProvider.get('weak-guard').source, 'patch:weak-review');
+        assert.equal(byProvider.get('weak-guard').effective, 'disable');
+        assert.ok(byProvider.get('weak-guard').message.zh.includes('审阅请求'));
+        assert.ok(byProvider.get('weak-guard').targets.includes('weak-guard'));
+        assert.ok(byProvider.has('weak-guard-static'));
+        assert.ok(byProvider.get('weak-guard-static').message.en.length > 0);
+        write(path.join(patchHome, 'weak-guard', 'settings.json'), JSON.stringify({ enforcement: { unscanned: 'flag' } }));
+        const flagged = await runSecurityUpdate({ action: 'full', preview: true, pluginManager: manager, config, env });
+        assert.equal(flagged.mechanisms.some((item) => item.provider === 'weak-guard'), false);
+        assert.equal(flagged.mechanisms.some((item) => item.provider === 'weak-guard-static'), true);
+        disableOfficerPatch({ dirName: 'security-officer', env, id: 'weak-static', enabledBy: 'llm' });
+        const offStatic = await runSecurityUpdate({ action: 'full', preview: true, pluginManager: manager, config, env });
+        assert.equal(offStatic.mechanisms.some((item) => item.provider === 'weak-guard-static'), false);
+        const checks = await unifiedChecks({ pluginManager: manager, config, env });
+        const patchItem = checks.integrations.find((item) => item.name === 'weak-guard');
+        assert.ok(patchItem);
+        assert.equal(patchItem.data.mechanisms.reviewAfterUpdate.source, 'patch:weak-review');
+    });
+
+    await test('client decision enable reports activation failure from runtime health instead of success', async () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        const airlock = { name: 'dsh-plugin-airlock', installed: true, enabled: true, version: '0.2.1', compatibility: 'compatible', mode: 'matrix', adapter: { capability: 'airlock', surface: 'service+slots', rpc: ['scanInstalled', 'trust'], actions: [{ id: 'trust', rpc: 'airlock.trust', primary: true }] }, data: { available: true, reports: [] } };
+        const body = (runtimeHealthy) => ({
+            ok: true, schema: 'dsh-security-officer/overview@1', capturedAt: '2026-01-02T03:04:05.000Z',
+            checks: {
+                ok: true,
+                capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, scannedPlugins: [], findings: [] },
+                host: { ok: true, summary: { bundles: 1, enabled: 1, missing: 0, errors: 0 }, errors: [] },
+                integrations: [airlock],
+                fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@2', dimensionIds: [], targets: [] },
+                inventory: [{ name: 'dsh-score', version: '0.2.44', installed: true, enabled: true, sourceKind: 'npm', availability: 'profile' }],
+                runtime: {
+                    schema: 'dsh-security-officer/runtime-health@1', capturedAt: '2026-01-02T03:04:05.000Z',
+                    healthy: runtimeHealthy ? ['dsh-score'] : [], waiting: [], stopped: [],
+                    unhealthy: runtimeHealthy ? [] : [{ name: 'dsh-score', fibers: [{ uid: 658, state: 'FAILED', error: null }], transitions: [] }],
+                    summary: { plugins: 1, fibers: 1, healthy: runtimeHealthy ? 1 : 0, waiting: 0, unhealthy: runtimeHealthy ? 0 : 1, stopped: 0 },
+                },
+                risk: null, decisions: [{ packageName: 'dsh-score', version: '0.2.44', enabled: false, provider: 'dsh-plugin-airlock', actions: [{ id: 'trust', rpc: 'airlock.trust', primary: true }] }],
+                anomalies: [], privacy: { signals: [], testUnverifiedSignals: [], testSignals: [] }, issues: [],
+            },
+            actions: [], lastUpdate: null, versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        });
+        let current = body(false);
+        let nextBody = body(false);
+        let rpcCalls = 0;
+        const fetchMock = async (url) => {
+            if (String(url).includes('/security-officer/api/overview')) return { ok: true, json: async () => current };
+            return { ok: true, json: async () => ({ ok: true }) };
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(current)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        let loaded = null;
+        vm.runInNewContext(code, { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage, fetch: fetchMock });
+        const stores = new Map();
+        let currentHooks = [];
+        let hookIndex = 0;
+        const getStore = (key) => { if (!stores.has(key)) stores.set(key, []); return stores.get(key); };
+        const reactStub = {
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    const previousHooks = currentHooks;
+                    const previousIndex = hookIndex;
+                    currentHooks = getStore(type);
+                    hookIndex = 0;
+                    try { return type(fullProps); } finally { currentHooks = previousHooks; hookIndex = previousIndex; }
+                }
+                return [type, props, ...children];
+            },
+            useState: (initial) => {
+                const hooks = currentHooks;
+                const index = hookIndex++;
+                if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial;
+                const set = (value) => { hooks[index] = typeof value === 'function' ? value(hooks[index]) : value; };
+                return [hooks[index], set];
+            },
+            useEffect: () => {},
+            useCallback: (fn) => fn,
+        };
+        reactStub.Component.prototype.isReactComponent = {};
+        const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const slotCalls = [];
+        const t = (key) => (key === 'decisions.actionFailed' ? 'decisionFailed:{name}:{message}' : key === 'decisions.activationUnhealthy' ? 'activationFailed:{state}' : key);
+        client.apply({
+            effect(fn) { fn(); },
+            locale: { register() {}, bind() { return t; } },
+            connection: { rpc: { call: async () => { rpcCalls += 1; current = nextBody; return { ok: true, value: { ok: true } }; } } },
+            slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } },
+        });
+        const panelStore = getStore('panel');
+        const mainComponent = slotCalls.find((call) => call.meta.name === 'main').component;
+        const renderTree = () => {
+            currentHooks = panelStore;
+            hookIndex = 0;
+            return mainComponent({ t });
+        };
+        const findAll = (node, predicate, out = []) => {
+            if (Array.isArray(node)) {
+                if (predicate(node)) out.push(node);
+                if (typeof node[0] === 'string') {
+                    for (const item of node.slice(2)) findAll(item, predicate, out);
+                } else {
+                    for (const item of node) findAll(item, predicate, out);
+                }
+            } else if (node && typeof node === 'object') {
+                if (predicate(node)) out.push(node);
+                if (node.children) findAll(node.children, predicate, out);
+            }
+            return out;
+        };
+        const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+        let tree = renderTree();
+        let trustButton = findAll(tree, (node) => Array.isArray(node) && node[0] === 'button' && node[2] === 'decisions.approve')[0];
+        assert.ok(trustButton, 'decision approve action is rendered');
+        trustButton[1].onClick();
+        await flush(); await flush(); await flush();
+        tree = renderTree();
+        let serialized = JSON.stringify(tree);
+        assert.equal(rpcCalls, 1);
+        assert.ok(serialized.includes('decisionFailed:dsh-score:activationFailed:FAILED'), 'failed activation is reported instead of success');
+        assert.equal(serialized.includes('decisions.trustOk'), false);
+        nextBody = body(true);
+        trustButton = findAll(tree, (node) => Array.isArray(node) && node[0] === 'button' && node[2] === 'decisions.approve')[0];
+        trustButton[1].onClick();
+        await flush(); await flush(); await flush();
+        tree = renderTree();
+        serialized = JSON.stringify(tree);
+        assert.equal(rpcCalls, 2);
+        assert.ok(serialized.includes('decisions.trustOk'));
+        assert.equal(serialized.includes('activationFailed:FAILED'), false);
     });
 
 } finally {

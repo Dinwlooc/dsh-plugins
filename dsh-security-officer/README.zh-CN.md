@@ -16,7 +16,7 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 ### 开箱即用
 
 - 安全官主页（会话标签与 Harness 级主栏面板）展示生态脉冲仪表、哨兵发现类别分布、宿主健康、全部插件清单、安全插件联动矩阵、哨兵派生风险分与联动发现，并提供刷新、扫描更新与全面插件更新动作。
-- 模型工具 `security_officer_update`（`scan`/`update`/`check`/`full`）、`security_officer_config` 与 `security_officer_patch` 提供联动发现与宿主状态、执行统一检查、把版本查询/更新委托给宿主插件管理器，并管理声明式本地补丁；插件不直接修改被检查插件。
+- 模型工具 `security_officer_update`（`scan`/`check`；模型工具侧禁用插件更新）、`security_officer_config` 与 `security_officer_patch` 提供联动发现与宿主状态、执行统一检查、把版本查询/更新委托给宿主插件管理器，并管理声明式本地补丁；插件不直接修改被检查插件。
 
 ### 与其他插件的相互作用
 
@@ -24,16 +24,16 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 
 ### 自定义行为
 
-- 使用 `security_officer_config`（`list`/`get`/`set`）或编辑持久化文件 `$DSH_HOME/security-officer/config.json` 修改 `enabled`、`patchesEnabled`、`profile`、`includePrerelease`、自动检查 TTL、`sentinelRefreshOnIdle`、`sentinelRefreshTtlSeconds`、`sentinelPanelWaitMs`、`backfillEnabled`、`backfillMaxTargets` 与 `watchedPlugins`；持久化值覆盖插件配置与默认表，profile 环境变量在检查时读取。
+- 使用 `security_officer_config`（`list`/`get`/`set`）或编辑持久化文件 `$DSH_HOME/security-officer/config.json` 修改 `enabled`、`patchesEnabled`、`profile`、自动检查 TTL、`sentinelRefreshOnIdle`、`sentinelRefreshTtlSeconds`、`sentinelPanelWaitMs`、`backfillEnabled`、`backfillMaxTargets` 与 `watchedPlugins`；持久化值覆盖插件配置与默认表，profile 环境变量在检查时读取。
 - 位于“扫描更新”旁的“补全安全信息”按键筛选已安装、存在五维缺口且能明确定位仓库的插件：在会话视图中按 `props.sessionId` 查找该会话的活跃代理，并经宿主命令通道为该会话提交一条 `/score <repos...>` 命令；主面板或无活跃会话时改为返回 `/score <repo>` 回退命令并给出会话不可用诊断。面板不会直接调用任何插件工具，也不修改 `dsh-score`。
-- 通过界面动作或 `POST /security-officer/api/update`（`{action, preview?, selected?}`，校验同源）执行 scan/update/check/full，或调用 `security_officer_update`；`full` 以 `preview=true` 返回列表、以 `selected` 安装所选插件；`enabled=false` 时 `security_officer_update` 返回禁用结果且不执行检查。这些控制在插件已安装时有效；版本更新仍取决于宿主插件管理器与重启/HMR 状态。
+- 通过界面动作或 `POST /security-officer/api/update`（`{action, preview?, selected?}`，校验同源）执行 scan/update/check/full；`full` 以 `preview=true` 返回列表、以 `selected` 安装所选插件；模型工具 `security_officer_update` 只允许 `scan`/`check`，`update`/`full` 返回 `E_TOOL_UPDATE_DISABLED`；`enabled=false` 时 `security_officer_update` 返回禁用结果且不执行检查。这些控制在插件已安装时有效；版本更新仍取决于宿主插件管理器与重启/HMR 状态。
 
 ## 面向开发者
 
 ### 功能与行为
 
 - 联动发现与本地插件检查：通用安全发现与风险分来自联动的开源哨兵服务或缓存（含信任联动发现）；安全官自身不执行本地插件源码扫描。面向开发者的哨兵发现会拆分到独立的“本地插件检查”面板，包括本地发布/适配建议以及本地测试子串或凭据式字符串检测（蓝/紫）。
-- 全面插件更新：`security_officer_update` 支持 `scan`（调用宿主 `listBundles`/`listVersions` 找出可更新的兼容稳定版）、`update`（扫描后经宿主 `updateBundle` 逐个更新）、`check`（仅本地统一检查）、`full`（先以 `preview=true` 扫描并列出可更新插件与适用的更新后审阅机制，等待用户勾选并最终确认后，再以 `selected` 仅安装所选更新并运行统一检查；未确认不会下载或安装）。
+- 全面插件更新：模型工具 `security_officer_update` 只支持 `scan`（调用宿主 `listBundles`/`listVersions` 找出可更新候选，Git 来源 bundle 经宿主 `pluginMarket` 获取 pinned commit spec）与 `check`（仅本地统一检查）；`update`/`full` 对模型工具禁用并返回 `E_TOOL_UPDATE_DISABLED`。插件更新只在安全官面板中由用户确认后执行：面板以 `preview=true` 扫描并列出可更新插件与适用的更新后审阅机制，用户勾选并最终确认后才以 `selected` 仅安装所选更新并运行统一检查；未确认不会下载或安装。扫描结果保留宿主 `omitted`、`attempts` 与候选版本列表，预发布版本按宿主原生规则不进入候选；安装结果回传 `failedAt`、`pendingBuilds`、`approvedBuilds` 与 `restore`。
 - 更新后审阅机制基本接口：适配层可在描述表声明 `mechanisms.reviewAfterUpdate`，采集器可按配置条件返回 `mechanisms.reviewAfterUpdate.active`（airlock 读取 `.airlock/settings.json` 的 `enforcement.unscanned`，`disable` 或默认时生效、`flag` 时失效）；更新确认窗与更新结果据此提醒用户更新后仍需完成该插件的审阅请求才会真正启用。
 - 更新选版：跳过不兼容、已弃用与（默认）预发布版本；Git 组合包标记 `needs-spec`，不自动更新。
 - 统一检查：联动哨兵发现、宿主组合包健康（数量、启用、缺失、加载异常）、全部组合包清单（含安装、启用、官方、可更新与异常状态；按官方、npm 作者、本地来源分类，前端可折叠分组）、插件运行态健康（内部读取 Cordis fiber 状态与迁移历史）以及受观测安全插件的安装/启用状态。安全官覆盖所有插件，不只覆盖安全类插件。
@@ -45,7 +45,7 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 - 发现类别标签：准入、发布、适配与协议四类标签带 `audience` 与 `tone`。开发者建议使用蓝色（低风险建议，例如测试子串/占位串）与紫色（必改建议），不计入面向用户的黄/红风险仪表；只有开启哨兵全生态扫描后，发布检查发现才转为面向用户的黄色警告与红色错误。
 - DeepSeek Harness 更新日志集成：吞并本地更新日志能力，明确跟踪 DeepSeek Harness 本体的版本发布说明而非本插件；`GET /security-officer/api/release-notes` 返回最新版本发布说明、落后版本数、风险更新计数与逐条风险要点；即使已是最新或版本列表中缺少中间版本，仍保留最新版本条目而不置空。
 - 插件更新日志：随包提供 `changelog.json`（`dsh-officer-kit/changelog@1`），记录兼容层轮替与面向用户的变更；`GET /security-officer/api/changelog` 返回 `{ ok: true, section }`，读模型提供 `officer.changelog` 数据段；文件缺失或无效时降级并产出 DiagnosticIssue。前端用 `officerShell.ChangelogCard` 以“插件更新日志”标题渲染，与“DeepSeek Harness 更新日志”卡片分开显示。
-- 声明式本地补丁通道（Phase 1）：全局 `patchesEnabled` 默认 `true`，但每个已保存补丁默认禁用，只有显式携带匹配 `sha256` 才能启用；补丁存放在 `$DSH_HOME/security-officer/patches/<id>.patch.json`，状态写入 `state.json`。仅接受 `dsh-home`/`profile-dir` 下的受限只读 JSON 源、点路径投影指标/信号、手动命令与 https 外链；可执行 JS、任意路由/RPC 写动作与覆盖活跃内置适配器一律拒绝。坏补丁或越界路径隔离为 `quarantined` 并产出 `layer: patch` 的 DiagnosticIssue。补丁适配器以 `origin: patch`、`maturity: experimental` 进入联动列表，携带指标/摘要/手动动作与本地化 display 文案，读模型新增 `officer.patches` 数据段。安全官为当前该通道唯一接入方；可执行 JS 留待 Phase 2，需 Owner 明确授权。`security_officer_patch` 工具支持 `list|validate|save|enable|disable|rollback`；`POST /security-officer/api/action` 在同源校验下接受 `patch-enable`/`patch-disable`/`patch-rollback` 与 `params` `{ id, sha256 }`。
+- 声明式本地补丁通道（Phase 1）：全局 `patchesEnabled` 默认 `true`，但每个已保存补丁默认禁用，只有显式携带匹配 `sha256` 才能启用；补丁存放在 `$DSH_HOME/security-officer/patches/<id>.patch.json`，状态写入 `state.json`。仅接受 `dsh-home`/`profile-dir` 下的受限只读 JSON 源、点路径投影指标/信号、手动命令与 https 外链；补丁可通过 `mechanisms.reviewAfterUpdate` 静态声明或按受限 JSON 源的 `whenPath/op/value`、`fromPath` 条件声明更新后审阅机制（可选 `effectivePath` 与本地化 `message`），由通用机制解析器弱耦合地接入更新确认窗与结果提醒，无需修改安全官源码；可执行 JS、任意路由/RPC 写动作与覆盖活跃内置适配器一律拒绝。坏补丁或越界路径隔离为 `quarantined` 并产出 `layer: patch` 的 DiagnosticIssue。补丁适配器以 `origin: patch`、`maturity: experimental` 进入联动列表，携带指标/摘要/手动动作与本地化 display 文案，读模型新增 `officer.patches` 数据段。安全官为当前该通道唯一接入方；可执行 JS 留待 Phase 2，需 Owner 明确授权。`security_officer_patch` 工具支持 `list|validate|save|enable|disable|rollback`；`POST /security-officer/api/action` 在同源校验下接受 `patch-enable`/`patch-disable`/`patch-rollback` 与 `params` `{ id, sha256 }`。
 - 鸣谢栏：页脚写明 `dsh-xray 0.11.0 [运行态健康思路来源]` 与 `dsh-context [前端侧边栏/主面板样式与布局参考]`。
 - 配置读写：`security_officer_config` 支持 `list/get/set`，写入 `$DSH_HOME/security-officer/config.json`。
 - `enabled=false` 时 `security_officer_update` 返回禁用结果，不执行检查。
@@ -56,7 +56,7 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 
 | 工具 | 参数 | 返回 |
 |---|---|---|
-| `security_officer_update` | `action`: `scan` / `update` / `check` / `full`（缺省 `scan`）；`preview?`（仅 `full` 布尔，列出更新与机制提醒而不下载安装）；`selected?`（插件名数组，仅安装所选项） | `{ok, schema, action, capturedAt, preview?, scan?, updates?, checks?, mechanisms?, issues}` |
+| `security_officer_update` | `action`: `scan` / `check`（缺省 `scan`）；`update`/`full` 禁用并返回 `E_TOOL_UPDATE_DISABLED` | `{ok, schema, action, capturedAt, scan?, checks?, issues}` |
 | `security_officer_config` | `action`: `list` / `get` / `set`；`key`、`value` | `{ok, keys, issues}` 或 `{ok, key, value, source, issues}` |
 | `security_officer_patch` | `action`: `list` / `validate` / `save` / `enable` / `disable` / `rollback`；`patch`、`id`、`sha256` | `{ok, action, ..., issues}`；validate/save 返回补丁 `sha256`，enable 必须携带匹配值 |
 
@@ -79,7 +79,6 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 | `enabled` | `true` | 安全官工具总开关 |
 | `patchesEnabled` | `true` | 声明式本地补丁通道总开关；单补丁仍默认禁用，显式携带匹配 sha256 才能启用 |
 | `profile` | `""` | 环境变量未指定 profile 时要检查的 profile 名 |
-| `includePrerelease` | `false` | 更新选版是否允许预发布版本 |
 | `updateCheckTtlSeconds` | `1800` | 自动版本检查开关：大于 0 时在首次读取与宿主插件清单变化（事件驱动）时检查；0 表示关闭自动检查 |
 | `sentinelRefreshOnIdle` | `true` | 模型空闲时是否允许联动的开源哨兵服务刷新已安装插件报告 |
 | `sentinelRefreshTtlSeconds` | `1800` | 两次空闲哨兵刷新之间的最小秒数；`0` 表示每次空闲都允许 |
@@ -104,10 +103,10 @@ profile 解析顺序：`DSH_PROFILE_DIR` 环境变量 → `DSH_PROFILE` 环境�
 
 ```bash
 dsh plugin --profile desktop add link:<本目录绝对路径>
-dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.5.0
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.5.1
 ```
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=57 fail=0
+# RESULT security-officer: pass=60 fail=0
 ```

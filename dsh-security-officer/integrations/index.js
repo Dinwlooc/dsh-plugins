@@ -25,7 +25,7 @@ function declaredMechanism(descriptor, id) {
 }
 
 /** Resolve active baseline mechanisms (for example review-after-update) from adapter declarations and collector data. */
-export function collectUpdateMechanisms({ bundles = [], env = process.env, profileDir = null } = {}) {
+export function collectUpdateMechanisms({ bundles = [], env = process.env, profileDir = null, providers = [] } = {}) {
     const out = [];
     const rows = Array.isArray(bundles) ? bundles : [];
     for (const [name, descriptor] of Object.entries(INTEGRATION_ADAPTERS)) {
@@ -46,6 +46,23 @@ export function collectUpdateMechanisms({ bundles = [], env = process.env, profi
             active: true,
             effective: conditional && conditional.effective !== undefined ? conditional.effective : null,
             source: conditional && conditional.source ? conditional.source : null,
+            message,
+        });
+    }
+    for (const provider of Array.isArray(providers) ? providers : []) {
+        const name = provider && typeof provider.name === 'string' ? provider.name : '';
+        if (name === '' || out.some((item) => item.provider === name)) continue;
+        const bundle = rows.find((row) => row && row.name === name);
+        if (!bundle || bundle.installed !== true || bundle.enabled !== true) continue;
+        const detail = provider.mechanisms && typeof provider.mechanisms === 'object' && provider.mechanisms.reviewAfterUpdate && typeof provider.mechanisms.reviewAfterUpdate === 'object' ? provider.mechanisms.reviewAfterUpdate : null;
+        if (!detail || detail.active !== true) continue;
+        const message = detail.message || DEFAULT_REVIEW_AFTER_UPDATE_MESSAGE;
+        out.push({
+            id: INTEGRATION_MECHANISMS.reviewAfterUpdate,
+            provider: name,
+            active: true,
+            effective: detail.effective !== undefined ? detail.effective : null,
+            source: detail.source || null,
             message,
         });
     }

@@ -77,9 +77,7 @@ function createUpdateTool(ctx, state, runtimeProvider, envProvider, scanState, s
             type: 'object',
             additionalProperties: false,
             properties: {
-                action: { type: 'string', enum: ['scan', 'update', 'check', 'full'], description: 'scan lists newer compatible versions; update scans then applies; check runs unified local checks; full with preview=true lists updates for user confirmation, then full with selected=[names] installs only those updates and runs checks.' },
-                preview: { type: 'boolean', description: 'For action=full: scan and return the update list without downloading or installing anything.' },
-                selected: { type: 'array', items: { type: 'string' }, description: 'For action=full or update: install only these update-available plugin names; omit only when the user has approved all updates.' },
+                action: { type: 'string', enum: ['scan', 'check'], description: 'scan lists newer compatible versions from the host plugin manager without installing; check runs unified local checks. Plugin updates are intentionally unavailable to the model tool and run only through the Security Officer panel after the user confirms.' },
             },
         },
         output: {
@@ -91,12 +89,14 @@ function createUpdateTool(ctx, state, runtimeProvider, envProvider, scanState, s
             if (state.config.enabled === false) {
                 return { ok: false, disabled: true, schema: 'dsh-security-officer/security-update@1', action, error: MESSAGES.disabled, issues: [officerErrorIssue(MESSAGES.disabled, { code: 'E_SECURITY_DISABLED', severity: 'info', user: { title: { zh: '安全官已禁用', en: 'Security Officer disabled' }, summary: { zh: MESSAGES.disabled, en: MESSAGES.disabled }, nextSteps: [] } })] };
             }
-            if (!['scan', 'update', 'check', 'full'].includes(action)) {
-                const message = render(MESSAGES.invalidUpdateAction, { action: String(action) });
-                return { ok: false, schema: 'dsh-security-officer/security-update@1', action, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_ACTION', facts: { action: String(action) } })] };
+            if (!['scan', 'check'].includes(action)) {
+                const disabled = action === 'update' || action === 'full';
+                const message = disabled ? MESSAGES.toolUpdateDisabled : render(MESSAGES.invalidUpdateAction, { action: String(action) });
+                return { ok: false, schema: 'dsh-security-officer/security-update@1', action, error: message, issues: [officerErrorIssue(message, { code: disabled ? 'E_TOOL_UPDATE_DISABLED' : 'E_INVALID_UPDATE_ACTION', facts: { action: String(action) } })] };
             }
             const pluginManager = typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined;
-            return runSecurityUpdate({ action, pluginManager, config: state.config, env: envProvider ? envProvider() : process.env, runtimeProvider, scanState, serviceProbe, ...(args.preview !== undefined ? { preview: args.preview } : {}), ...(args.selected !== undefined ? { selected: args.selected } : {}) });
+            const pluginMarket = typeof ctx.get === 'function' ? ctx.get('pluginMarket') : undefined;
+            return runSecurityUpdate({ action, pluginManager, pluginMarket, config: state.config, env: envProvider ? envProvider() : process.env, runtimeProvider, scanState, serviceProbe });
         },
     };
 }
@@ -190,7 +190,7 @@ export function apply(ctx, rawConfig = {}) {
     registerOwnedTool(ctx, createUpdateTool(ctx, state, runtimeProvider, runtimeEnv, scanState, serviceProbe), 'dsh-security-officer: security_officer_update');
     registerOwnedTool(ctx, createPatchTool(state, runtimeEnv, serviceProbe), 'dsh-security-officer: security_officer_patch');
     const getPluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined);
-    const actions = createDashboardActions({ state, getPluginManager, runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe, sentinelLink, getAgents: () => (typeof ctx.get === 'function' ? ctx.get('agents') : undefined), getCommands: () => (typeof ctx.get === 'function' ? ctx.get('commands') : undefined) });
+    const actions = createDashboardActions({ state, getPluginManager, getPluginMarket: () => (typeof ctx.get === 'function' ? ctx.get('pluginMarket') : undefined), runtimeProvider, envProvider: runtimeEnv, scanState, serviceProbe, sentinelLink, getAgents: () => (typeof ctx.get === 'function' ? ctx.get('agents') : undefined), getCommands: () => (typeof ctx.get === 'function' ? ctx.get('commands') : undefined) });
     if (typeof ctx.on === 'function') {
         ctx.effect(() => {
             const off = ctx.on('agent/status', (payload) => {

@@ -3,6 +3,55 @@
   "plugin": "@dinwlooc/dsh-security-officer",
   "entries": [
     {
+      "version": "0.5.1",
+      "date": "2026-12-29",
+      "title": {
+        "zh": "本地补丁弱耦合声明更新后审阅机制",
+        "en": "Local patches weakly link review-after-update mechanisms"
+      },
+      "summary": {
+        "zh": "声明式本地补丁现可用 mechanisms.reviewAfterUpdate 静态或条件声明其他插件的更新后审阅机制，由通用机制解析器接入更新确认窗与结果提醒，无需修改安全官源码；补丁仍不可覆盖内置适配器。",
+        "en": "Declarative local patches can now declare another plugin's review-after-update mechanism statically or conditionally via mechanisms.reviewAfterUpdate, and the generic mechanism resolver surfaces it in update confirmation and result notices without editing security-officer source; patches still cannot override built-in adapters."
+      },
+      "changes": [
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "补丁 schema 新增 mechanisms.reviewAfterUpdate：支持 true 静态声明、带 message 的 active 声明、按 source JSON 的 whenPath/op/value 条件声明（可附 effectivePath）与 fromPath 原样读取；条件或 fromPath 需补丁提供 source，未知机制或字段会被拒绝并产出 E_PATCH_MECHANISM/E_PATCH_PATH。",
+            "en": "The patch schema adds mechanisms.reviewAfterUpdate: it supports static true, active with an optional message, a whenPath/op/value condition against the source JSON (with optional effectivePath), and a fromPath passthrough; conditions and fromPath require a patch source, while unknown mechanisms or fields are rejected with E_PATCH_MECHANISM/E_PATCH_PATH."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "更新扫描与预览将已启用本地补丁声明的 reviewAfterUpdate 机制并入通用机制解析器：仅当目标插件在扫描结果中已安装且启用、补丁启用且条件成立时提醒；停用补丁或条件不成立即不再提醒，更新结果仍按实际成功更新的插件收窄 targets。",
+            "en": "Update scans and previews merge review-after-update mechanisms declared by enabled local patches into the generic mechanism resolver: a notice appears only when the target plugin is installed and enabled in the scan, the patch is enabled, and its condition holds; disabling the patch or falsifying the condition removes the notice, and apply results still narrow targets to actually updated plugins."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "安全官待确认事项中的启用/信任动作在动作后重新读取总览并验收目标插件：只有目标已启用且运行态健康才提示成功；若运行纤维处于 FAILED 或仍处于停用，则明确返回激活失败原因，不再误报启用成功。",
+            "en": "Enable/trust actions in Security Officer pending decisions now re-read the overview after the action and verify the target plugin: success is reported only when the plugin is enabled and its runtime is healthy; when a fiber is FAILED or the plugin remains disabled, an explicit activation-failure reason is returned instead of a false success."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "模型工具 security_officer_update 禁用插件更新通道：仅允许 scan 与 check，update/full 返回 E_TOOL_UPDATE_DISABLED；批量更新只能在安全官面板经用户查看待更新列表并确认后执行。",
+            "en": "The model tool security_officer_update disables its plugin-update channel: only scan and check are allowed, while update/full return E_TOOL_UPDATE_DISABLED; batch updates run only from the Security Officer panel after the user reviews the pending list and confirms."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "补齐宿主更新信息转发：扫描行保留宿主 omitted、attempts 与候选版本列表，Git 来源 bundle 经宿主 pluginMarket 读取 pinned commit spec 候选；安装结果回传 failedAt、pendingBuilds、approvedBuilds 与 restore，并向宿主 updateBundle 传递 registry 或 spec；预发布版本与宿主原生规则一致不再进入候选，移除 includePrerelease 配置键。",
+            "en": "Completes host update-info forwarding: scan rows keep host omitted, attempts and the candidate version list, Git-origin bundles obtain pinned commit-spec candidates from host pluginMarket; apply results forward failedAt, pendingBuilds, approvedBuilds and restore, and pass registry or spec to host updateBundle; prerelease versions are excluded to match the host native rule and the includePrerelease config key is removed."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.5.0",
       "date": "2026-12-29",
       "title": {

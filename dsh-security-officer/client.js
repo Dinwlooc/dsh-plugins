@@ -604,6 +604,9 @@ function createOfficerShell(options) {
       'decisions.airlockState.disabled': '已停用',
       'decisions.airlockState.mismatch': '接口不兼容',
       'decisions.airlockState.unhealthy': '运行异常',
+      'decisions.activationUnhealthy': '插件激活失败（运行态：{state}）',
+      'decisions.activationDisabled': '操作后插件仍未启用',
+      'decisions.verifyUnavailable': '无法验证插件启用结果',
       'decisions.airlockState.unverified': '兼容性未确认',
       'decisions.airlockState.pending': '等待依赖',
       'anomalies.title': '异常工况',
@@ -915,6 +918,9 @@ function createOfficerShell(options) {
       'decisions.airlockState.disabled': 'disabled',
       'decisions.airlockState.mismatch': 'interface mismatch',
       'decisions.airlockState.unhealthy': 'unhealthy',
+      'decisions.activationUnhealthy': 'Plugin activation failed (runtime state: {state})',
+      'decisions.activationDisabled': 'The plugin is still disabled after the action',
+      'decisions.verifyUnavailable': 'Could not verify plugin activation',
       'decisions.airlockState.unverified': 'compatibility unverified',
       'decisions.airlockState.pending': 'waiting for dependencies',
       'anomalies.title': 'Abnormal conditions',
@@ -1564,10 +1570,12 @@ function createOfficerShell(options) {
             if (!response.ok || !body) throw new Error((body && body.error) || ('HTTP ' + response.status));
             writeCachedOverview(body);
             setState({ phase: 'ready', data: body, refreshing: false, cached: false, error: null });
+            return body;
           })
           .catch((error) => {
             const message = error instanceof Error ? error.message : String(error);
             setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: false, error: message } : { phase: 'error', message }));
+            return null;
           });
       }, []);
 
@@ -1700,8 +1708,28 @@ function createOfficerShell(options) {
             if (typeof rpcCall !== 'function') throw new Error('Integration connection unavailable');
             await rpcCall(action.rpc, { name });
           }
+          const latest = await load();
+          const enablesPlugin = /(?:trust|enable|approve)/i.test(String(action.id || ''));
+          if (enablesPlugin) {
+            if (!latest) {
+              setDecisionNotice({ ok: false, actionId: action.id, name, error: t('decisions.verifyUnavailable') });
+              return;
+            }
+            const inventory = latest.checks && Array.isArray(latest.checks.inventory) ? latest.checks.inventory : [];
+            const entry = inventory.find((candidate) => candidate && candidate.name === name);
+            const runtime = latest.checks && latest.checks.runtime ? latest.checks.runtime : null;
+            const unhealthy = runtime && Array.isArray(runtime.unhealthy) ? runtime.unhealthy.find((candidate) => candidate && candidate.name === name) : null;
+            const enabledNow = Boolean(entry && entry.enabled === true);
+            if (!enabledNow || unhealthy) {
+              const failedStates = unhealthy && Array.isArray(unhealthy.fibers) ? unhealthy.fibers.map((fiber) => fiber && fiber.state).filter(Boolean) : [];
+              const error = unhealthy
+                ? fmt(t('decisions.activationUnhealthy'), { state: failedStates.length > 0 ? failedStates.join(', ') : 'FAILED' })
+                : t('decisions.activationDisabled');
+              setDecisionNotice({ ok: false, actionId: action.id, name, error });
+              return;
+            }
+          }
           setDecisionNotice({ ok: true, actionId: action.id, name });
-          await load();
         } catch (error) {
           setDecisionNotice({ ok: false, actionId: action.id, name, error: error instanceof Error ? error.message : String(error) });
         } finally {
