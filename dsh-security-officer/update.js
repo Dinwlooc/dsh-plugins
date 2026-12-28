@@ -9,6 +9,7 @@ import { describeIntegration, collectIntegrationSignals, buildFiveDimensionSumma
 import { buildTargetCatalog } from './integrations/target-catalog.js';
 import { collectOfficerPatches, createOfficerPatchesSection } from './lib/officer-kit/index.js';
 import { officerErrorIssue, hostUnavailableIssue, mergeIssues, collectChecksIssues } from './issues.js';
+import { readAirlockObservations, buildAirlockObservations, saveAirlockObservations } from './integrations/airlock.js';
 
 export const UPDATE_TOOL_SCHEMA = 'dsh-security-officer/security-update@1';
 
@@ -574,7 +575,11 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
         const record = patchRecords.find((entry) => entry && entry.id === adapter.patchId);
         integrations.push(buildPatchIntegrationItem(adapter, record, inventory));
     }
-    const signals = collectIntegrationSignals({ integrations, inventory, capturedAt });
+    const airlockItem = integrations.find((item) => item && item.adapter && item.adapter.collector === 'airlock');
+    const airlockProfileDir = resolvedProfile && typeof resolvedProfile.dir === 'string' ? resolvedProfile.dir : '';
+    const previousAirlockObservations = airlockItem && airlockProfileDir !== '' ? readAirlockObservations(env, airlockProfileDir) : null;
+    const signals = collectIntegrationSignals({ integrations, inventory, capturedAt, airlockObservations: previousAirlockObservations });
+    if (airlockItem && airlockProfileDir !== '') saveAirlockObservations(env, airlockProfileDir, buildAirlockObservations(airlockItem, inventory));
     const targetCatalog = buildTargetCatalog({ inventory, profileDir: resolvedProfile ? resolvedProfile.dir : null, home: resolvedProfile ? resolvedProfile.home : null });
     const fiveDimensions = buildFiveDimensionSummary(integrations, capturedAt, targetCatalog);
     const sentinelIntegration = integrations.find((item) => item && item.adapter && item.adapter.capability === 'open-source');

@@ -21,19 +21,19 @@ The packages are grouped by development track and availability. Integration-plat
 
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.4.1 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
-| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.2.0 | published | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.4.2 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
+| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.2.1 | published | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
 
 #### Other published plugins
 
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
-| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.2 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine with automatic session-load repair for deterministic V4 relationship corruptions |
-| `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.1 | published | Open-source release and safety sentinel: detects repository layout and per-plugin licenses, release metadata and DSH adaptation, and injects static-safety notices after risky file writes |
-| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.1.0 | published | Progress-gated exploration brake (soft/hard thresholds, timeline progress tools and declared-surface unlock hints) |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.2.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, DSH 0.3.x/0.4.x-compatible tool search and prompt injection |
-| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.2 | published | Warn-only token budget watchdog |
-| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.5.0 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
+| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.3 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine with automatic session-load repair for deterministic V4 relationship corruptions |
+| `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.2 | published | Open-source release and safety sentinel: detects repository layout and per-plugin licenses, release metadata and DSH adaptation, and injects static-safety notices after risky file writes |
+| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.1.1 | published | Progress-gated exploration brake (soft/hard thresholds, timeline progress tools and declared-surface unlock hints) |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.3.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, DSH 0.3.x/0.4.x-compatible tool search and prompt injection |
+| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.3 | published | Warn-only token budget watchdog |
+| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.5.1 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.2.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
 
 #### Internal plugins (unpublished)
@@ -88,7 +88,7 @@ node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=31 fail=0
 node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=134 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
 node dsh-budget-officer/test/run.mjs        # RESULT budget-officer test: pass=45 fail=0
-node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=51 fail=0
+node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=53 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=147 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=233 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0

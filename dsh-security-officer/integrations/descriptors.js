@@ -59,11 +59,6 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
         collector: 'sentinel',
         surface: 'service+tools',
         testedVersion: '0.1.0',
-        maturity: 'experimental',
-        maturityNote: Object.freeze({
-            zh: '开源哨兵的服务与缓存结构仍在演进，联动可能随上游版本调整。',
-            en: 'The sentinel service and cache structure are still evolving; the linkage may change with upstream versions.',
-        }),
         service: Object.freeze({ name: 'openSourceSentinel', methods: Object.freeze(['refresh', 'getCache', 'scanRepository', 'checkPackage', 'describeConfig']) }),
         tools: Object.freeze(['sentinel_scan', 'sentinel_publish_check', 'sentinel_config']),
         redirect: null,

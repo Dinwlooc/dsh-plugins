@@ -86,8 +86,8 @@ export function createSseHub({ eventName = 'overview' } = {}) {
     };
 }
 
-export function registerExactRoute(webServer, disposers, path, handler) {
-    const dispose = webServer.register({ kind: 'exact', path, handler });
+export function registerExactRoute(webServer, disposers, path, handler, auth = 'required') {
+    const dispose = webServer.register({ kind: 'exact', path, handler, auth });
     if (Array.isArray(disposers)) disposers.push(dispose);
     return dispose;
 }

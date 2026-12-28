@@ -10,6 +10,7 @@ export const DEFAULTS = Object.freeze({
     updateCheckTtlSeconds: 1800,
     sentinelRefreshOnIdle: true,
     sentinelRefreshTtlSeconds: 1800,
+    sentinelPanelWaitMs: 6000,
     backfillEnabled: true,
     backfillMaxTargets: 10,
     watchedPlugins: Object.freeze([
@@ -30,6 +31,7 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'updateCheckTtlSeconds', type: 'integer', min: 0, max: 86400, description: 'Automatic version-check switch: >0 enables event-driven checks on first read and host plugin changes; 0 disables automatic checks.' },
     { key: 'sentinelRefreshOnIdle', type: 'boolean', description: 'Allow the linked open-source sentinel service to be refreshed when the agent becomes idle.' },
     { key: 'sentinelRefreshTtlSeconds', type: 'integer', min: 0, max: 86400, description: 'Minimum seconds between idle sentinel refreshes; 0 allows every idle event.' },
+    { key: 'sentinelPanelWaitMs', type: 'integer', min: 0, max: 60000, description: 'Maximum milliseconds the panel-open overview waits for the linked open-source sentinel local check; 0 returns immediately and relies on the SSE refresh.' },
     { key: 'backfillEnabled', type: 'boolean', description: 'Offer the read-only "Backfill security info" action and its /score fallback commands. It never invokes plugin tools from the panel.' },
     { key: 'backfillMaxTargets', type: 'integer', min: 1, max: 100, description: 'Maximum number of gap targets listed by the backfill action; each target yields one /score command.' },
     { key: 'watchedPlugins', type: 'stringList', description: 'Plugin package names observed by unified checks; matrix-mode adapters are linked, others are listed as suggested installs.' },

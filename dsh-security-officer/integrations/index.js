@@ -43,7 +43,7 @@ export function collectIntegrationData(name, context = {}) {
 }
 
 /** Normalize adapter data into provider-neutral decision and anomaly signals. */
-export function collectIntegrationSignals({ integrations = [], inventory = [], capturedAt = null } = {}) {
+export function collectIntegrationSignals({ integrations = [], inventory = [], capturedAt = null, airlockObservations = null } = {}) {
     const decisions = [];
     const anomalies = [];
     for (const item of integrations) {
@@ -51,7 +51,7 @@ export function collectIntegrationSignals({ integrations = [], inventory = [], c
         const collector = key ? SIGNAL_COLLECTORS[key] : null;
         if (typeof collector !== 'function') continue;
         try {
-            const result = collector(item, { inventory, capturedAt }) || {};
+const result = collector(item, { inventory, capturedAt, airlockObservations }) || {};
             if (Array.isArray(result.decisions)) decisions.push(...result.decisions);
             if (Array.isArray(result.anomalies)) anomalies.push(...result.anomalies);
         } catch { /* adapter failure degrades to no signals */ }

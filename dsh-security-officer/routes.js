@@ -27,7 +27,7 @@ import { MESSAGES } from './messages.js';
 export const OFFICER_ID = 'security-officer';
 export const OFFICER_PACKAGE_NAME = '@dinwlooc/dsh-security-officer';
 const CHANGELOG_FILE = new URL('./changelog.json', import.meta.url);
-export const OFFICER_VERSION = '0.4.0';
+export const OFFICER_VERSION = '0.4.2';
 export const OFFICER_DISPLAY_NAME = 'Security Officer';
 export const OFFICER_CAPABILITIES = Object.freeze([
     'security.checks',
@@ -172,11 +172,26 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
     function closeEventClients() { hub.close(); }
     let panelSentinelInflight = null;
     function refreshSentinelForPanel() {
-        if (!sentinelLink || typeof sentinelLink.refresh !== 'function' || panelSentinelInflight) return;
+        if (!sentinelLink || typeof sentinelLink.refresh !== 'function') return Promise.resolve();
+        if (panelSentinelInflight) return panelSentinelInflight;
         panelSentinelInflight = Promise.resolve()
             .then(() => sentinelLink.refresh({ reason: 'panel', force: true }))
             .catch(() => {})
             .finally(() => { panelSentinelInflight = null; broadcast(); });
+        return panelSentinelInflight;
+    }
+    function waitForPanelSentinel() {
+        const pending = refreshSentinelForPanel();
+        const rawWait = Number(state.config.sentinelPanelWaitMs);
+        const waitMs = Number.isFinite(rawWait) && rawWait > 0 ? rawWait : 0;
+        if (waitMs === 0) return Promise.resolve();
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = () => { if (settled) return; settled = true; clearTimeout(timer); resolve(); };
+            const timer = setTimeout(finish, waitMs);
+            if (typeof timer.unref === 'function') timer.unref();
+            Promise.resolve(pending).then(finish, finish);
+        });
     }
 
     function invalidate() {
@@ -374,13 +389,19 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
         broadcast();
         return { ok: true, name, version, runtimeVersion, target, application, changed, result: jsonSafe(result), issues: [] };
     }
-    return { refreshSentinelForPanel, overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, exemptInstall, attachEventClient, closeEventClients, invalidate, broadcast };
+    return { refreshSentinelForPanel, waitForPanelSentinel, overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, exemptInstall, attachEventClient, closeEventClients, invalidate, broadcast };
 }
 
 export function mountRoutes(webServer, actions) {
     const disposers = [];
     registerExactRoute(webServer, disposers, '/security-officer/api/overview', async (request, response) => {
-        try { const url = new URL(request.url || '/security-officer/api/overview', 'http://localhost'); if (url.searchParams.get('panel') === 'open') actions.refreshSentinelForPanel?.(); } catch { /* best effort */ }
+        try {
+            const url = new URL(request.url || '/security-officer/api/overview', 'http://localhost');
+            if (url.searchParams.get('panel') === 'open') {
+                if (typeof actions.waitForPanelSentinel === 'function') await actions.waitForPanelSentinel();
+                else await actions.refreshSentinelForPanel?.();
+            }
+        } catch { /* best effort */ }
         if (request.method !== 'GET') {
             response.writeHead(405, { allow: 'GET' });
             response.end();

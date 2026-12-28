@@ -20,11 +20,11 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 
 ### 与其他插件的相互作用
 
-- 通过 provider 无关适配器联动安全插件：读取 `dsh-plugin-airlock` 报告（待确认决策提供重新扫描/确认并启用 RPC 动作，异常工况单列）、`dsh-score` 评分与 `@toryn899/dsh-plugin-trust` 信任报告；已冻结且只有单条自评记录的 `dsh-cert-mcp` 明确不入选受支持联动；不兼容适配器降级为接口不匹配。更新经宿主 `pluginManager` 执行，可能返回 `restart-required`；Git 组合包标记 `needs-spec` 不自动更新。并通过 `openSourceSentinel` 服务或缓存（`cache.json`）联动 `@dinwlooc/dsh-open-source-sentinel`：联动矩阵展示开源哨兵的仓库、协议、发布与静态发现，模型空闲时可请求哨兵服务刷新已安装插件报告（实验性联动）。同时发布 `GET /security-officer/api/read-model`、`GET /security-officer/api/changelog` 与 `officerPlatform` 服务；更新 POST 要求同源。信任联动标记为实验性；适配器带成熟度/来源徽标（实验性联动、本地补丁），补丁适配器读取自身本地化 display 文案，不按插件名写死分支。
+- 通过 provider 无关适配器联动安全插件：读取 `dsh-plugin-airlock` 报告（待确认决策提供重新扫描/确认并启用 RPC 动作，异常工况单列）、`dsh-score` 评分与 `@toryn899/dsh-plugin-trust` 信任报告；已冻结且只有单条自评记录的 `dsh-cert-mcp` 明确不入选受支持联动；不兼容适配器降级为接口不匹配。更新经宿主 `pluginManager` 执行，可能返回 `restart-required`；Git 组合包标记 `needs-spec` 不自动更新。并通过 `openSourceSentinel` 服务或缓存（`cache.json`）联动 `@dinwlooc/dsh-open-source-sentinel`：联动矩阵展示开源哨兵的仓库、协议、发布与静态发现，打开安全官面板时（`GET /security-officer/api/overview?panel=open`）立即驱动哨兵对本地已安装插件执行检查，并在 `sentinelPanelWaitMs` 内等待检查完成后再返回总览；模型空闲时也可请求哨兵服务刷新已安装插件报告。同时发布 `GET /security-officer/api/read-model`、`GET /security-officer/api/changelog` 与 `officerPlatform` 服务；更新 POST 要求同源。信任联动标记为实验性；开源哨兵联动为稳定联动；适配器带成熟度/来源徽标（实验性联动、本地补丁），补丁适配器读取自身本地化 display 文案，不按插件名写死分支。
 
 ### 自定义行为
 
-- 使用 `security_officer_config`（`list`/`get`/`set`）或编辑持久化文件 `$DSH_HOME/security-officer/config.json` 修改 `enabled`、`patchesEnabled`、`profile`、`includePrerelease`、自动检查 TTL、`sentinelRefreshOnIdle`、`sentinelRefreshTtlSeconds`、`backfillEnabled`、`backfillMaxTargets` 与 `watchedPlugins`；持久化值覆盖插件配置与默认表，profile 环境变量在检查时读取。
+- 使用 `security_officer_config`（`list`/`get`/`set`）或编辑持久化文件 `$DSH_HOME/security-officer/config.json` 修改 `enabled`、`patchesEnabled`、`profile`、`includePrerelease`、自动检查 TTL、`sentinelRefreshOnIdle`、`sentinelRefreshTtlSeconds`、`sentinelPanelWaitMs`、`backfillEnabled`、`backfillMaxTargets` 与 `watchedPlugins`；持久化值覆盖插件配置与默认表，profile 环境变量在检查时读取。
 - 位于“扫描更新”旁的“补全安全信息”按键筛选已安装、存在五维缺口且能明确定位仓库的插件：在会话视图中按 `props.sessionId` 查找该会话的活跃代理，并经宿主命令通道为该会话提交一条 `/score <repos...>` 命令；主面板或无活跃会话时改为返回 `/score <repo>` 回退命令并给出会话不可用诊断。面板不会直接调用任何插件工具，也不修改 `dsh-score`。
 - 通过界面动作或 `POST /security-officer/api/update`（`{action}`，校验同源）执行 scan/update/check/full，或调用 `security_officer_update`；`enabled=false` 时 `security_officer_update` 返回禁用结果且不执行检查。这些控制在插件已安装时有效；版本更新仍取决于宿主插件管理器与重启/HMR 状态。
 
@@ -39,7 +39,7 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 - 双入口主页面：保留会话标题栏下方的会话视图标签“安全官 / Security Officer”（不遮挡输入框、占满会话内容区），同时作为 Harness 级全局面板提供左侧导航栏入口并在主栏面板中展示；两处均展示生态脉冲仪表、发现类别分布条形图、宿主健康、全部插件清单、安全插件联动矩阵与联动发现，提供刷新、扫描更新与全面安全更新按钮。主栏入口使用独立布局类适配主面板容器。能力发现以可折叠胶囊展示，展开后逐条列出命中位置与风险类型；并排面板等高并在面板内部滚动；全部插件清单面板本身默认折叠并在标题显示状态统计，内部各来源分组也默认折叠；DeepSeek Harness 本体更新日志整卡可折叠，默认仅显示当前版本是否最新。
 - 能力审计风险分：生态脉冲默认显示总能力审计范围，并可切换仅外部与仅本地。低风险分累加低风险类别权重（默认 1）；高风险分累加高风险权重（shell 6、eval 8、其余高风险 4、中风险 2）加宿主异常数乘 8（仅本地不含宿主异常）。各审计类别分别统计（admission、release、adaptation、license、local/local-test/local-secret、network、shell、fs、env、eval、credentials、session、process、ui、sentinel），未知类别不再归入 admission。风险结果随统一检查返回，前端只负责展示。
 - 渐进加载与事件驱动刷新：`overview` 立即返回本地检查与已有版本扫描缓存，版本查询在后台执行并在结果中标记 `versionScan.pending`；前端先渲染浏览器缓存的最近一次总览并后台刷新，通过 `/security-officer/api/events` 事件流（SSE）在后台版本检查完成或宿主插件清单变化（`plugin-manager/changed`）时自动重新加载，不再轮询。首次读取与宿主插件清单变化触发自动版本检查；扫描更新优先查询 npm 来源插件并逐项回报进度，官方与本地组合包延后查询；全面更新或批量更新成功后同步清除对应插件的“可更新”标记，无需再手动扫描。
-- 待确认决策与异常工况：读取 `dsh-plugin-airlock` 等安全插件的报告并分为两组。需要决策启动的已停用已安装插件列入“待确认决策”，提供集中的“重新扫描”与“确认并启用”按钮；已启用但仍被 Airlock 提示扫描不完整或告警的插件单列为“异常工况”，仅提供重新扫描，避免启用后仍留在待确认决策中。`@toryn899/dsh-plugin-trust` 的审阅状态改走其路由动作而非 RPC：“标记已审阅”提交 `POST /plugin-trust/review`（`{ reviewed: true }`）；只有未审阅或审阅过期项进入待确认决策/异常工况，已审阅但未启用的插件不进入这两个窗口。客户端决策动作只允许提交同源本地路径。
+- 待确认决策与异常工况：读取 `dsh-plugin-airlock` 等安全插件的报告并分为两组。Airlock 因本地源码变更（批准摘要与当前摘要不一致）而关闭的已安装插件列入“待确认决策”，提供集中的“重新扫描”与“确认并启用”按钮；仅凭停用状态或未扫描记录不列入，避免把本来就未启用的插件误报为决策；原本启用后由操作员手动关闭、且 Airlock 账本没有新摘要变化的插件也不列入；已启用但仍被 Airlock 提示扫描不完整或告警的插件单列为“异常工况”，仅提供重新扫描，避免启用后仍留在待确认决策中。`@toryn899/dsh-plugin-trust` 的审阅状态改走其路由动作而非 RPC：“标记已审阅”提交 `POST /plugin-trust/review`（`{ reviewed: true }`）；只有未审阅或审阅过期项进入待确认决策/异常工况，已审阅但未启用的插件不进入这两个窗口。客户端决策动作只允许提交同源本地路径。
 - 联动矩阵与建议安装：联动矩阵集中呈现监测、扫描与评分工具捕捉的信息：`dsh-plugin-airlock` 读取最近报告展示扫描器就绪/缺失清单、最近扫描结果与构建方案；`dsh-score` 读取 score 存储域展示最新评分；五维汇总（安装、维护、文档、安全、规范）由适配层向任意维度分配任意个来源，多个来源在同一维度上自动交叉核验（`dsh-score` 提供五维快照，`dsh-plugin-airlock` 的沙箱扫描分数作为安装维度来源），按已装包元数据构建的确定性目标目录（targetId 与别名）归并后显示在对应插件清单行旁；`dsh-cert-mcp` 已冻结且注册表只有单条作者自评记录，作为方案维护者明确不保留其受支持联动。dsh-score 所需 CLI（gh/npm）缺失或不可用时在联动数据与统一问题列表中给出修复提醒；`@toryn899/dsh-plugin-trust` 读取持久化信任报告（last-report.json），在对应插件清单行展示风险等级与审阅状态，并在联动节点汇总高危、未声明、待审阅与契约问题数量；其额外扫描结果合并进联动发现窗口与指标卡，同口径命中去重后只保留一份并补充声明状态，凭据、会话读取、进程控制、页面 DOM 等额外发现单独展示。`dsh-defend` 与 `dsh-dashcam` 不设联动，仅列入建议安装区（`dsh-defend` 自身功能细节无需由安全官集中）。矩阵节点分行说明自身功能与安全官联动方式，建议安装项只写自身功能；未验证或不建议的插件不再进入默认观测名单。核心检查与前端只消费通用适配器契约（`capability`、`collector`、`actions`、`provider` 等），不按插件名分支：决策/异常信号由适配器归一化为带 `provider` 与 `actions` 的通用条目，前端按动作列表渲染按钮并通过动作声明的 RPC 方法调用；更换业务效果相近的联动候选时，只需在适配器描述表中登记新候选并实现对应采集器，无需改动核心逻辑与前端。所有联动都经过适配器兼容检查（工具面、服务方法与数据契约），不兼容时标记为接口不匹配并降级为数据不可用。
 - 发现类别标签：准入、发布、适配与协议四类标签带 `audience` 与 `tone`。开发者建议使用蓝色（低风险建议，例如测试子串/占位串）与紫色（必改建议），不计入面向用户的黄/红风险仪表；只有开启哨兵全生态扫描后，发布检查发现才转为面向用户的黄色警告与红色错误。
 - DeepSeek Harness 更新日志集成：吞并本地更新日志能力，明确跟踪 DeepSeek Harness 本体的版本发布说明而非本插件；`GET /security-officer/api/release-notes` 返回最新版本发布说明、落后版本数、风险更新计数与逐条风险要点；即使已是最新或版本列表中缺少中间版本，仍保留最新版本条目而不置空。
@@ -61,6 +61,8 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 
 **HTTP 路由**
 
+所有路由经 `webServer.register` 显式声明宿主认证 `auth: 'required'`，由宿主完成准入；写路由另要求同源 `Origin`/`Host`。
+
 | 路由 | 方法 | 说明 |
 |---|---|---|
 | `/security-officer/api/overview` | GET | 返回统一检查结果、快速动作描述、三角色 `issues` 与最近一次更新动作摘要 |
@@ -80,6 +82,7 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 | `updateCheckTtlSeconds` | `1800` | 自动版本检查开关：大于 0 时在首次读取与宿主插件清单变化（事件驱动）时检查；0 表示关闭自动检查 |
 | `sentinelRefreshOnIdle` | `true` | 模型空闲时是否允许联动的开源哨兵服务刷新已安装插件报告 |
 | `sentinelRefreshTtlSeconds` | `1800` | 两次空闲哨兵刷新之间的最小秒数；`0` 表示每次空闲都允许 |
+| `sentinelPanelWaitMs` | `6000` | 打开面板时总览等待开源哨兵本地检查完成的最大毫秒数；`0` 表示立即返回并依赖 SSE 刷新 |
 | `backfillEnabled` | `true` | 是否提供只读的“补全安全信息”动作及其 `/score` 回退命令；设为 `false` 时禁用且无副作用 |
 | `backfillMaxTargets` | `10` | 补全动作最多列出的缺口目标数（范围 1..100），每个目标生成一条 `/score` 命令 |
 | `watchedPlugins` | 安全插件包名列表（含 `@dinwlooc/dsh-open-source-sentinel`） | 统一检查中报告安装/启用状态的插件名单 |
@@ -100,7 +103,7 @@ profile 解析顺序：`DSH_PROFILE_DIR` 环境变量 → `DSH_PROFILE` 环境�
 
 ```bash
 dsh plugin --profile desktop add link:<本目录绝对路径>
-dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.4.1
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.4.2
 ```
 
 ```bash

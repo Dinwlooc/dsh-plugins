@@ -3,6 +3,27 @@
   "plugin": "@dinwlooc/dsh-budget-officer",
   "entries": [
     {
+      "version": "0.2.1",
+      "date": "2026-12-28",
+      "title": {
+        "zh": "预算官 0.2.1：本机路由接入宿主认证",
+        "en": "Budget Officer 0.2.1: host authentication for local routes"
+      },
+      "summary": {
+        "zh": "预算官 0.2.1 发布：通过共享 officer-kit 将本机 HTTP 路由显式声明为需要宿主认证（auth: required），并保留写路由同源校验。",
+        "en": "Budget Officer 0.2.1 release: local HTTP routes now explicitly require host authentication (auth: required) through the shared officer-kit while keeping same-origin checks on write routes."
+      },
+      "changes": [
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "共享 officer-kit 的 registerExactRoute 默认显式声明 auth: required，预算官全部本机路由需要宿主认证。",
+            "en": "The shared officer-kit registerExactRoute helper now explicitly declares auth: required, so every Budget Officer local route requires host authentication."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.2.0",
       "date": "2026-12-28",
       "title": {

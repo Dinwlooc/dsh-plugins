@@ -3,6 +3,41 @@
   "plugin": "@dinwlooc/dsh-security-officer",
   "entries": [
     {
+      "version": "0.4.2",
+      "date": "2026-12-28",
+      "title": {
+        "zh": "面板驱动哨兵检查、稳定联动与 Airlock 决策呈现",
+        "en": "Panel-driven sentinel check, stable sentinel linkage and Airlock decisions"
+      },
+      "summary": {
+        "zh": "打开安全官面板即驱动开源哨兵检查本地已安装插件并等待有界完成；开源哨兵联动确认为稳定联动并移除实验性标记；Airlock 因本地源码变更关闭的插件现在进入待确认决策；本来未启用或只被停用的插件不误报。",
+        "en": "Opening the security officer panel drives the open-source sentinel local check for installed plugins with a bounded wait; the sentinel linkage is confirmed stable and loses its experimental marker; local plugins disabled by Airlock after a source change now appear as pending decisions, while disabled or never-enabled plugins are not misreported."
+      },
+      "changes": [
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "打开安全官面板（overview?panel=open）时驱动开源哨兵执行本地插件检查并最多等待 sentinelPanelWaitMs（默认 6000 毫秒）后再返回总览；新增配置键 sentinelPanelWaitMs。",
+            "en": "Opening the panel (overview?panel=open) drives the open-source sentinel local plugin check and waits up to sentinelPanelWaitMs (default 6000 ms) before returning the overview; added the sentinelPanelWaitMs config key."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "确认开源哨兵联动为稳定联动，移除其实验性联动标记与成熟度提示。",
+            "en": "Confirmed the open-source sentinel linkage as stable and removed its experimental linkage badge and maturity note."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "修复 Airlock 因本地源码变更关闭插件后安全官待确认决策为空的问题：现在读取 Airlock 账本的 disabled 记录，仅当该插件存在先前批准记录且摘要已变化时列入待确认决策并提供重新扫描与确认并启用动作；未扫描、本来就停用，或原本启用后被手动关闭且账本没有新摘要变化的插件不列入。",
+            "en": "Fixed pending decisions staying empty after Airlock disables a local plugin whose source changed: the officer now reads the Airlock ledger disabled records and lists a disabled installed package as a pending decision with rescan and approve/enable actions only when it has a prior approval whose digest changed; unscanned, already-disabled, or manually disabled plugins without a new ledger digest change are not listed."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.4.1",
       "date": "2026-12-27",
       "title": {

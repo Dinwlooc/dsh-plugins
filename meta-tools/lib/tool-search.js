@@ -328,6 +328,7 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
     if (typeof ctx.webServer?.register === "function") {
         ctx.effect(() => ctx.webServer.register({
             kind: "exact",
+            auth: "required",
             path: "/api/meta-tools/tool-search",
             handler: async (req, res) => {
                 const send = (status, value) => {

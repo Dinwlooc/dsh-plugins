@@ -296,6 +296,6 @@ export function apply(ctx, rawConfig) {
     const config = { ...DEFAULTS, ...(rawConfig && typeof rawConfig === 'object' ? rawConfig : {}) };
     if (config.enabled === false) return;
     if (typeof ctx.webServer?.register !== 'function' || typeof ctx.effect !== 'function') return;
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: TEMPLATES_ROUTE, handler: createTemplatesHandler(config) }));
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PRESETS_ROUTE, handler: createPresetsHandler(ctx, config) }));
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', auth: 'required', path: TEMPLATES_ROUTE, handler: createTemplatesHandler(config) }));
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', auth: 'required', path: PRESETS_ROUTE, handler: createPresetsHandler(ctx, config) }));
 }

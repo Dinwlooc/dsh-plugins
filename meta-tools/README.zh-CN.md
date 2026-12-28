@@ -26,7 +26,7 @@ DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维
 ### 自定义行为
 
 - 通过设置页独立栏「Meta-tools 配置」或 HTTP 端点 `GET/POST /api/meta-tools/knobs`、`GET/POST /api/meta-tools/config`、`GET/POST /api/meta-tools/seat-file` 配置提示注入、路由上限、自定义工具执行、主题、席位定义及其提示词文件；knobs 持久化到 `$DSH_HOME/meta-tools/config.json`，写请求校验同源。
-- bundle/patch 键（`enabled`、`scaffold`、`routeMaxFiles`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`subagentPrompt`、`subagentPromptFile`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolBackgroundAfterMs`、`custToolPython`、`custToolSharedDirs`、`skillVisibility`、`presetTheme`、`themes`、`seatProvider`、`seatSkillsDir`）提供初始值；库根目录按显式 `root`、调用会话工作目录、激活时 `process.cwd()` 顺序解析。`routeMaxFiles` 刻意不开放给模型修改。
+- bundle/patch 键（`enabled`、`scaffold`、`routeMaxFiles`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`subagentPrompt`、`subagentPromptFile`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolBackgroundAfterMs`、`custToolPython`、`custToolSharedDirs`、`skillVisibility`、`presetTheme`、`themes`、`seatProvider`、`seatDirectProviders`、`seatSkillsDir`）提供初始值；库根目录按显式 `root`、调用会话工作目录、激活时 `process.cwd()` 顺序解析。`routeMaxFiles` 刻意不开放给模型修改。
 
 ## 面向开发者
 
@@ -53,7 +53,7 @@ DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维
 - `.dsh/public/meta/*.md` 经 `agent/created` 与 `system-prompt/assemble` 双路径注册为系统提示段 `dsh-meta-tools:bootstrap`（order 3140），同一会话不会重复注入；超过 `bootstrapMaxChars` 的块整块跳过、不截断。
 - 子代理默认注入 `.dsh/meta/SUBAGENTS.md`（名称由 `subagentPromptFile` 配置）**替代**父会话提示词集，不受字数上限截断；文件缺失时按 `bootstrapSubagents` 决定是否注入父集；配置与文件存在性在设置栏报告。
 - 另注册一条指向 `meta_route` 的系统提示段 `dsh-meta-tools:route-pointer`（order 3150）；知识论文由 `meta_kb` 命名规则识别，永不自动注入。
-- 席位注册表：`.dsh/meta/seats/<id>/seat.json`（字段 `id`、`description`、`provider`、`models`（有序候选数组 `{provider?, model, reasoning_effort?, think?}`，兼容旧 `model`/`reasoning_effort`）、可选 `role`/`tools`/`skills`/`skillUnlocks`/`think`/`template`）与 `SEAT.md`；`meta_route` 返回有效席位清单（非法目录跳过，`present` 标记正文是否存在）。`meta_seat dispatch` 按候选顺序调遣，默认从 `candidate=0` 开始，默认立即返回不等待（`run_in_background=false` 才阻塞到结果），可传 `candidate` 索引滚动到备用模型，路由不可用或启动失败时自动向后滚动；首行 `SEAT: <id>`。声明 `tools` 的席位会注册 `seat-<id>` Agent 预设（只挂声明工具，persona 为 `SEAT.md`，预设不含模型字段，需宿主行允许 `allowedAgentPresets`，仅对新代理生效）；可按次追加 `## Session brief`，不回写 `SEAT.md`。本插件不预设导演模式。
+- 席位注册表：`.dsh/meta/seats/<id>/seat.json`（字段 `id`、`description`、`provider`、`models`（有序候选数组 `{provider?, model, reasoning_effort?, think?}`，兼容旧 `model`/`reasoning_effort`）、可选 `role`/`tools`/`skills`/`skillUnlocks`/`think`/`template`）与 `SEAT.md`；`meta_route` 返回有效席位清单（非法目录跳过，`present` 标记正文是否存在）。`meta_seat dispatch` 按候选顺序调遣，默认从 `candidate=0` 开始，默认立即返回不等待（`run_in_background=false` 才阻塞到结果），可传 `candidate` 索引滚动到备用模型，路由不可用或启动失败时自动向后滚动；首行 `SEAT: <id>`。候选 provider 命中 `seatDirectProviders`（逗号分隔，默认 `antigravity-native`，空串关闭）时改走 `ctx.agents.create`/`resume` + `agent.followup` 的 user 来源消息直连，不再经 `subagents.startActivation`；直连席位续聊会恢复同一会话，后台完成时向父代理发送结算通知。声明 `tools` 的席位会注册 `seat-<id>` Agent 预设（只挂声明工具，persona 为 `SEAT.md`，预设不含模型字段，需宿主行允许 `allowedAgentPresets`，仅对新代理生效）；可按次追加 `## Session brief`，不回写 `SEAT.md`。本插件不预设导演模式。
 - 统忆层：每个模型库首次出现时创建 `.dsh/<系>/<model>/memory/attention.json`（按身份别名解析模型身份）；冷启动不读取，收尾经 `meta_attention` 或 `bin/attention.mjs` 维护。
 - 库布局：
 
@@ -73,10 +73,10 @@ DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维
 
 ### 接口与配置
 
-bundle / patch 配置键与默认值：`enabled=true`、`scaffold="fill"`、`routeMaxFiles=40`、`inventoryPlan=false`、`bootstrap=true`、`bootstrapMaxChars=64000`、`bootstrapSubagents=false`、`subagentPrompt=true`、`subagentPromptFile="SUBAGENTS.md"`、`custToolOutlineChars=4000`、`custToolTimeoutMs=120000`、`custToolBackgroundAfterMs=1000`（`0..600000` ms，阻塞 `op=run` 超阈值自动转宿主后台，热生效）、`custToolPython="python"`、`custToolSharedDirs="shared"`、`skillVisibility={}`、`presetTheme` 与 `themes`（可变，设置面维护）、`seatProvider="spawn"`（`meta_seat dispatch` 调用的 subagent 传输 provider）、`seatSkillsDir="business-skills"`（相对 `.dsh` 的席位业务技能目录，或绝对路径）。
+bundle / patch 配置键与默认值：`enabled=true`、`scaffold="fill"`、`routeMaxFiles=40`、`inventoryPlan=false`、`bootstrap=true`、`bootstrapMaxChars=64000`、`bootstrapSubagents=false`、`subagentPrompt=true`、`subagentPromptFile="SUBAGENTS.md"`、`custToolOutlineChars=4000`、`custToolTimeoutMs=120000`、`custToolBackgroundAfterMs=1000`（`0..600000` ms，阻塞 `op=run` 超阈值自动转宿主后台，热生效）、`custToolPython="python"`、`custToolSharedDirs="shared"`、`skillVisibility={}`、`presetTheme` 与 `themes`（可变，设置面维护）、`seatProvider="spawn"`（`meta_seat dispatch` 调用的 subagent 传输 provider）、`seatDirectProviders="antigravity-native"`（逗号分隔的直连 provider，命中时经 `ctx.agents` 直连，空串关闭）、`seatSkillsDir="business-skills"`（相对 `.dsh` 的席位业务技能目录，或绝对路径）。
 
 - 设置页独立栏「Meta-tools 配置」：
-  - `GET/POST /api/meta-tools/knobs`：读写设置字段并持久化到 `$DSH_HOME/meta-tools/config.json`；字段含 `enabled`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`routeMaxFiles`、`scaffold`、`root`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolBackgroundAfterMs`、`custToolPython`、`custToolSharedDirs`、`seatProvider`、`seatSkillsDir`。
+  - `GET/POST /api/meta-tools/knobs`：读写设置字段并持久化到 `$DSH_HOME/meta-tools/config.json`；字段含 `enabled`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`routeMaxFiles`、`scaffold`、`root`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolBackgroundAfterMs`、`custToolPython`、`custToolSharedDirs`、`seatProvider`、`seatDirectProviders`、`seatSkillsDir`。
   - `GET/POST /api/meta-tools/config`：主题、活动主题、`subagentPrompt`、`subagentPromptFile`、`bootstrapSubagents`、席位列表与最近席位预设报告；POST 支持 `seat`（新建/保存席位）、`removeSeat`、`seatPrompt`（保存提示词文件），写请求校验同源。
   - `GET/POST /api/meta-tools/seat-file`：按 `id` 打开或保存席位提示词文件（返回工作区相对路径与正文）。
   - 设置栏席位区可直接编辑候选模型、推理强度、工具面与用途，并可跳转到对应的 SEAT.md 提示词文件进行查看和保存。

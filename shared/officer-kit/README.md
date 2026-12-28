@@ -16,7 +16,7 @@
 | 文件 | 职责 |
 |---|---|
 | `config.js` | 路径推导、原子 JSON 写、schema 驱动配置内核（默认值 < 插件配置 < 持久化文件）、来源追踪、校验、回读确认、敏感字段描述接口 |
-| `http.js` | `sendJson`、`readJsonBody`、`assertTrustedRequest` / `rejectCrossOrigin`（所有写路由必须调用）、`createSseHub`、`registerExactRoute` |
+| `http.js` | `sendJson`、`readJsonBody`、`assertTrustedRequest` / `rejectCrossOrigin`（所有写路由必须调用）、`createSseHub`、`registerExactRoute`（默认显式声明宿主认证 `auth: 'required'`） |
 | `diagnostics.js` | 三方诊断问题 `DiagnosticIssue`（`user` / `developer` / `llm`）、`issueFromError`、`redactSecrets`（密钥/令牌强制脱敏） |
 | `actions.js` | 服务端声明式快速动作 `ActionDescriptor` 与统一动作回执 `ActionResult` |
 | `adapters.js` | 统一兼容状态机（`missing/disabled/pending/compatible/degraded/mismatch/unhealthy/unverified`）、服务与工具探针 |

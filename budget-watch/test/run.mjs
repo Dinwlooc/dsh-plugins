@@ -505,6 +505,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-'));
 {
     const { guards, routes, request, register, stream } = makeEnv(home);
     check('panel: route registered', routes.some((r) => r.path === '/api/budget-watch/panel'));
+    check('panel: routes require host auth', routes.length > 0 && routes.every((r) => r.auth === 'required'));
     check('panel: no edit guard is registered any more', guards.length === 0);
     const agent = agentWith('spanel');
     await register.execute({ tokens: 2000, newTask: true }, { agent });

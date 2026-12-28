@@ -121,7 +121,7 @@ Budget Officer for DeepSeek Harness: read-only aggregation of quotas, costs, ses
 ### Installing and testing
 ```bash
 dsh plugin --profile desktop add link:<absolute path to this directory>
-dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer@0.2.0
+dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer@0.2.1
 ```
 
 ```bash

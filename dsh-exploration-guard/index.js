@@ -455,10 +455,10 @@ export function apply(ctx, config = {}) {
             }
         };
         overlayStored('exploration-guard', SETTINGS_FIELDS, cfg);
-        return ctx.webServer.register({ kind: 'prefix', path: '/exploration-guard', handler });
+        return ctx.webServer.register({ kind: 'prefix', auth: 'required', path: '/exploration-guard', handler });
     }, 'exploration-guard: settings API');
 
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/exploration-guard/config', handler: (req, res) => handleSettings('exploration-guard', SETTINGS_FIELDS, cfg, req, res) }), 'exploration-guard: settings');
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', auth: 'required', path: '/api/exploration-guard/config', handler: (req, res) => handleSettings('exploration-guard', SETTINGS_FIELDS, cfg, req, res) }), 'exploration-guard: settings');
 }
 
 function snapshot(cfg) {

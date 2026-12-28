@@ -284,6 +284,194 @@ await check("meta_seat reuse error branches never start a new activation; backgr
     assert.equal(noReuse.code, "DISPATCH_FAILED");
     assert.equal(starts, 1);
 });
+
+await check("seatDirectProviders config default, empty disable, Config schema, SETTINGS_FIELDS and knobs snapshot", async () => {
+    assert.equal(normalizeConfig({}).seatDirectProviders, "antigravity-native");
+    assert.equal(normalizeConfig({ seatDirectProviders: "" }).seatDirectProviders, "");
+    assert.equal(normalizeConfig({ seatDirectProviders: " antigravity-native , qianwen-token-plan " }).seatDirectProviders, "antigravity-native , qianwen-token-plan");
+    const oldHome = process.env.DSH_HOME;
+    process.env.DSH_HOME = tmp;
+    try {
+        const { Config, SETTINGS_FIELDS } = await import("../lib/index.js");
+        const { handleSettings } = await import("../settings.js");
+        const field = SETTINGS_FIELDS.find((f) => f.key === "seatDirectProviders");
+        assert.ok(field, "SETTINGS_FIELDS exposes seatDirectProviders to the settings UI");
+        assert.equal(field.type, "string");
+        assert.ok(/[\u4e00-\u9fff]/.test(field.label) && /[\u4e00-\u9fff]/.test(field.hint), "field carries Chinese label and hint");
+        assert.equal(Config({ enabled: true }).seatDirectProviders, "antigravity-native");
+        const snap = await new Promise((resolve, reject) => {
+            const req = { method: "GET", headers: {} };
+            const res = { writeHead() {}, end(body) { try { resolve(JSON.parse(body)); } catch (e) { reject(e); } } };
+            handleSettings("meta-tools", SETTINGS_FIELDS, normalizeConfig({ root: ws }), req, res).catch(reject);
+        });
+        assert.equal(snap.fields.some((f) => f.key === "seatDirectProviders"), true, "knobs GET returns the field for the front-end");
+        assert.equal(snap.values.seatDirectProviders, "antigravity-native");
+    } finally {
+        if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome;
+    }
+});
+
+await check("meta_seat direct provider dispatches via agents.create + user-source followup and notifies parent", async () => {
+    saveSeat(base, "direct", {
+        description: "D", provider: "antigravity-native",
+        models: [{ provider: "antigravity-native", model: "gemini-4-neon", reasoning_effort: "high" }],
+        tools: ["read"], promptText: "# D\nbody",
+    });
+    const directCfg = normalizeConfig({ root: ws, seatProvider: "spawn" });
+    const created = [];
+    const followed = [];
+    const parentNotices = [];
+    const mounts = [];
+    const wdSets = [];
+    let disposed = 0;
+    const parent = {
+        id: "parent-direct", status: "idle",
+        session: { id: "s-direct", header: { cwd: ws, delegationDepth: 0 }, events: [], append(type, data) { this.events.push({ type, data }); } },
+        followup: (m) => parentNotices.push(m), steer: (m) => parentNotices.push(m),
+    };
+    const agent = {
+        id: "seat-direct-1", status: "idle",
+        options: { provider: "antigravity-native", model: "gemini-4-neon" },
+        model: { current: () => ({ provider: "antigravity-native", model: "gemini-4-neon", reasoningEffort: "high" }) },
+        session: {
+            seq: 0, header: { id: "seat-direct-1", createdAt: 123 },
+            append(type, data) { this.events.push({ type, data }); },
+            events: [],
+            snapshotEvents: () => [
+                { seq: 1, type: "assistant/message", data: { message: { content: [{ type: "text", text: "OK" }] } } },
+                { seq: 2, type: "turn/end", data: { reason: { kind: "completed" } } },
+            ],
+        },
+        followup(message) { followed.push(message); },
+        whenIdle: async () => {},
+    };
+    const agents = {
+        create: async (options) => {
+            created.push(options);
+            await options.setup({
+                get: (name) => name === "agentPresets"
+                    ? { mount: async (childCtx, presetId) => { mounts.push({ childCtx, presetId }); } }
+                    : name === "workingDirectory"
+                        ? { set: async (child, dir) => { wdSets.push({ child, dir }); } }
+                        : undefined,
+            }, agent);
+            return { agent, dispose: async () => { disposed++; } };
+        },
+        get: () => agent,
+    };
+    const tool = createMetaSeatTool({
+        get: (name) => name === "llm" ? { listProviders: () => [{ id: "antigravity-native" }] } : name === "agents" ? agents : undefined,
+    }, directCfg);
+    const res = await tool.execute({ action: "dispatch", id: "direct", task: "say OK" }, { agent: parent });
+    assert.equal(res.code, "OK");
+    assert.equal(res.mode, "background");
+    assert.equal(res.agentId, "seat-direct-1");
+    assert.equal(res.childId, "seat-direct-1");
+    assert.equal(res.continuable, true);
+    assert.equal(created.length, 1);
+    assert.equal(created[0].meta.agentPreset, "seat-direct");
+    assert.equal(created[0].meta.parentSession, "s-direct");
+    assert.equal(created[0].meta.origin, "subagent");
+    assert.equal(created[0].agentOptions.provider, "antigravity-native");
+    assert.equal(created[0].agentOptions.model, "gemini-4-neon");
+    assert.equal(created[0].agentOptions.reasoningEffort, "high");
+    assert.equal(created[0].agentOptions.reasoning_effort, undefined);
+    assert.equal(mounts.length, 1);
+    assert.equal(mounts[0].presetId, "seat-direct");
+    assert.equal(wdSets.length, 1);
+    assert.equal(wdSets[0].dir, ws);
+    assert.ok(agent.session.events.some((e) => e.type === "agent-preset/selected" && e.data.agentPreset === "seat-direct"));
+    assert.ok(agent.session.events.some((e) => e.type === "model/selection" && e.data.reasoningEffort === "high"));
+    assert.ok(agent.session.events.some((e) => e.type === "subagent/descriptor" && e.data.version === 3 && e.data.mode === "continuable" && e.data.provider === "spawn"));
+    assert.ok(parent.session.events.some((e) => e.type === "subagent/catalog" && e.data.version === 3 && e.data.childId === "seat-direct-1" && e.data.mode === "continuable" && /^[a-z][a-z0-9-]{0,31}$/.test(e.data.name)));
+    assert.equal(followed.length, 1);
+    assert.equal(followed[0].role, "user");
+    assert.equal(followed[0].source.kind, "user");
+    assert.equal(typeof followed[0].id, "string");
+    assert.ok(followed[0].content[0].text.startsWith("SEAT: direct"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(parentNotices.length, 1, "background direct seat must notify its parent on settlement");
+    assert.equal(parentNotices[0].role, "user");
+    assert.equal(parentNotices[0].source.kind, "subagent-settled");
+    assert.ok(parentNotices[0].content.some((b) => b.type === "text" && b.text.includes("OK")));
+    assert.equal(disposed, 1);
+});
+
+await check("meta_seat direct provider continues via live agent or resume with user-source followup", async () => {
+    const directCfg = normalizeConfig({ root: ws, seatProvider: "spawn" });
+    const parent = {
+        id: "parent-cont", status: "idle",
+        session: { id: "s-cont", header: { cwd: ws } },
+        followup() {}, steer() {},
+    };
+    const messages = [];
+    const agent = {
+        id: "seat-cont-1",
+        session: { seq: 0, header: {}, snapshotEvents: () => [] },
+        followup(message) { messages.push(message); },
+        whenIdle: async () => {},
+    };
+    const live = createMetaSeatTool({
+        get: (name) => name === "agents" ? { get: () => agent } : undefined,
+    }, directCfg);
+    const liveRes = await live.execute({ action: "dispatch", id: "direct", task: "continue one", agentId: "seat-cont-1" }, { agent: parent });
+    assert.equal(liveRes.code, "OK");
+    assert.equal(liveRes.mode, "reuse");
+    assert.equal(liveRes.reused, true);
+    assert.equal(liveRes.agentId, "seat-cont-1");
+    assert.ok(messages[0].content[0].text.includes("continue one"));
+    assert.equal(messages[0].role, "user");
+    assert.equal(messages[0].source.kind, "user");
+    const resumed = [];
+    const resumeAgent = {
+        id: "seat-cont-2",
+        session: { seq: 0, header: {}, snapshotEvents: () => [] },
+        followup(message) { messages.push(message); },
+        whenIdle: async () => {},
+    };
+    const directCfgResume = normalizeConfig({ root: ws, seatProvider: "spawn" });
+    const resumeTool = createMetaSeatTool({
+        get: (name) => name === "agents" ? {
+            get: () => undefined,
+            resume: async (options) => { resumed.push(options); return { agent: resumeAgent, dispose: async () => {} }; },
+        } : undefined,
+    }, directCfgResume);
+    const resumeRes = await resumeTool.execute({ action: "dispatch", id: "direct", task: "continue two", agentId: "seat-cont-2" }, { agent: parent });
+    assert.equal(resumeRes.code, "OK");
+    assert.equal(resumeRes.mode, "reuse");
+    assert.equal(resumeRes.agentId, "seat-cont-2");
+    assert.equal(resumed.length, 1);
+    assert.equal(resumed[0].resumeSessionId, "seat-cont-2");
+    assert.equal(typeof resumed[0].setup, "function");
+    assert.ok(messages[1].content[0].text.includes("continue two"));
+    assert.equal(messages[1].role, "user");
+    assert.equal(messages[1].source.kind, "user");
+});
+
+await check("meta_seat direct provider foreground returns closing output and disposes agent", async () => {
+    const directCfg = normalizeConfig({ root: ws, seatProvider: "spawn" });
+    let disposed = 0;
+    const agent = {
+        id: "seat-fg-1",
+        options: { provider: "antigravity-native", model: "gemini-4-neon" },
+        session: { seq: 0, header: { cwd: ws }, snapshotEvents: () => [
+            { seq: 1, type: "assistant/message", data: { message: { content: [{ type: "text", text: "FOREGROUND OK" }] } } },
+            { seq: 2, type: "turn/end", data: { reason: { kind: "completed" } } },
+        ] },
+        followup() {}, whenIdle: async () => {},
+    };
+    const tool = createMetaSeatTool({
+        get: (name) => name === "agents" ? {
+            create: async () => ({ agent, dispose: async () => { disposed++; } }),
+        } : undefined,
+    }, directCfg);
+    const res = await tool.execute({ action: "dispatch", id: "direct", task: "wait", run_in_background: false }, { agent: { id: "p", session: { header: { cwd: ws } } } });
+    assert.equal(res.code, "OK");
+    assert.equal(res.mode, "foreground");
+    assert.equal(res.agentId, "seat-fg-1");
+    assert.equal(res.output[0].text, "FOREGROUND OK");
+    assert.equal(disposed, 1);
+});
 console.log("RESULT seat-tool.test.mjs: pass=" + pass + " fail=" + fail);
 await rm(tmp, { recursive: true, force: true });
 if (fail > 0) process.exit(1);

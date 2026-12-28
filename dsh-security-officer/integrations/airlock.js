@@ -1,5 +1,6 @@
 // Airlock report and ledger collector with schema compatibility checks.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { readJson } from './shared.js';
 
@@ -10,10 +11,20 @@ export function collectAirlock(profileDir) {
     let ledgerExists = false;
     try { ledgerExists = fs.existsSync(ledgerFile); } catch { ledgerExists = false; }
     const ledger = readJson(ledgerFile);
-    if (ledgerExists && (!ledger || typeof ledger !== 'object' || (ledger.approved !== undefined && (ledger.approved === null || typeof ledger.approved !== 'object' || Array.isArray(ledger.approved))))) {
-        return { available: false, incompatible: true, reason: 'airlock ledger schema changed', approvedCount: 0, scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [] };
+    if (ledgerExists && (!ledger || typeof ledger !== 'object' || (ledger.approved !== undefined && (ledger.approved === null || typeof ledger.approved !== 'object' || Array.isArray(ledger.approved))) || (ledger.disabled !== undefined && (ledger.disabled === null || typeof ledger.disabled !== 'object' || Array.isArray(ledger.disabled))))) {
+        return { available: false, incompatible: true, reason: 'airlock ledger schema changed', approvedCount: 0, disabled: [], scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [] };
     }
-    const approvedCount = ledger && ledger.approved && typeof ledger.approved === 'object' ? Object.keys(ledger.approved).length : 0;
+    const approvedMap = ledger && ledger.approved && typeof ledger.approved === 'object' && !Array.isArray(ledger.approved) ? ledger.approved : {};
+    const disabledMap = ledger && ledger.disabled && typeof ledger.disabled === 'object' && !Array.isArray(ledger.disabled) ? ledger.disabled : {};
+    const approvedCount = Object.keys(approvedMap).length;
+    const disabled = Object.keys(disabledMap).map((packageName) => {
+        const approved = approvedMap[packageName];
+        const digest = typeof disabledMap[packageName] === 'string' ? disabledMap[packageName] : null;
+        const hasApproved = approved !== undefined && approved !== null && typeof approved === 'object';
+        const approvedDigest = hasApproved && typeof approved.digest === 'string' ? approved.digest : '';
+        const reason = !hasApproved ? 'unscanned' : (approvedDigest !== String(digest ?? '') ? 'changed' : 'unchanged');
+        return { packageName, digest, reason };
+    });
     let latest = null;
     const byPackage = new Map();
     const reportsDir = path.join(base, 'reports');
@@ -52,7 +63,7 @@ export function collectAirlock(profileDir) {
         checkedAt: entry.checkedAt,
         reasons: entry.reasons,
     }));
-    if (latest === null) return { available: false, approvedCount, scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [] };
+    if (latest === null) return { available: false, approvedCount, disabled, scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [] };
     const scanners = latest.checks.map((check) => ({
         id: String((check && check.id) || ''),
         name: String((check && (check.name || check.id)) || ''),
@@ -63,6 +74,7 @@ export function collectAirlock(profileDir) {
     return {
         available: true,
         approvedCount,
+        disabled,
         scanners,
         missing,
         totalScanners: scanners.length,
@@ -107,6 +119,7 @@ export function collectAirlockDimensionSources(item) {
 export function collectAirlockSignals(item, context = {}) {
     const decisions = [];
     const anomalies = [];
+    const observations = context.airlockObservations && typeof context.airlockObservations === 'object' ? context.airlockObservations : null;
     const reports = item && item.data && Array.isArray(item.data.reports) ? item.data.reports : [];
     const inventory = Array.isArray(context.inventory) ? context.inventory : [];
     const declaredActions = item && item.adapter && Array.isArray(item.adapter.actions) ? item.adapter.actions : [];
@@ -132,5 +145,88 @@ export function collectAirlockSignals(item, context = {}) {
             anomalies.push({ ...base, actions: rescanAction ? [{ ...rescanAction }] : [] });
         }
     }
+    // Airlock closes changed or unscanned local bundles through ledger.disabled without writing a report;
+    // surface those disabled installed bundles as decisions as well.
+    for (const entry of Array.isArray(item && item.data && item.data.disabled) ? item.data.disabled : []) {
+        if (!entry || typeof entry.packageName !== 'string' || entry.packageName === '') continue;
+        if (entry.reason !== 'changed') continue;
+        if (decisions.some((decision) => decision.packageName === entry.packageName)) continue;
+        const previous = observations !== null ? observations[entry.packageName] : undefined;
+        const currentDigest = entry.digest ?? '';
+        // A stale ledger entry that existed while the plugin was enabled, followed by the plugin being disabled,
+        // means the operator switched it off manually; do not report it as closed by Airlock.
+        if (previous && previous.enabled === true && String(previous.disabledDigest ?? '') === currentDigest) continue;
+        const installed = inventory.find((candidate) => candidate && candidate.name === entry.packageName);
+        if (!installed || installed.installed !== true || installed.enabled === true) continue;
+        const version = installed.version || null;
+        decisions.push({
+            packageName: entry.packageName,
+            version,
+            summary: [version, 'disabled by Airlock', 'source changed'].filter(Boolean).join(' · '),
+            score: null,
+            level: 'review',
+            checkedAt: null,
+            reasons: ['files changed since Airlock approval'],
+            enabled: false,
+            provider: item.name,
+            actions: [rescanAction, trustAction].filter(Boolean).map((action) => ({ ...action })),
+        });
+    }
     return { decisions, anomalies };
+}
+
+const AIRLOCK_OBSERVATIONS_SCHEMA = 'dsh-security-officer/airlock-observations@1';
+
+function observationsHome(env) {
+    const raw = env && typeof env.DSH_HOME === 'string' ? env.DSH_HOME.trim() : '';
+    return raw !== '' ? path.resolve(raw) : path.join(os.homedir(), '.dsh');
+}
+
+function observationsFile(env) {
+    return path.join(observationsHome(env), 'security-officer', 'airlock-observations.json');
+}
+
+/** Read the previous enabled/ledger snapshot of one profile to tell manual disables from Airlock closes. */
+export function readAirlockObservations(env, profileDir) {
+    if (typeof profileDir !== 'string' || profileDir === '') return {};
+    try {
+        const parsed = readJson(observationsFile(env));
+        const profiles = parsed && parsed.schema === AIRLOCK_OBSERVATIONS_SCHEMA && parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : null;
+        const value = profiles ? profiles[profileDir] : null;
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    } catch {
+        return {};
+    }
+}
+
+/** Snapshot each installed bundle's enabled state and Airlock disabled digest for the next check. */
+export function buildAirlockObservations(item, inventory) {
+    const list = Array.isArray(inventory) ? inventory : [];
+    const disabledEntries = item && item.data && Array.isArray(item.data.disabled) ? item.data.disabled : [];
+    const digests = new Map();
+    for (const entry of disabledEntries) {
+        if (entry && typeof entry.packageName === 'string' && entry.packageName !== '') digests.set(entry.packageName, typeof entry.digest === 'string' ? entry.digest : null);
+    }
+    const out = {};
+    for (const entry of list) {
+        if (!entry || typeof entry.name !== 'string' || entry.name === '' || entry.installed !== true) continue;
+        out[entry.name] = { enabled: entry.enabled === true, disabledDigest: digests.get(entry.name) ?? null };
+    }
+    return out;
+}
+
+/** Persist one profile's observation snapshot atomically; failures are ignored. */
+export function saveAirlockObservations(env, profileDir, observations) {
+    if (typeof profileDir !== 'string' || profileDir === '' || !observations || typeof observations !== 'object') return;
+    try {
+        const file = observationsFile(env);
+        let parsed = null;
+        try { parsed = readJson(file); } catch { parsed = null; }
+        const profiles = parsed && parsed.schema === AIRLOCK_OBSERVATIONS_SCHEMA && parsed.profiles && typeof parsed.profiles === 'object' && !Array.isArray(parsed.profiles) ? { ...parsed.profiles } : {};
+        profiles[profileDir] = observations;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const temp = file + '.tmp-' + process.pid + '-' + Date.now();
+        fs.writeFileSync(temp, JSON.stringify({ schema: AIRLOCK_OBSERVATIONS_SCHEMA, profiles }, null, 2));
+        fs.renameSync(temp, file);
+    } catch { /* best effort */ }
 }

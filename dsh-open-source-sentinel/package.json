@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/dsh-open-source-sentinel",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Open-source release and safety sentinel for DeepSeek Harness plugins: detects repository layout and per-plugin licenses, checks release metadata and DSH adaptation, and injects English static-safety notices after risky file writes.",
   "author": "Dinwlooc",
   "keywords": [

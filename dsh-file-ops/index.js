@@ -334,7 +334,7 @@ export function registerCompressionApi(ctx) {
     if (attached) return;
     if (server === undefined || server === null || typeof server.register !== 'function') return;
     attached = true;
-    const register = () => server.register({ kind: 'prefix', path: '/api/file-ops', handler });
+    const register = () => server.register({ kind: 'prefix', auth: 'required', path: '/api/file-ops', handler });
     if (typeof scope.effect === 'function') scope.effect(register, 'file-ops: compression panel API');
     else register();
   };

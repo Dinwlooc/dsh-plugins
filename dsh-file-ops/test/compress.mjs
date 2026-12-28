@@ -141,12 +141,14 @@ check('reset clears the counters', resetStats().totals.adopted, 0);
 
 // --- the JSON route the settings panel calls ---
 let apiHandler = null;
+let apiRoute = null;
 const apiCtx = {
-  get(name) { return name === 'webServer' ? { register(options) { apiHandler = options.handler; return () => {}; } } : undefined; },
+  get(name) { return name === 'webServer' ? { register(options) { apiHandler = options.handler; apiRoute = options; return () => {}; } } : undefined; },
   effect(fn) { return fn(); },
 };
 registerCompressionApi(apiCtx);
 check('the panel route is registered', typeof apiHandler, 'function');
+check('the panel route requires host auth', apiRoute && apiRoute.auth, 'required');
 function apiRes() { const out = { status: 0, body: '' }; return { writeHead(status) { out.status = status; }, end(body) { out.body = body; }, out }; }
 async function apiCall(method, payload) {
   const body = payload === undefined ? '' : JSON.stringify(payload);

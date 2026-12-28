@@ -352,6 +352,7 @@ export function apply(ctx, config = {}) {
         const sessionRepair = createSessionRepairHandler(ctx);
         ctx.effect(() => ctx.webServer.register({
             kind: 'prefix',
+            auth: 'required',
             path: '/request-guard/session-repair',
             handler: async (req, res) => {
                 try {
@@ -395,10 +396,11 @@ export function apply(ctx, config = {}) {
         };
         ctx.effect(() => ctx.webServer.register({
             kind: 'exact',
+            auth: 'required',
             path: '/api/request-guard/config',
             handler: (req, res) => handleSettings('request-guard', SETTINGS_FIELDS, cfg, req, res),
         }), 'request-guard: settings');
-        return ctx.webServer.register({ kind: 'prefix', path: '/request-guard', handler });
+        return ctx.webServer.register({ kind: 'prefix', auth: 'required', path: '/request-guard', handler });
     }, 'request-guard: stats API');
 }
 

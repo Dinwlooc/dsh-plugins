@@ -981,6 +981,7 @@ export function apply(ctx, config) {
     ctx.effect(() => {
         const disposeRoute = ctx.webServer.register({
             kind: "exact",
+            auth: "required",
             path: CONFIG_PATH,
             handler: async (req, res) => {
                 try {
@@ -1001,6 +1002,7 @@ export function apply(ctx, config) {
     ctx.effect(() => {
         const disposeRoute = ctx.webServer.register({
             kind: "exact",
+            auth: "required",
             path: PROCESS_RELEASE_PATH,
             handler: async (req, res) => {
                 try {
@@ -1022,6 +1024,7 @@ export function apply(ctx, config) {
     ctx.effect(() => {
         const disposeRoute = ctx.webServer.register({
             kind: "exact",
+            auth: "required",
             path: STATUS_PATH,
             handler: async (req, res) => {
                 try {

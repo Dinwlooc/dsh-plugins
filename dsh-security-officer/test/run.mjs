@@ -100,6 +100,47 @@ try {
         assert.equal(names.includes('security_audit'), false);
     });
 
+    await test('overview?panel=open awaits the real sentinel link local check; plain overview does not', async () => {
+        const home = path.join(tmp, 'panel-sentinel-home');
+        const prof = path.join(home, 'profiles', 'panelp');
+        write(path.join(prof, 'package.json'), JSON.stringify({ name: 'panel-profile', dependencies: { 'dsh-local-a': '1.0.0' } }));
+        write(path.join(prof, 'node_modules', 'dsh-local-a', 'package.json'), JSON.stringify({ name: 'dsh-local-a', dsh: {} }));
+        const calls = [];
+        const service = {
+            async refresh(options) { calls.push(options); await new Promise((resolve) => setTimeout(resolve, 10)); return { ok: true, scanned: options.paths.length, changed: 1, errors: [], ts: 't' }; },
+            describeConfig() { return { keys: [] }; },
+            getCache() { return null; },
+        };
+        const link = createSentinelLink({ serviceProbe: (name) => (name === SENTINEL_SERVICE_NAME ? service : undefined), envProvider: () => ({ DSH_HOME: home, DSH_PROFILE_DIR: prof }), getConfig: () => ({ ...DEFAULTS, sentinelRefreshTtlSeconds: 1800 }) });
+        const actions = createDashboardActions({ state: { config: { ...DEFAULTS, sentinelPanelWaitMs: 1000 } }, getPluginManager: () => undefined, envProvider: () => ({ DSH_HOME: home, DSH_PROFILE_DIR: prof }), scanState: { scan: null, checkedAt: 0 }, sentinelLink: link });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const observed = [];
+        actions.overview = async () => { observed.push(calls.length); return { ok: true }; };
+        const route = registrations.find((entry) => entry.path === '/security-officer/api/overview');
+        const request = (url) => ({ method: 'GET', url, headers: {} });
+        const response = () => ({ statusCode: 0, body: '', writeHead(status) { this.statusCode = status; }, end(body) { this.body = body || ''; } });
+        const openRes = response();
+        await route.handler(request('/security-officer/api/overview?panel=open'), openRes);
+        assert.equal(openRes.statusCode, 200);
+        assert.equal(calls.length, 1, 'panel open drove the sentinel local check');
+        assert.equal(calls[0].force, true);
+        assert.equal(calls[0].paths.length, 1);
+        assert.match(calls[0].paths[0], /dsh-local-a$/);
+        assert.deepEqual(observed, [1], 'overview is computed after the sentinel check finishes');
+        const plainRes = response();
+        await route.handler(request('/security-officer/api/overview'), plainRes);
+        assert.equal(calls.length, 1, 'plain overview does not trigger another sentinel check');
+        let release;
+        const slow = { async refresh() { await new Promise((resolve) => { release = resolve; }); return { ok: true }; }, describeConfig() { return { keys: [] }; }, getCache() { return null; } };
+        const slowLink = createSentinelLink({ serviceProbe: (name) => (name === SENTINEL_SERVICE_NAME ? slow : undefined), envProvider: () => ({ DSH_HOME: home, DSH_PROFILE_DIR: prof }), getConfig: () => ({ ...DEFAULTS, sentinelRefreshTtlSeconds: 1800 }) });
+        const zeroWait = createDashboardActions({ state: { config: { ...DEFAULTS, sentinelPanelWaitMs: 0 } }, getPluginManager: () => undefined, envProvider: () => ({ DSH_HOME: home, DSH_PROFILE_DIR: prof }), scanState: { scan: null, checkedAt: 0 }, sentinelLink: slowLink });
+        const settled = await Promise.race([zeroWait.waitForPanelSentinel().then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 50))]);
+        assert.equal(settled, true, 'sentinelPanelWaitMs=0 returns without waiting for a slow sentinel check');
+        assert.equal(createConfigState({}, {}).config.sentinelPanelWaitMs, 6000, 'sentinelPanelWaitMs is a registered config key with its default');
+        release();
+    });
+
     await test('config list/set rejects removed audit/risk keys and toggles enabled/sentinel keys', async () => {
         process.env.DSH_HOME = path.join(tmp, 'config-home');
         const state = createConfigState({}, process.env);
@@ -275,6 +316,8 @@ try {
         const registrations = [];
         mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
         const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+        assert.equal(actionRoute.auth, 'required', 'action route requires host authentication');
+        assert.ok(registrations.every((entry) => entry.auth === 'required'), 'every officer route requires host authentication');
         const req = Readable.from([Buffer.from(JSON.stringify({ actionId: 'exempt-install', params: { name: 'dsh-score' } }))]);
         req.method = 'POST';
         req.headers = { origin: 'http://127.0.0.1:4321', host: '127.0.0.1:4321' };
@@ -893,11 +936,13 @@ try {
                     { name: 'dsh-dashcam', version: '2.2.0', enabled: true, installed: true, availability: 'profile' },
                     { name: 'dsh-score', version: '0.2.40', enabled: true, installed: true, availability: 'profile' },
                     { name: 'demo-pkg', version: '1.2.3', enabled: false, installed: true, availability: 'profile' },
+                    { name: 'changed-local', version: '1.0.0', enabled: false, installed: true, availability: 'profile' },
+                    { name: 'never-scanned', version: '2.0.0', enabled: false, installed: true, availability: 'profile' },
                 ];
             },
         };
         const runtimeSample = { healthy: ['dsh-defend', 'dsh-plugin-airlock', 'dsh-dashcam-host', 'dsh-score', 'security-officer'], waiting: [], unhealthy: [], stopped: [], summary: {} };
-        write(path.join(profileDir, '.airlock', 'ledger.json'), JSON.stringify({ version: 1, approved: { a: {}, b: {} } }));
+        write(path.join(profileDir, '.airlock', 'ledger.json'), JSON.stringify({ version: 1, approved: { a: {}, b: {}, 'changed-local': { digest: 'old-digest', how: 'scan' } }, disabled: { 'changed-local': 'new-digest', 'never-scanned': 'abc', 'ledger-ghost': 'xyz' } }));
         write(path.join(profileDir, '.airlock', 'reports', 'pass.json'), JSON.stringify({ packageName: 'dsh-score', version: '0.2.40', score: 96, level: 'pass', checkedAt: '2026-01-01T00:00:00Z', reasons: [], checks: [] }));
         write(path.join(profileDir, '.airlock', 'reports', 'review-defend.json'), JSON.stringify({ packageName: 'dsh-defend', version: '0.5.3', score: 80, level: 'review', checkedAt: '2026-01-01T01:00:00Z', reasons: [{ en: 'scanner missing' }], checks: [] }));
         write(path.join(profileDir, '.airlock', 'reports', 'scan.json'), JSON.stringify({
@@ -968,15 +1013,24 @@ try {
         assert.equal(fdAirlockOnly.dimensions.install.sources[0].score, 80);
         assert.equal(fdAirlockOnly.dimensions.maintenance.status, 'no-evidence');
         assert.equal(checks.fiveDimensions.sources.some((source) => source.name === 'dsh-plugin-airlock' && source.dimensions.includes('install')), true);
-        assert.equal(checks.decisions.length, 1);
-        assert.equal(checks.decisions[0].packageName, 'demo-pkg');
-        assert.equal(checks.decisions[0].level, 'review');
-        assert.equal(checks.decisions[0].enabled, false);
+        assert.equal(checks.decisions.length, 2);
+        const demoDecision = checks.decisions.find((entry) => entry.packageName === 'demo-pkg');
+        assert.ok(demoDecision);
+        assert.equal(demoDecision.level, 'review');
+        assert.equal(demoDecision.enabled, false);
+        assert.deepEqual(demoDecision.actions.map((action) => action.id), ['rescan', 'trust']);
+        const changedDecision = checks.decisions.find((entry) => entry.packageName === 'changed-local');
+        assert.ok(changedDecision, 'airlock ledger.disabled changed local plugin surfaces as a decision');
+        assert.equal(changedDecision.enabled, false);
+        assert.equal(changedDecision.level, 'review');
+        assert.equal(changedDecision.reasons[0], 'files changed since Airlock approval');
+        assert.deepEqual(changedDecision.actions.map((action) => action.id), ['rescan', 'trust']);
+        assert.equal(checks.decisions.some((entry) => entry.packageName === 'never-scanned'), false, 'disabled plugins without an approved digest are not treated as Airlock-closed decisions');
+        assert.equal(checks.decisions.some((entry) => entry.packageName === 'ledger-ghost'), false, 'ledger-only names not installed are ignored');
         assert.equal(checks.anomalies.length, 1);
         assert.equal(checks.anomalies[0].packageName, 'dsh-defend');
         assert.equal(checks.anomalies[0].provider, 'dsh-plugin-airlock');
         assert.deepEqual(checks.anomalies[0].actions.map((action) => action.id), ['rescan']);
-        assert.deepEqual(checks.decisions[0].actions.map((action) => action.id), ['rescan', 'trust']);
         assert.equal(checks.anomalies[0].enabled, true);
         const mismatch = await unifiedChecks({
             pluginManager: manager,
@@ -988,6 +1042,38 @@ try {
         assert.equal(mismatch.integrations[0].compatibility, 'mismatch');
         assert.deepEqual(mismatch.integrations[0].probe.missingMethods, ['registerScanner']);
         assert.equal(JSON.stringify(checks).includes('undefined'), false);
+
+    await test('Airlock decisions exclude plugins the operator disabled manually after a stale ledger entry', async () => {
+        const obsHome = path.join(tmp, 'airlock-obs-home');
+        const obsProfile = path.join(obsHome, 'profiles', 'obsp');
+        write(path.join(obsProfile, 'package.json'), JSON.stringify({ name: 'obs-profile', version: '1.0.0' }));
+        const ledgerFile = path.join(obsProfile, '.airlock', 'ledger.json');
+        write(ledgerFile, JSON.stringify({ version: 1, approved: { 'manual-off': { digest: 'old-manual', how: 'user' }, 'auto-closed': { digest: 'old-auto', how: 'user' } }, disabled: { 'manual-off': 'new-manual' } }));
+        let enabledManual = true;
+        let autoClosed = false;
+        const manager = {
+            async listBundles() {
+                return [
+                    { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile' },
+                    { name: 'manual-off', version: '1.0.0', enabled: enabledManual, installed: true, availability: 'profile' },
+                    { name: 'auto-closed', version: '1.0.0', enabled: !autoClosed, installed: true, availability: 'profile' },
+                ];
+            },
+        };
+        const env = { DSH_HOME: obsHome, DSH_PROFILE: 'obsp', DSH_PROFILE_DIR: obsProfile };
+        const run = () => unifiedChecks({ pluginManager: manager, config: { ...DEFAULTS, profile: 'obsp', watchedPlugins: ['dsh-plugin-airlock'], patchesEnabled: false }, env, runtimeProvider: () => ({ healthy: ['dsh-plugin-airlock'], waiting: [], unhealthy: [], stopped: [], summary: {} }), serviceProbe: (name) => (name === 'airlock' ? { registerScanner() {} } : undefined) });
+        const first = await run();
+        assert.equal(first.decisions.some((entry) => entry.packageName === 'manual-off'), false, 'enabled plugin with a stale ledger entry is not a decision');
+        assert.equal(first.decisions.some((entry) => entry.packageName === 'auto-closed'), false, 'enabled plugin is not a decision');
+        enabledManual = false;
+        autoClosed = true;
+        const ledger = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+        ledger.disabled['auto-closed'] = 'new-auto';
+        write(ledgerFile, JSON.stringify(ledger));
+        const second = await run();
+        assert.equal(second.decisions.some((entry) => entry.packageName === 'manual-off'), false, 'manually disabled plugin is not misreported as an Airlock decision');
+        assert.equal(second.decisions.some((entry) => entry.packageName === 'auto-closed'), true, 'newly Airlock-closed plugin is a decision');
+    });
     });
 
     await test('five-dimension summary cross-checks multiple sources per dimension and accepts generic adapter items', () => {
@@ -1881,6 +1967,10 @@ try {
     await test('trust adapter is experimental and adapter summaries carry maturity and origin', async () => {
         assert.equal(INTEGRATION_ADAPTERS['@toryn899/dsh-plugin-trust'].maturity, 'experimental');
         assert.equal(INTEGRATION_ADAPTERS['dsh-score'].maturity, undefined);
+        assert.equal(INTEGRATION_ADAPTERS['@dinwlooc/dsh-open-source-sentinel'].maturity, undefined);
+        const sentinelAdapter = normalizeAdapterDescriptor(INTEGRATION_ADAPTERS['@dinwlooc/dsh-open-source-sentinel']);
+        assert.equal(sentinelAdapter.maturity, 'stable');
+        assert.equal(sentinelAdapter.maturityNote, undefined);
         const normalized = normalizeAdapterDescriptor({ capability: 'patch', maturity: 'experimental', origin: 'patch', display: { capabilityLabel: { zh: '能力', en: 'Capability' } } });
         assert.equal(normalized.maturity, 'experimental');
         assert.equal(normalized.origin, 'patch');

@@ -460,9 +460,9 @@ export function apply(ctx, pluginConfig = {}) {
     if (ctx.webServer && typeof ctx.webServer.register === 'function') {
         const handler = (req, res) => handleConfigRequest(getGlobalState, setState, req, res);
         if (typeof ctx.effect === 'function') {
-            ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/open-source-sentinel/config', handler }), 'dsh-open-source-sentinel: settings API');
+            ctx.effect(() => ctx.webServer.register({ kind: 'exact', auth: 'required', path: '/api/open-source-sentinel/config', handler }), 'dsh-open-source-sentinel: settings API');
         } else {
-            ctx.webServer.register({ kind: 'exact', path: '/api/open-source-sentinel/config', handler });
+            ctx.webServer.register({ kind: 'exact', auth: 'required', path: '/api/open-source-sentinel/config', handler });
         }
     }
 }

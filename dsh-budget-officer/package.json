@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/dsh-budget-officer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Budget Officer for DeepSeek Harness: read-only aggregation of quota, cost, budget control records and funding amortization, with adapter compatibility checks, control-scheme switching and suggested installs.",
   "author": "Dinwlooc",
   "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "dsh-budget-officer" },

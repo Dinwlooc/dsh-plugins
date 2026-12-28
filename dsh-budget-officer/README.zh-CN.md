@@ -122,7 +122,7 @@ DeepSeek Harness 的预算监测官：只读聚合套餐额度、费用、会话
 
 ```bash
 dsh plugin --profile desktop add link:<本目录绝对路径>
-dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer@0.1.0
+dsh plugin --profile desktop add @dinwlooc/dsh-budget-officer@0.2.1
 ```
 
 ```bash

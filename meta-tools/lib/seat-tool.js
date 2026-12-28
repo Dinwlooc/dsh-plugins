@@ -7,6 +7,7 @@
  * candidate 0 by default, or at `candidate` when rolling over after the default
  * model fails; a failed route/start rolls forward through the remaining candidates.
  */
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { libRoot, resolveRootCfg } from "./library.js";
 import { deleteSeat, listSeats, readSeat, readSeatFile, saveSeat } from "./seats.js";
@@ -68,6 +69,198 @@ function providerAvailable(ctx, provider) {
     } catch { return true; }
 }
 
+function serviceOf(ctx, name) {
+    try { const service = typeof ctx?.get === "function" ? ctx.get(name) : undefined; if (service !== undefined) return service; } catch { /* fall through */ }
+    try { return ctx?.[name]; } catch { return undefined; }
+}
+
+function directProvidersOf(cfg) {
+    const raw = typeof cfg?.seatDirectProviders === "string" ? cfg.seatDirectProviders : "";
+    return new Set(raw.split(",").map((part) => part.trim()).filter((part) => part !== ""));
+}
+
+function makeUserMessage(text) {
+    return { role: "user", id: randomUUID(), content: [{ type: "text", text }], source: { kind: "user" } };
+}
+
+function parentCwd(parent) {
+    try { return typeof parent?.session?.header?.cwd === "string" ? parent.session.header.cwd : undefined; } catch { return undefined; }
+}
+
+function createSetup(seatId, hasPreset, cwd, selection) {
+    return async (childCtx, child) => {
+        if (hasPreset) {
+            const presets = serviceOf(childCtx, "agentPresets");
+            if (presets === undefined || typeof presets.mount !== "function") throw new Error("host agentPresets service is not available for " + seatPresetId(seatId));
+            await presets.mount(childCtx, seatPresetId(seatId));
+            try { child?.session?.append?.("agent-preset/selected", { agentPreset: seatPresetId(seatId) }); } catch { /* record when supported */ }
+        }
+        try { child?.session?.append?.("model/selection", selection); } catch { /* record when supported */ }
+        if (cwd !== undefined && cwd !== "") {
+            const wd = serviceOf(childCtx, "workingDirectory");
+            if (wd !== undefined && typeof wd.set === "function") await wd.set(child, cwd);
+        }
+    };
+}
+
+function resumeSetup(seatId, hasPreset) {
+    return async (childCtx) => {
+        if (!hasPreset) return;
+        const presets = serviceOf(childCtx, "agentPresets");
+        if (presets === undefined || typeof presets.mount !== "function") throw new Error("host agentPresets service is not available for " + seatPresetId(seatId));
+        await presets.mount(childCtx, seatPresetId(seatId));
+    };
+}
+
+function captureDirectOutcome(agent, sinceSeq) {
+    let events = [];
+    try { events = typeof agent?.session?.snapshotEvents === "function" ? agent.session.snapshotEvents() : []; } catch { events = []; }
+    let output = [];
+    let stopReason;
+    let error;
+    for (const event of Array.isArray(events) ? events : []) {
+        if (typeof event?.seq === "number" && event.seq <= sinceSeq) continue;
+        if (event?.type === "assistant/message") {
+            const content = event.data?.message?.content ?? event.data?.content;
+            if (Array.isArray(content)) output = content;
+        } else if (event?.type === "turn/end") {
+            const reason = event.data?.reason;
+            if (reason?.kind === "error") { stopReason = "error"; error = reason.error; }
+            else if (reason?.kind === "aborted") stopReason = "aborted";
+            else stopReason = "completed";
+        }
+    }
+    return { output, stopReason: stopReason ?? "completed", ...(error !== undefined ? { error } : {}) };
+}
+
+function notifyDirectSettlement(parent, seatId, childId, outcome) {
+    if (parent === undefined || parent === null || typeof parent.followup !== "function") return;
+    const stop = outcome?.stopReason ?? "error";
+    const summary = "Seat " + seatId + " (" + childId + ") finished: " + stop + ".";
+    const closing = (outcome?.output ?? []).filter((block) => block?.type === "text" && typeof block.text === "string" && block.text !== "");
+    const content = [{ type: "text", text: summary }];
+    if (outcome?.error?.message !== undefined) content.push({ type: "text", text: "Failure: " + String(outcome.error.message) });
+    else if (closing.length === 0) content.push({ type: "text", text: "It left no closing message." });
+    else content.push({ type: "text", text: "Its closing message:" }, ...closing);
+    const message = {
+        role: "user", id: randomUUID(), content,
+        source: { kind: "subagent-settled", form: "notice", summary, stopReason: stop, senderSessionId: childId },
+    };
+    if (parent.status === "running" && typeof parent.steer === "function") parent.steer(message);
+    else parent.followup(message);
+}
+
+function directReuseMatches(directSet, seat, agents, reuseId) {
+    if (directSet.size === 0 || agents === undefined) return false;
+    let live;
+    try { live = typeof agents.get === "function" ? agents.get(reuseId) : undefined; } catch { live = undefined; }
+    if (live !== undefined && live !== null) {
+        const provider = (typeof live.model?.current === "function" ? live.model.current()?.provider : undefined) ?? live.options?.provider;
+        if (typeof provider === "string") return directSet.has(provider);
+    }
+    const candidates = Array.isArray(seat?.candidates) ? seat.candidates : [];
+    if (candidates.some((candidate) => directSet.has(candidate?.provider))) return true;
+    return typeof seat?.provider === "string" && directSet.has(seat.provider);
+}
+
+function directChildName(seatId, agentId) {
+    const safe = String(seatId).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "seat";
+    const suffix = String(agentId).replace(/[^a-z0-9]/gi, "").slice(0, 6).toLowerCase() || "child";
+    return ("seat-" + safe + "-" + suffix).slice(0, 32).replace(/-+$/g, "");
+}
+
+function registerDirectChild(parent, agent, seatId, providerName, label, selection) {
+    const childHeader = agent?.session?.header;
+    const childSession = agent?.session;
+    const parentSession = parent?.session;
+    if (typeof childSession?.append !== "function" || typeof parentSession?.append !== "function") return;
+    if (typeof childHeader?.id !== "string" || typeof childHeader?.createdAt !== "number") return;
+    childSession.append("subagent/descriptor", {
+        version: 3, mode: "continuable", provider: providerName, label,
+        agentProvider: selection.provider, agentModel: selection.model,
+        ...(selection.reasoningEffort !== undefined ? { agentReasoningEffort: selection.reasoningEffort } : {}),
+    });
+    parentSession.append("subagent/catalog", {
+        version: 3, childId: childHeader.id, childCreatedAt: childHeader.createdAt,
+        mode: "continuable", label, name: directChildName(seatId, String(agent.id ?? childHeader.id)),
+    });
+}
+
+async function startDirect({ agents, parent, seatId, providerName, label, candidate, effort, hasPreset, prompt, signal, background }) {
+    const cwd = parentCwd(parent);
+    const parentSession = parent?.session;
+    const depth = Number.isSafeInteger(parentSession?.header?.delegationDepth) ? parentSession.header.delegationDepth + 1 : 1;
+    const selection = { provider: candidate.provider, model: candidate.model, ...(effort !== undefined && effort !== "" ? { reasoningEffort: effort } : {}) };
+    const agentOptions = { provider: candidate.provider, model: candidate.model, ...(selection.reasoningEffort !== undefined ? { reasoningEffort: selection.reasoningEffort } : {}) };
+    const meta = {
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(hasPreset ? { agentPreset: seatPresetId(seatId) } : {}),
+        ...(parentSession?.id !== undefined ? { parentSession: parentSession.id } : {}),
+        origin: "subagent",
+        delegationDepth: depth,
+    };
+    const handle = await agents.create({ meta, agentOptions, setup: createSetup(seatId, hasPreset, cwd, selection), signal });
+    const agent = handle?.agent ?? handle;
+    if (agent === undefined || agent === null || typeof agent.followup !== "function") {
+        try { await handle?.dispose?.(); } catch { /* best-effort */ }
+        throw new Error("host agents.create returned no agent");
+    }
+    const agentId = String(agent.id);
+    const startSeq = Number.isFinite(agent.session?.seq) ? agent.session.seq : 0;
+    try { agent.followup(makeUserMessage(prompt)); }
+    catch (error) { try { await handle?.dispose?.(); } catch { /* best-effort */ } throw error; }
+    try { registerDirectChild(parent, agent, seatId, providerName, label, selection); } catch { /* visibility is best-effort */ }
+    if (background) {
+        void (async () => {
+            let outcome;
+            try { await agent.whenIdle?.(); outcome = captureDirectOutcome(agent, startSeq); }
+            catch (error) { outcome = { output: [], stopReason: "error", error }; }
+            try { notifyDirectSettlement(parent, seatId, agentId, outcome); } catch { /* best-effort */ }
+            finally { try { await handle?.dispose?.(); } catch { /* best-effort */ } }
+        })();
+        return { agentId, result: undefined };
+    }
+    try {
+        await agent.whenIdle?.();
+        return { agentId, result: captureDirectOutcome(agent, startSeq) };
+    } finally {
+        try { await handle?.dispose?.(); } catch { /* best-effort */ }
+    }
+}
+
+async function continueDirect({ agents, parent, seatId, hasPreset, reuseId, prompt, signal, background }) {
+    let live;
+    try { live = typeof agents.get === "function" ? agents.get(reuseId) : undefined; } catch { live = undefined; }
+    let agent = live;
+    let handle;
+    if (agent === undefined || agent === null || typeof agent.followup !== "function") {
+        handle = await agents.resume({ resumeSessionId: reuseId, setup: resumeSetup(seatId, hasPreset), signal });
+        agent = handle?.agent ?? handle;
+    }
+    if (agent === undefined || agent === null || typeof agent.followup !== "function") throw new Error("host agents service returned no agent for " + reuseId);
+    const agentId = String(agent.id ?? reuseId);
+    const startSeq = Number.isFinite(agent.session?.seq) ? agent.session.seq : 0;
+    const message = makeUserMessage(prompt);
+    agent.followup(message);
+    if (background) {
+        void (async () => {
+            let outcome;
+            try { await agent.whenIdle?.(); outcome = captureDirectOutcome(agent, startSeq); }
+            catch (error) { outcome = { output: [], stopReason: "error", error }; }
+            try { notifyDirectSettlement(parent, seatId, agentId, outcome); } catch { /* best-effort */ }
+            finally { try { await handle?.dispose?.(); } catch { /* best-effort */ } }
+        })();
+        return { mode: "reuse", reused: true, agentId, childId: agentId, requestedAgentId: reuseId, messageId: message.id, continuable: true };
+    }
+    try {
+        await agent.whenIdle?.();
+        const outcome = captureDirectOutcome(agent, startSeq);
+        if (outcome.stopReason !== "completed") throw new Error(outcome.error?.message ?? ("seat stopped: " + outcome.stopReason));
+        return { mode: "reuse", reused: true, agentId, childId: agentId, requestedAgentId: reuseId, messageId: message.id, continuable: true, output: outcome.output };
+    } finally {
+        try { await handle?.dispose?.(); } catch { /* best-effort */ }
+    }
+}
 export function createMetaSeatTool(ctx, cfg) {
     return {
         name: "meta_seat",
@@ -172,12 +365,8 @@ export function createMetaSeatTool(ctx, cfg) {
                 if (!seat) return fail("NOT_FOUND", { hint: "unknown seat: " + id });
                 const body = readSeat(base, id);
                 if (body === null) return fail("BODY_MISSING", { hint: "seat prompt file is missing: " + seat.template });
-                let subagents;
-                try { if (typeof ctx?.get === "function") subagents = ctx.get("subagents"); } catch { /* fall through */ }
-                if (subagents === undefined) { try { subagents = ctx?.subagents; } catch { /* absent in a strict cordis context */ } }
-                if (subagents === undefined || (reuseId === "" && typeof subagents.startActivation !== "function")) {
-                    return fail("UNAVAILABLE", { hint: "host subagent service is not available" });
-                }
+                const subagents = serviceOf(ctx, "subagents");
+                const agents = serviceOf(ctx, "agents");
                 const parent = exec?.agent;
                 if (parent === undefined || parent === null) return fail("NO_AGENT", { hint: "dispatch requires a calling agent (exec.agent)" });
                 const hasPreset = Array.isArray(seat.tools) && seat.tools.length > 0;
@@ -186,10 +375,23 @@ export function createMetaSeatTool(ctx, cfg) {
                 // A continuation sends only the new task; the child already holds its seat body.
                 const continuationPrompt = () => "SEAT: " + id + "\n\n" + taskBody;
                 const signal = exec?.signal ?? new AbortController().signal;
+                const directSet = directProvidersOf(cfg);
+                const background = args?.run_in_background !== false;
 
                 // Reuse an existing seat session (continue the same seat identity by message).
                 if (reuseId !== "") {
-                    if (typeof subagents.sendMessage !== "function") {
+                    if (directReuseMatches(directSet, seat, agents, reuseId)) {
+                        if (agents === undefined || (typeof agents.get !== "function" && typeof agents.resume !== "function")) {
+                            return fail("UNAVAILABLE", { hint: "host agents service cannot continue a direct seat session" });
+                        }
+                        try {
+                            const direct = await continueDirect({ agents, parent, seatId: id, hasPreset, reuseId, prompt: continuationPrompt(), signal, background });
+                            return { code: "OK", action, seat: id, ...direct };
+                        } catch (error) {
+                            return fail("REUSE_FAILED", { seat: id, agentId: String(reuseId), hint: error instanceof Error ? error.message : String(error) });
+                        }
+                    }
+                    if (subagents === undefined || typeof subagents.sendMessage !== "function") {
                         return fail("UNAVAILABLE", { hint: "host subagent service cannot continue an existing session (sendMessage missing)" });
                     }
                     let targetId = reuseId;
@@ -221,13 +423,58 @@ export function createMetaSeatTool(ctx, cfg) {
                     return fail("USAGE", { hint: "candidate index out of range 0.." + (candidates.length - 1) });
                 }
                 const providerName = cfg.seatProvider ?? "spawn";
-                const background = args?.run_in_background !== false;
                 const attempts = [];
+                const hasSubagentStart = subagents !== undefined && typeof subagents.startActivation === "function";
+                if (!hasSubagentStart && !candidates.some((c) => directSet.has(c.provider))) {
+                    return fail("UNAVAILABLE", { hint: "host subagent service is not available" });
+                }
                 for (let i = start; i < candidates.length; i++) {
                     const c = candidates[i];
                     const effort = c.think === false ? "off" : c.reasoning_effort;
                     if (!providerAvailable(ctx, c.provider)) {
                         attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: "provider not routable" });
+                        continue;
+                    }
+                    if (directSet.has(c.provider)) {
+                        if (agents === undefined || typeof agents.create !== "function") {
+                            attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: "host agents service is not available" });
+                            continue;
+                        }
+                        let started;
+                        try {
+                            started = await startDirect({ agents, parent, seatId: id, providerName, label: typeof args?.description === "string" && args.description !== "" ? args.description : "seat " + id, candidate: c, effort, hasPreset, prompt: fullPrompt(), signal, background });
+                        } catch (error) {
+                            attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: error instanceof Error ? error.message : String(error) });
+                            continue;
+                        }
+                        const agentId = String(started.agentId);
+                        if (background) {
+                            attempts.push({ index: i, provider: c.provider, model: c.model, ok: true });
+                            return {
+                                code: "OK", action, seat: id, candidate: { index: i, ...c }, requestedCandidate: start,
+                                attempts, mode: "background", agentId, name: agentId, childId: agentId, continuable: true,
+                            };
+                        }
+                        const outcome = started.result;
+                        const stop = outcome?.stopReason;
+                        if (stop !== undefined && stop !== "completed") {
+                            attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: "child stopped: " + stop });
+                            const nextIndex = i + 1 < candidates.length ? i + 1 : undefined;
+                            return fail("DISPATCH_FAILED", {
+                                seat: id, candidate: { index: i, ...c }, attempts, agentId, name: agentId, childId: agentId,
+                                ...(nextIndex !== undefined ? { nextCandidate: nextIndex } : {}),
+                                hint: "child did not complete; retry with candidate=" + (nextIndex ?? i) + " if the model failed, or continue agentId=" + agentId + " if it exists",
+                            });
+                        }
+                        attempts.push({ index: i, provider: c.provider, model: c.model, ok: true });
+                        return {
+                            code: "OK", action, seat: id, candidate: { index: i, ...c }, requestedCandidate: start,
+                            attempts, mode: "foreground", agentId, name: agentId, childId: agentId, continuable: true,
+                            output: Array.isArray(outcome?.output) ? outcome.output : [],
+                        };
+                    }
+                    if (!hasSubagentStart) {
+                        attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: "host subagent service is not available" });
                         continue;
                     }
                     const agentOptions = {

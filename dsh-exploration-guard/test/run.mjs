@@ -32,6 +32,8 @@ function mount(config = {}, services = {}) {
     // 锚定：设置端点的存在与行为（settings.js 契约）；路由条数是实现形状，新增端点不算需求变化。
     const settingsRoute = routes.find((r) => r.path === '/exploration-guard');
     assert.ok(settingsRoute, 'settings route registered at /exploration-guard');
+    assert.equal(settingsRoute.auth, 'required', 'settings route requires host authentication');
+    assert.ok(routes.every((r) => r.auth === 'required'), 'every route requires host authentication');
     const step = async (agent) => {
         for (const fn of listeners.get('agent/pre-step') ?? []) {
             await fn({ agent }, async () => ({ kind: 'enter', messages: [] }));

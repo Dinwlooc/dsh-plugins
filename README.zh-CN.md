@@ -20,19 +20,19 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.4.1 | 已发布 | 插件安全官：能力审计（命中位置与风险类型、本地插件隐私密钥告警）、与核心解耦的联动兼容层、宿主运行健康、双入口主页与事件驱动刷新，支持一键全量扫描/更新与统一检查的全面安全更新 |
-| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.2.0 | 已发布 | 预算官：只读聚合套餐额度、余额与预算控制记录，提供联动矩阵、建议安装项、统一预算方案预览/记录、带安全宿主终端呼出的 CLI 登录清单，以及可折叠预算记录与环形贡献图 |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.4.2 | 已发布 | 插件安全官：能力审计（命中位置与风险类型、本地插件隐私密钥告警）、与核心解耦的联动兼容层、宿主运行健康、双入口主页与事件驱动刷新，支持一键全量扫描/更新与统一检查的全面安全更新 |
+| `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.2.1 | 已发布 | 预算官：只读聚合套餐额度、余额与预算控制记录，提供联动矩阵、建议安装项、统一预算方案预览/记录、带安全宿主终端呼出的 CLI 登录清单，以及可折叠预算记录与环形贡献图 |
 
 #### 其他已发布插件
 
 | 目录 | npm 包 | 版本 | 状态 | 说明 |
 |---|---|---|---|---|
-| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.2 | 已发布 | 四层请求护栏：写入层补 id、请求层修消息、错误层自愈重试、无法修复时小步回退并注入警告；内置会话修复引擎，支持会话加载时自动修复可确定的 V4 关系损坏 |
-| `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.1 | 已发布 | 开源发布与安全哨兵：检测仓库布局与各插件许可、发布元数据与 DSH 适配，并在高风险文件写入后注入静态安全提示 |
-| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.1.0 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值、时间线进度工具与声明面解锁提示） |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.2.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、兼容 DSH 0.3.x/0.4.x 的工具检索与提示词注入 |
-| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.2 | 已发布 | 只提醒不中断的 token 预算看门狗 |
-| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.5.0 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
+| `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.3 | 已发布 | 四层请求护栏：写入层补 id、请求层修消息、错误层自愈重试、无法修复时小步回退并注入警告；内置会话修复引擎，支持会话加载时自动修复可确定的 V4 关系损坏 |
+| `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.2 | 已发布 | 开源发布与安全哨兵：检测仓库布局与各插件许可、发布元数据与 DSH 适配，并在高风险文件写入后注入静态安全提示 |
+| `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.1.1 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值、时间线进度工具与声明面解锁提示） |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.3.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、兼容 DSH 0.3.x/0.4.x 的工具检索与提示词注入 |
+| `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.3 | 已发布 | 只提醒不中断的 token 预算看门狗 |
+| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.5.1 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.2.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
 
 #### 内部插件（不发布）
@@ -88,7 +88,7 @@ node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=31 fail=0
 node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=134 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
 node dsh-budget-officer/test/run.mjs        # RESULT budget-officer test: pass=45 fail=0
-node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=51 fail=0
+node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=53 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=147 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=233 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0

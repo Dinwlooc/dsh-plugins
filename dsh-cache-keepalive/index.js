@@ -140,8 +140,8 @@ export function apply(ctx, config) {
     }
     const register = () => {
         const stops = [
-            ctx.webServer.register({ kind: 'exact', path: ROUTE, handler: (req, res) => handleSettings(PLUGIN, FIELDS, cfg, req, res) }),
-            ctx.webServer.register({ kind: 'exact', path: PANEL, handler: panelHandler }),
+            ctx.webServer.register({ kind: 'exact', auth: 'required', path: ROUTE, handler: (req, res) => handleSettings(PLUGIN, FIELDS, cfg, req, res) }),
+            ctx.webServer.register({ kind: 'exact', auth: 'required', path: PANEL, handler: panelHandler }),
         ];
         return () => { for (const stop of stops) { if (typeof stop === 'function') stop(); } };
     };

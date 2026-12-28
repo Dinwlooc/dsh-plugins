@@ -120,6 +120,8 @@ export function normalizeConfig(raw) {
         root: typeof c.root === "string" && c.root !== "" ? resolve(c.root) : undefined,
         // v1.0.0: transport provider for meta_seat dispatch (multi-agent collaboration dispatch workflow).
         seatProvider: typeof c.seatProvider === "string" && c.seatProvider.trim() !== "" ? c.seatProvider.trim() : "spawn",
+        // Comma-separated LLM providers dispatched via ctx.agents instead of subagents.startActivation; empty disables.
+        seatDirectProviders: typeof c.seatDirectProviders === "string" ? c.seatDirectProviders.trim() : "antigravity-native",
         // Business skill root for seat skill presets; relative paths resolve under `.dsh`.
         seatSkillsDir: typeof c.seatSkillsDir === "string" && c.seatSkillsDir.trim() !== "" ? c.seatSkillsDir.trim() : "business-skills",
         // Blocking custom_tool op=run auto-detaches into host jobs after this threshold (ms); 0 = immediate background.

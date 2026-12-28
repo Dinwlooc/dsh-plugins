@@ -698,6 +698,7 @@ try {
             const route = fake.routes.find((item) => item.path === '/api/open-source-sentinel/config');
             assert.ok(route, 'config route registered');
             assert.equal(route.kind, 'exact');
+            assert.equal(route.auth, 'required', 'config route requires host authentication');
             const call = (method, body) => new Promise((resolve, reject) => {
                 const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
                 req.method = method;

@@ -1427,7 +1427,7 @@ export function apply(ctx, rawConfig) {
     });
 
     if (typeof ctx.webServer?.register === 'function' && typeof ctx.effect === 'function') {
-        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PANEL_ROUTE, handler: createPanelHandler(config, ctx) }));
+        ctx.effect(() => ctx.webServer.register({ kind: 'exact', auth: 'required', path: PANEL_ROUTE, handler: createPanelHandler(config, ctx) }));
         const settingsRoute = (req, res) => {
             const result = handleSettings('budget-watch', SETTINGS_FIELDS, config, req, res);
             if (req && req.method === 'POST') {
@@ -1436,11 +1436,11 @@ export function apply(ctx, rawConfig) {
             }
             return result;
         };
-        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/budget-watch/config', handler: settingsRoute }));
+        ctx.effect(() => ctx.webServer.register({ kind: 'exact', auth: 'required', path: '/api/budget-watch/config', handler: settingsRoute }));
         // 手动拨款（Owner 2026-12-03）：面板与指令集直接拨款，是唯一会置 topUpPending 的入口。
-        ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: GRANT_ROUTE, handler: createGrantHandler(config) }));
+        ctx.effect(() => ctx.webServer.register({ kind: 'exact', auth: 'required', path: GRANT_ROUTE, handler: createGrantHandler(config) }));
         ctx.effect(() => ctx.webServer.register({
-            kind: 'exact', path: EVENTS_ROUTE,
+            kind: 'exact', auth: 'required', path: EVENTS_ROUTE,
             handler: (req, res) => {
                 if (req.method !== 'GET') { res.writeHead(405, { allow: 'GET' }); res.end(); return; }
                 if (rejectCrossOrigin(req, res)) return;
