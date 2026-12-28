@@ -11,6 +11,46 @@ import { aggregateFiveDimensions, SCORE_DIMENSION_IDS } from './five-dimension.j
 
 export { INTEGRATION_ADAPTERS };
 export { SCORE_DIMENSION_IDS };
+export const INTEGRATION_MECHANISMS = Object.freeze({ reviewAfterUpdate: 'review-after-update' });
+
+const DEFAULT_REVIEW_AFTER_UPDATE_MESSAGE = Object.freeze({
+    zh: '该联动插件已开启更新后审阅机制：更新完成后，仍需在该插件中完成审阅请求，更新过的插件才会真正启用。',
+    en: 'This linked plugin reviews updated plugins: after the update, updated plugins stay off until its review request is completed.',
+});
+
+function declaredMechanism(descriptor, id) {
+    const mechanisms = descriptor && descriptor.mechanisms && typeof descriptor.mechanisms === 'object' ? descriptor.mechanisms : null;
+    if (!mechanisms || mechanisms[id] === undefined || mechanisms[id] === false) return null;
+    return mechanisms[id] === true || typeof mechanisms[id] === 'object' ? mechanisms[id] : {};
+}
+
+/** Resolve active baseline mechanisms (for example review-after-update) from adapter declarations and collector data. */
+export function collectUpdateMechanisms({ bundles = [], env = process.env, profileDir = null } = {}) {
+    const out = [];
+    const rows = Array.isArray(bundles) ? bundles : [];
+    for (const [name, descriptor] of Object.entries(INTEGRATION_ADAPTERS)) {
+        const declared = declaredMechanism(descriptor, 'reviewAfterUpdate');
+        if (declared === null) continue;
+        const bundle = rows.find((row) => row && row.name === name);
+        if (!bundle || bundle.installed !== true || bundle.enabled !== true) continue;
+        let data = null;
+        try { data = collectIntegrationData(name, { env, profileDir }); } catch { data = null; }
+        const conditional = data && data.mechanisms && typeof data.mechanisms === 'object' && data.mechanisms.reviewAfterUpdate && typeof data.mechanisms.reviewAfterUpdate === 'object' ? data.mechanisms.reviewAfterUpdate : null;
+        const staticDetail = declared && typeof declared === 'object' ? declared : {};
+        const active = conditional && typeof conditional.active === 'boolean' ? conditional.active : staticDetail.active !== false;
+        if (!active) continue;
+        const message = (conditional && conditional.message) || staticDetail.message || DEFAULT_REVIEW_AFTER_UPDATE_MESSAGE;
+        out.push({
+            id: INTEGRATION_MECHANISMS.reviewAfterUpdate,
+            provider: name,
+            active: true,
+            effective: conditional && conditional.effective !== undefined ? conditional.effective : null,
+            source: conditional && conditional.source ? conditional.source : null,
+            message,
+        });
+    }
+    return out;
+}
 export { mergeTrustAudit } from './trust-merge.js';
 export { buildTargetCatalog } from './target-catalog.js';
 

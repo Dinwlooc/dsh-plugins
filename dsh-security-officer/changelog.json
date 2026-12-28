@@ -3,6 +3,48 @@
   "plugin": "@dinwlooc/dsh-security-officer",
   "entries": [
     {
+      "version": "0.5.0",
+      "date": "2026-12-29",
+      "title": {
+        "zh": "全面插件更新与更新后审阅机制提醒",
+        "en": "Confirmed plugin updates and review-after-update mechanism reminder"
+      },
+      "summary": {
+        "zh": "“全面检查”改名为“全面插件更新”：先列出可更新插件供勾选，只有最终确认后才下载安装所选更新；新增更新后审阅机制基本接口，Airlock 开启停用变更插件机制时在确认窗和结果中提醒更新后仍需完成审阅请求。",
+        "en": "“Full check” is renamed to “Update plugins”: updatable plugins are listed for ticking and nothing is downloaded or installed until final confirmation; a baseline review-after-update mechanism interface now reminds users in the confirmation dialog and result when Airlock will hold updated plugins until its review request is completed."
+      },
+      "changes": [
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "“全面检查”按键改名为“全面插件更新”；点击后先展示可更新插件列表并默认勾选，允许逐个取消勾选；只有点击确认后才下载并安装所选更新并运行统一检查，取消不下载或安装任何内容。",
+            "en": "Renamed the “Full check” action to “Update plugins”: it first lists updatable plugins with every item ticked and lets users untick any item; the selected updates are downloaded and installed and unified checks run only after confirmation, while cancelling downloads or installs nothing."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增更新后审阅机制基本接口：适配层可声明或有条件声明 mechanisms.reviewAfterUpdate；Airlock 按 .airlock/settings.json 的 enforcement.unscanned（disable 或默认生效，flag 失效）条件声明，并在更新确认窗与更新结果中提醒更新后仍需完成 Airlock 的审阅请求才会真正启用插件。",
+            "en": "Added a baseline review-after-update mechanism interface: adapter descriptors or collectors can declare mechanisms.reviewAfterUpdate; Airlock declares it conditionally from enforcement.unscanned in .airlock/settings.json (active for disable or the default, inactive for flag), and the update confirmation dialog and result remind users that updated plugins stay off until Airlock's review request is completed."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "security_officer_update 的 full 动作支持 preview=true（只扫描并返回更新列表与机制提醒，不下载安装）与 selected 插件名数组（仅安装所选，非法值返回 E_INVALID_UPDATE_SELECTION）；/api/update 与 /api/action 同步支持 preview 与 selected。",
+            "en": "The full action of security_officer_update supports preview=true (scan and return the update list and mechanism notices without downloading or installing) and a selected array of plugin names (install only those; invalid values return E_INVALID_UPDATE_SELECTION); /api/update and /api/action support preview and selected as well."
+          }
+        },
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "修复更新预览被后台版本扫描无界等待阻塞、点击后长时间看不到确认面板的问题：预览不再等待后台扫描，点击后立即在标题下方展开更新确认面板并显示加载状态，预览失败时也在面板内显示错误。",
+            "en": "Fixed the update preview being blocked by an unbounded wait on the background version scan, which left the confirmation panel invisible after clicking: the preview no longer waits for the background scan, the update confirmation panel opens immediately under the header with a loading state, and preview failures are shown inside the panel."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.4.2",
       "date": "2026-12-28",
       "title": {

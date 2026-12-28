@@ -2650,6 +2650,272 @@ try {
         assert.equal(scoreExecuteCalls, 0);
     });
 
+    await test('full plugin update previews ticked updates and installs only the confirmed selection with mechanism reminder', async () => {
+        const flowHome = path.join(tmp, 'flow-home');
+        const flowProfile = path.join(flowHome, 'profiles', 'flowp');
+        write(path.join(flowProfile, 'package.json'), JSON.stringify({ name: 'flow-profile' }));
+        write(path.join(flowProfile, '.airlock', 'settings.json'), JSON.stringify({ enforcement: { unscanned: 'disable' } }));
+        const calls = [];
+        const bundles = [
+            { name: 'upd-a', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd-a@1.0.0' },
+            { name: 'upd-b', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd-b@1.0.0' },
+            { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile', source: 'dsh-plugin-airlock@0.2.1' },
+        ];
+        const manager = {
+            async listBundles() { return bundles; },
+            async listVersions(name) {
+                if (name === 'upd-a' || name === 'upd-b') return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], versions: [{ version: '1.1.0', publishedAt: '2026-01-01T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true }] };
+                return { status: 'refused', problem: 'not-updatable', reason: 'no versions', attempts: [] };
+            },
+            async updateBundle(name, version) { calls.push({ name, version }); return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied' } }; },
+        };
+        const env = { DSH_HOME: flowHome, DSH_PROFILE: 'flowp' };
+        const config = { ...DEFAULTS, profile: 'flowp', watchedPlugins: [] };
+        const preview = await runSecurityUpdate({ action: 'full', preview: true, pluginManager: manager, config, env });
+        assert.equal(preview.ok, true);
+        assert.equal(preview.preview, true);
+        assert.equal(calls.length, 0, 'preview downloads or installs nothing');
+        assert.deepEqual(preview.scan.bundles.filter((bundle) => bundle.status === 'update-available').map((bundle) => bundle.name).sort(), ['upd-a', 'upd-b']);
+        assert.equal(preview.mechanisms.some((item) => item.id === 'review-after-update' && item.provider === 'dsh-plugin-airlock' && item.active === true), true);
+        assert.ok(preview.mechanisms[0].message.zh.includes('审阅请求'));
+        assert.deepEqual(preview.mechanisms[0].targets.sort(), ['upd-a', 'upd-b']);
+        const partial = await runSecurityUpdate({ action: 'full', selected: ['upd-a'], pluginManager: manager, config, env });
+        assert.equal(partial.ok, true);
+        assert.deepEqual(calls, [{ name: 'upd-a', version: '1.1.0' }]);
+        assert.equal(partial.updates.summary.targets, 1);
+        assert.equal(partial.updates.summary.updated, 1);
+        assert.deepEqual(partial.mechanisms[0].targets, ['upd-a']);
+        const invalid = await runSecurityUpdate({ action: 'full', selected: 'upd-a', pluginManager: manager, config, env });
+        assert.equal(invalid.ok, false);
+        assert.equal(invalid.issues[0].code, 'E_INVALID_UPDATE_SELECTION');
+        const badPreview = await runSecurityUpdate({ action: 'full', preview: 'true', pluginManager: manager, config, env });
+        assert.equal(badPreview.ok, false);
+        assert.equal(badPreview.issues[0].code, 'E_INVALID_UPDATE_PREVIEW');
+        const updatePreview = await runSecurityUpdate({ action: 'update', preview: true, pluginManager: manager, config, env });
+        assert.equal(updatePreview.ok, false);
+        assert.equal(updatePreview.issues[0].code, 'E_INVALID_UPDATE_PREVIEW');
+        assert.equal(calls.length, 1);
+        write(path.join(flowProfile, '.airlock', 'settings.json'), JSON.stringify({ enforcement: { unscanned: 'flag' } }));
+        const flagged = await runSecurityUpdate({ action: 'full', preview: true, pluginManager: manager, config, env });
+        assert.equal(flagged.mechanisms.some((item) => item.provider === 'dsh-plugin-airlock'), false);
+        write(path.join(flowProfile, '.airlock', 'settings.json'), JSON.stringify({ enforcement: { unscanned: 'disable' } }));
+        const noAirlock = await runSecurityUpdate({ action: 'full', preview: true, pluginManager: { ...manager, async listBundles() { return bundles.filter((bundle) => bundle.name !== 'dsh-plugin-airlock'); } }, config, env });
+        assert.equal(noAirlock.mechanisms.some((item) => item.provider === 'dsh-plugin-airlock'), false);
+    });
+
+    await test('action route previews full updates and records mechanism reminder after confirmed apply', async () => {
+        const flowHome = path.join(tmp, 'flow-route-home');
+        const flowProfile = path.join(flowHome, 'profiles', 'flowp');
+        write(path.join(flowProfile, 'package.json'), JSON.stringify({ name: 'flow-profile' }));
+        write(path.join(flowProfile, '.airlock', 'settings.json'), JSON.stringify({ enforcement: { unscanned: 'disable' } }));
+        const calls = [];
+        const bundles = [
+            { name: 'upd-a', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd-a@1.0.0' },
+            { name: 'upd-b', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd-b@1.0.0' },
+            { name: 'dsh-plugin-airlock', version: '0.2.1', enabled: true, installed: true, availability: 'profile', source: 'dsh-plugin-airlock@0.2.1' },
+        ];
+        const manager = {
+            async listBundles() { return bundles; },
+            async listVersions(name) {
+                if (name === 'upd-a' || name === 'upd-b') return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], versions: [{ version: '1.1.0', publishedAt: '2026-01-01T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true }] };
+                return { status: 'refused', problem: 'not-updatable', reason: 'no versions', attempts: [] };
+            },
+            async updateBundle(name, version) { calls.push({ name, version }); return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied' } }; },
+        };
+        const env = { DSH_HOME: flowHome, DSH_PROFILE: 'flowp' };
+        const state = createConfigState({ profile: 'flowp', watchedPlugins: [] }, env);
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env, scanState: { scan: null, checkedAt: 0, pending: new Promise(() => {}) } });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const post = async (payload) => {
+            const req = Readable.from([Buffer.from(JSON.stringify(payload))]);
+            req.method = 'POST';
+            req.headers = { origin: 'http://127.0.0.1:4321', host: '127.0.0.1:4321' };
+            const res = makeResponse();
+            await actionRoute.handler(req, res);
+            return { status: res.statusCode, body: JSON.parse(res.body) };
+        };
+        const preview = await Promise.race([
+            post({ actionId: 'full', params: { preview: true } }),
+            new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 500)),
+        ]);
+        assert.equal(preview.timeout, undefined, 'preview must not wait for the background overview scan');
+        assert.equal(preview.status, 200);
+        assert.equal(preview.body.ok, true);
+        assert.equal(preview.body.summary.preview, true);
+        assert.equal(calls.length, 0);
+        assert.deepEqual(preview.body.data.scan.bundles.filter((bundle) => bundle.status === 'update-available').map((bundle) => bundle.name).sort(), ['upd-a', 'upd-b']);
+        assert.ok(preview.body.data.mechanisms.some((item) => item.provider === 'dsh-plugin-airlock'));
+        const confirmed = await post({ actionId: 'full', params: { selected: ['upd-b'] } });
+        assert.equal(confirmed.status, 200);
+        assert.equal(confirmed.body.ok, true);
+        assert.deepEqual(calls.map((call) => call.name), ['upd-b']);
+        const overview = await actions.overview();
+        const fullAction = overview.actions.find((action) => action.id === 'full');
+        assert.equal(fullAction.label.zh, '全面插件更新');
+        assert.equal(fullAction.label.en, 'Update plugins');
+        assert.equal(overview.lastUpdate.action, 'full');
+        assert.ok(overview.lastUpdate.mechanisms.some((item) => item.provider === 'dsh-plugin-airlock'));
+        const bad = await post({ actionId: 'full', params: { selected: 'upd-b' } });
+        assert.equal(bad.body.ok, false);
+        assert.equal(bad.body.issues[0].code, 'E_INVALID_UPDATE_SELECTION');
+    });
+
+    await test('client update dialog offers per-plugin checkboxes, cancel and confirmation before apply', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        assert.ok(code.includes("'updates.dialog.title': '全面插件更新'"));
+        assert.ok(code.includes("type: 'checkbox'"));
+        assert.ok(code.includes('preview: true'));
+        assert.ok(code.includes('params: { selected }'));
+        assert.ok(code.includes('renderMechanismNotices'));
+        assert.ok(code.includes("updates.dialog.cancel"));
+        assert.equal(code.includes('全面检查'), false);
+    });
+    await test('client update dialog renders mechanism notices and only applies ticked plugins after confirmation', async () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        const mechanism = { id: 'review-after-update', provider: 'dsh-plugin-airlock', active: true, targets: ['alpha', 'beta'], message: { zh: '更新后仍需完成审阅请求。', en: 'Complete the review request after updating.' } };
+        const bundles = [
+            { name: 'alpha', status: 'update-available', installedVersion: '1.0.0', latest: { version: '2.0.0' }, installed: true, enabled: true },
+            { name: 'beta', status: 'update-available', installedVersion: '1.0.0', latest: { version: '1.5.0' }, installed: true, enabled: true },
+        ];
+        const cachedBody = {
+            ok: true, schema: 'dsh-security-officer/overview@1', capturedAt: '2026-01-02T03:04:05.000Z',
+            checks: {
+                ok: true,
+                capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, scannedPlugins: [], findings: [] },
+                host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] },
+                integrations: [], fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@2', dimensionIds: [], targets: [] },
+                inventory: [], runtime: null, risk: null, decisions: [], anomalies: [], privacy: { signals: [], testUnverifiedSignals: [], testSignals: [] },
+            },
+            actions: [{ id: 'full', label: { zh: '全面插件更新', en: 'Update plugins' }, description: { zh: '', en: '' }, availability: 'ready', tone: 'primary', rpc: '/security-officer/api/action' }],
+            lastUpdate: null, versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(cachedBody)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        const actionCalls = [];
+        const fetchMock = async (url, options = {}) => {
+            if (String(url).includes('/security-officer/api/overview')) return { ok: true, json: async () => cachedBody };
+            const payload = JSON.parse(options.body || '{}');
+            actionCalls.push(payload);
+            if (payload.params && payload.params.preview === true) {
+                return { ok: true, json: async () => ({ ok: true, actionId: 'full', status: 'completed', summary: { preview: true, mechanisms: [mechanism] }, data: { scan: { bundles }, mechanisms: [mechanism] } }) };
+            }
+            return { ok: true, json: async () => ({ ok: true, actionId: 'full', status: 'completed', summary: { preview: false, mechanisms: [mechanism] }, data: { scan: { bundles }, updates: { summary: { updated: 1, failed: 0 } }, mechanisms: [mechanism] } }) };
+        };
+        let loaded = null;
+        const sandbox = { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage, fetch: fetchMock };
+        vm.runInNewContext(code, sandbox);
+        const stores = new Map();
+        let currentHooks = [];
+        let hookIndex = 0;
+        const getStore = (key) => { if (!stores.has(key)) stores.set(key, []); return stores.get(key); };
+        const reactStub = {
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    const previousHooks = currentHooks;
+                    const previousIndex = hookIndex;
+                    currentHooks = getStore(type);
+                    hookIndex = 0;
+                    try { return type(fullProps); } finally { currentHooks = previousHooks; hookIndex = previousIndex; }
+                }
+                return [type, props, ...children];
+            },
+            useState: (initial) => {
+                const hooks = currentHooks;
+                const index = hookIndex++;
+                if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial;
+                const set = (value) => { hooks[index] = typeof value === 'function' ? value(hooks[index]) : value; };
+                return [hooks[index], set];
+            },
+            useEffect: () => {},
+            useCallback: (fn) => fn,
+        };
+        reactStub.Component.prototype.isReactComponent = {};
+        const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const slotCalls = [];
+        client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
+        const mainComponent = slotCalls.find((call) => call.meta.name === 'main').component;
+        const panelStore = getStore('panel');
+        const renderTree = () => {
+            currentHooks = panelStore;
+            hookIndex = 0;
+            return mainComponent({ t: (key) => key });
+        };
+        const findAll = (node, predicate, out = []) => {
+            if (Array.isArray(node)) {
+                if (predicate(node)) out.push(node);
+                if (typeof node[0] === 'string') {
+                    for (const item of node.slice(2)) findAll(item, predicate, out);
+                } else {
+                    for (const item of node) findAll(item, predicate, out);
+                }
+            } else if (node && typeof node === 'object') {
+                if (predicate(node)) out.push(node);
+                if (node.children) findAll(node.children, predicate, out);
+            }
+            return out;
+        };
+        const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+        const findButton = (tree, matcher) => findAll(tree, (node) => Array.isArray(node) && node[0] === 'button' && node[1] && matcher(node))[0];
+        let tree = renderTree();
+        const fullButton = findAll(tree, (node) => Array.isArray(node) && node[0] === 'button' && node[1] && node[1]['data-action-id'] === 'full')[0];
+        assert.ok(fullButton);
+        fullButton[1].onClick();
+        tree = renderTree();
+        assert.equal(JSON.stringify(tree).includes('so-update-dialog'), true, 'update panel opens immediately on click');
+        assert.ok(JSON.stringify(tree).includes('updates.dialog.loading'));
+        await flush(); await flush();
+        tree = renderTree();
+        let serialized = JSON.stringify(tree);
+        assert.ok(serialized.includes('so-update-dialog'));
+        assert.ok(serialized.includes('so-update-mechanism'));
+        assert.ok(serialized.includes('Complete the review request'));
+        assert.equal(actionCalls.length, 1);
+        assert.deepEqual(actionCalls[0], { actionId: 'full', params: { preview: true } });
+        const checkboxes = findAll(tree, (node) => Array.isArray(node) && node[0] === 'input' && node[1] && node[1].type === 'checkbox');
+        assert.equal(checkboxes.length, 2);
+        assert.equal(checkboxes.every((box) => box[1].checked === true), true);
+        checkboxes[0][1].onChange();
+        await flush();
+        tree = renderTree();
+        const checkboxesAfter = findAll(tree, (node) => Array.isArray(node) && node[0] === 'input' && node[1] && node[1].type === 'checkbox');
+        assert.equal(checkboxesAfter[0][1].checked, false);
+        assert.equal(checkboxesAfter[1][1].checked, true);
+        const cancelButton = findButton(tree, (node) => node[2] === 'updates.dialog.cancel');
+        assert.ok(cancelButton);
+        cancelButton[1].onClick();
+        await flush();
+        tree = renderTree();
+        assert.equal(JSON.stringify(tree).includes('so-update-dialog'), false);
+        assert.equal(actionCalls.length, 1, 'cancel sends no install request');
+        const fullAgain = findAll(tree, (node) => Array.isArray(node) && node[0] === 'button' && node[1] && node[1]['data-action-id'] === 'full')[0];
+        fullAgain[1].onClick();
+        await flush(); await flush();
+        tree = renderTree();
+        assert.equal(JSON.stringify(tree).includes('so-update-dialog'), true);
+        assert.equal(actionCalls.length, 2);
+        const boxes = findAll(tree, (node) => Array.isArray(node) && node[0] === 'input' && node[1] && node[1].type === 'checkbox');
+        boxes[0][1].onChange();
+        await flush();
+        tree = renderTree();
+        const confirmButton = findButton(tree, (node) => String(node[2] || '').includes('updates.dialog.confirm'));
+        assert.ok(confirmButton);
+        confirmButton[1].onClick();
+        await flush(); await flush(); await flush();
+        tree = renderTree();
+        serialized = JSON.stringify(tree);
+        assert.equal(actionCalls.length, 3);
+        assert.equal(actionCalls[2].actionId, 'full');
+        assert.deepEqual(actionCalls[2].params, { selected: ['beta'] });
+        assert.equal(serialized.includes('so-update-dialog'), false);
+        assert.ok(serialized.includes('Complete the review request'));
+    });
+
 } finally {
     for (const [key, value] of Object.entries(savedEnv)) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;

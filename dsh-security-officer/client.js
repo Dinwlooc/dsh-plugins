@@ -430,6 +430,16 @@ function createOfficerShell(options) {
       '@keyframes so-pulse{0%,100%{opacity:.45}50%{opacity:1}}',
       '@container (max-width:760px){.so-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.so-main{grid-template-columns:1fr;}}',
       '@media (max-width:640px){.so-hero{align-items:flex-start;flex-direction:column;}.so-grid{grid-template-columns:1fr;}.so-actions{justify-content:flex-start;}}',
+      '.so-update-dialog{display:flex;justify-content:center;}',
+      '.so-update-dialog-card{width:min(560px,100%);max-height:70vh;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:12px;border:1px solid var(--dsw-alias-border-default,#30384b);background:var(--dsw-alias-bg-layer-1,#151923);color:var(--dsw-alias-label-primary);box-shadow:0 10px 30px color-mix(in srgb, #000 28%, transparent);}',
+      '.so-update-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:10px;}',
+      '.so-update-list{display:flex;flex-direction:column;gap:6px;}',
+      '.so-update-item{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 55%, transparent);cursor:pointer;}',
+      '.so-update-item input{accent-color:var(--dsw-alias-state-success-primary,#22c55e);}',
+      '.so-update-item .so-int-name{flex:1;min-width:0;overflow-wrap:anywhere;}',
+      '.so-update-mechanism{margin:4px 0;padding:9px 11px;border-radius:8px;border:1px solid color-mix(in srgb, #f59e0b 55%, transparent);background:color-mix(in srgb, #f59e0b 12%, transparent);font-size:11px;line-height:1.6;}',
+      '.so-update-dialog-body{display:flex;flex-direction:column;gap:10px;}',
+      '.so-update-dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px;}',
       officerShell.css,
     ].join('\n');
     if (typeof document !== 'undefined') {
@@ -452,7 +462,7 @@ function createOfficerShell(options) {
       'action.refresh': '刷新',
       'action.scan': '扫描更新',
       'action.update': '更新',
-      'action.full': '全面安全更新',
+      'action.full': '全面插件更新',
       'action.backfill': '补全安全信息',
       'backfill.notice': '已生成 {count} 条 /score 命令（共 {total} 个缺口目标）。',
       'backfill.commandsHint': '请在命令通道中逐条运行（面板不会直接调用插件工具）：',
@@ -738,9 +748,19 @@ function createOfficerShell(options) {
       'updates.none': '尚未执行扫描或更新。',
       'updates.scan': '扫描更新',
       'updates.update': '应用更新',
-      'updates.full': '全面安全更新',
+      'updates.full': '全面插件更新',
       'updates.summary': '可更新 {available} · 已更新 {updated} · 失败 {failed}',
       'updates.error': '错误：{message}',
+      'updates.dialog.title': '全面插件更新',
+      'updates.dialog.sub': '请勾选要下载并安装的更新；取消勾选不会安装。只有点击确认后才会开始下载与安装所选更新。',
+      'updates.dialog.empty': '当前没有可更新的兼容版本；确认后只运行统一检查。',
+      'updates.dialog.loading': '正在获取可更新插件列表…',
+      'updates.dialog.cancel': '取消',
+      'updates.dialog.confirm': '确认更新（{count} 项）',
+      'updates.dialog.confirmCheck': '确认并运行检查',
+      'updates.dialog.applying': '正在下载并安装…',
+      'updates.dialog.reviewHint': '以下机制会影响更新后的启用状态：',
+      'updates.mechanismFallback': '该联动插件会拦截更新后的插件，需完成它的审阅请求后才会真正启用。',
       'footer.updated': '数据时间 {time}',
       'footer.mode': '能力面 · 供应链 · 运行状态',
       'footer.ack': '鸣谢：dsh-xray 0.11.0 [运行态健康思路来源] · dsh-context [前端侧边栏/主面板样式与布局参考]',
@@ -757,7 +777,7 @@ function createOfficerShell(options) {
       'backfill.commandsHint': 'Run them in the command channel (the panel never invokes plugin tools directly):',
       'backfill.sent': 'Submitted through the host command channel: {command} (background scoring started)',
       'action.update': 'Update',
-      'action.full': 'Comprehensive update',
+      'action.full': 'Update plugins',
       'action.working': 'Working…',
       'status.loading': 'Reading host plugin ecosystem…',
       'status.error': 'Load failed: {message}',
@@ -1039,9 +1059,19 @@ function createOfficerShell(options) {
       'updates.none': 'No scan or update has been performed.',
       'updates.scan': 'Scan updates',
       'updates.update': 'Apply updates',
-      'updates.full': 'Comprehensive security update',
+      'updates.full': 'Update plugins',
       'updates.summary': '{available} available · {updated} updated · {failed} failed',
       'updates.error': 'Error: {message}',
+      'updates.dialog.title': 'Update plugins',
+      'updates.dialog.sub': 'Tick the updates to download and install; unticked plugins are skipped. Nothing is downloaded or installed until you confirm.',
+      'updates.dialog.empty': 'No compatible updates are available; confirming only runs the unified checks.',
+      'updates.dialog.loading': 'Loading updatable plugins…',
+      'updates.dialog.cancel': 'Cancel',
+      'updates.dialog.confirm': 'Update selected ({count})',
+      'updates.dialog.confirmCheck': 'Confirm and run checks',
+      'updates.dialog.applying': 'Downloading and installing…',
+      'updates.dialog.reviewHint': 'These mechanisms affect whether updated plugins are enabled:',
+      'updates.mechanismFallback': 'This linked plugin holds updated plugins until its review request is completed.',
       'footer.updated': 'Data time {time}',
       'footer.mode': 'Capability · supply chain · runtime',
       'footer.ack': 'Acknowledgments: dsh-xray 0.11.0 [source for runtime-health ideas] · dsh-context [reference for sidebar/main-panel frontend styles and layout]',
@@ -1523,6 +1553,8 @@ function createOfficerShell(options) {
       const [localCheckOpen, setLocalCheckOpen] = react.useState(false);
       const [privacyTestOpen, setPrivacyTestOpen] = react.useState(false);
       const [patchesOpen, setPatchesOpen] = react.useState(false);
+      const [updateDialog, setUpdateDialog] = react.useState(null);
+      const [updateApplying, setUpdateApplying] = react.useState(false);
 
       const load = react.useCallback((panelOpen = false) => {
         setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: true, error: null } : { phase: 'loading' }));
@@ -1577,8 +1609,9 @@ function createOfficerShell(options) {
         }
         setBusy(action.id);
         setNotice(null);
+        if (action.id === 'full') setUpdateDialog({ scan: null, mechanisms: [], selected: [], error: null, loading: true });
         try {
-          const params = action.id === 'backfill' && typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {};
+          const params = action.id === 'backfill' && typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : (action.id === 'full' ? { preview: true } : {});
           const response = await fetch(action.rpc || '/security-officer/api/action', {
             method: 'POST',
             headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -1591,14 +1624,62 @@ function createOfficerShell(options) {
             const summaryMessage = body.summary && body.summary.message ? officerShell.localized(body.summary.message, t) : '';
             throw new Error(body.error || issueSummary || summaryMessage || 'action failed');
           }
+          if (action.id === 'full') {
+            const data = body.data || {};
+            const scan = data.scan || null;
+            const targets = scan && Array.isArray(scan.bundles) ? scan.bundles.filter((bundle) => bundle && bundle.status === 'update-available' && bundle.latest && typeof bundle.latest.version === 'string') : [];
+            const mechanisms = Array.isArray(data.mechanisms) ? data.mechanisms : (body.summary && Array.isArray(body.summary.mechanisms) ? body.summary.mechanisms : []);
+            setUpdateDialog({ scan, mechanisms, selected: targets.map((bundle) => bundle.name), error: null, loading: false });
+            return;
+          }
           setNotice({ ok: true, action: action.id, summary: body.summary || null });
           await load();
         } catch (error) {
-          setNotice({ ok: false, action: action.id, error: error instanceof Error ? error.message : String(error) });
+          const message = error instanceof Error ? error.message : String(error);
+          if (action.id === 'full') setUpdateDialog((previous) => (previous ? { ...previous, loading: false, error: message } : null));
+          else setNotice({ ok: false, action: action.id, error: message });
         } finally {
           setBusy(null);
         }
       }, [load, t]);
+      const toggleUpdateTarget = react.useCallback((name) => {
+        setUpdateDialog((previous) => {
+          if (!previous) return previous;
+          const selected = Array.isArray(previous.selected) ? previous.selected : [];
+          const next = selected.includes(name) ? selected.filter((item) => item !== name) : [...selected, name];
+          return { ...previous, selected: next, error: null };
+        });
+      }, []);
+      const closeUpdateDialog = react.useCallback(() => {
+        if (updateApplying) return;
+        setUpdateDialog(null);
+      }, [updateApplying]);
+      const confirmPluginUpdate = react.useCallback(async () => {
+        if (!updateDialog || updateApplying) return;
+        const selected = Array.isArray(updateDialog.selected) ? updateDialog.selected.slice() : [];
+        setUpdateApplying(true);
+        try {
+          const response = await fetch('/security-officer/api/action', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ actionId: 'full', params: { selected } }),
+          });
+          const body = await response.json().catch(() => null);
+          if (!response.ok || !body || body.ok === false) {
+            const issueSummary = body && Array.isArray(body.issues) && body.issues[0] && body.issues[0].user ? officerShell.localized(body.issues[0].user.summary || body.issues[0].user.title, t) : '';
+            throw new Error((body && (body.error || (body.data && body.data.error))) || issueSummary || ('HTTP ' + response.status));
+          }
+          const data = body.data || {};
+          setUpdateDialog(null);
+          setNotice({ ok: true, action: 'full', summary: body.summary || null, mechanisms: Array.isArray(data.mechanisms) ? data.mechanisms : [] });
+          await load();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          setUpdateDialog((previous) => (previous ? { ...previous, error: message } : previous));
+        } finally {
+          setUpdateApplying(false);
+        }
+      }, [updateDialog, updateApplying, load, t]);
       const runDecision = react.useCallback(async (action, item) => {
         const name = item && item.packageName;
         setDecisionBusy(action.id + ':' + name);
@@ -2043,6 +2124,14 @@ function createOfficerShell(options) {
         ),
       );
 
+      const renderMechanismNotices = (mechanisms) => {
+        const list = Array.isArray(mechanisms) ? mechanisms.filter((item) => item && item.active !== false) : [];
+        if (list.length === 0) return null;
+        return h('div', { className: 'so-update-mechanism', role: 'status' },
+          h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, t('updates.dialog.reviewHint')),
+          list.map((item, index) => h('div', { key: String(item.id || 'mechanism') + ':' + String(item.provider || index) }, officerShell.localized(item.message, t) || t('updates.mechanismFallback'))),
+        );
+      };
       const last = data.lastUpdate;
       const updateCard = h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('updates.title')), h('span', { className: 'so-card-sub' }, last ? last.capturedAt : '')),
@@ -2051,6 +2140,7 @@ function createOfficerShell(options) {
               (last.action === 'scan' ? t('updates.scan') : last.action === 'update' ? t('updates.update') : last.action === 'full' ? t('updates.full') : last.action) +
               (last.error ? ' · ' + fmt(t('updates.error'), { message: last.error }) : ' · ' + fmt(t('updates.summary'), { available: (last.scanSummary && last.scanSummary.updateAvailable) || 0, updated: (last.updateSummary && last.updateSummary.updated) || 0, failed: (last.updateSummary && last.updateSummary.failed) || 0 })))
           : h('div', { className: 'so-empty' }, t('updates.none')),
+        last ? renderMechanismNotices(last.mechanisms) : null,
       );
 
       const backfillNotice = notice && notice.ok && notice.summary && notice.summary.kind === 'backfill'
@@ -2065,6 +2155,38 @@ function createOfficerShell(options) {
       const noticeNode = backfillNotice || (notice ? h('div', { className: 'so-status ' + (notice.ok ? 'ok' : 'err') },
         notice.ok ? String(notice.action || 'action') + ' · ' + fmt(t('updates.summary'), { available: (notice.summary && notice.summary.scan && notice.summary.scan.updateAvailable) || (notice.scan && notice.scan.updateAvailable) || 0, updated: (notice.summary && notice.summary.updates && notice.summary.updates.updated) || (notice.updates && notice.updates.updated) || 0, failed: (notice.summary && notice.summary.updates && notice.summary.updates.failed) || (notice.updates && notice.updates.failed) || 0 }) : fmt(t('updates.error'), { message: notice.error }),
       ) : null);
+      const noticeMechanisms = notice && notice.ok ? renderMechanismNotices(notice.mechanisms) : null;
+      const updateTargets = updateDialog && updateDialog.scan && Array.isArray(updateDialog.scan.bundles)
+        ? updateDialog.scan.bundles.filter((bundle) => bundle && bundle.status === 'update-available' && bundle.latest && typeof bundle.latest.version === 'string')
+        : [];
+      const updateSelected = updateDialog && Array.isArray(updateDialog.selected) ? updateDialog.selected : [];
+      const updateDialogNode = updateDialog ? h('div', { className: 'so-update-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('updates.dialog.title') },
+        h('div', { className: 'so-update-dialog-card' },
+          h('div', { className: 'so-update-dialog-head' },
+            h('span', { className: 'so-card-title' }, t('updates.dialog.title')),
+            h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: updateApplying, onClick: closeUpdateDialog }, t('updates.dialog.cancel')),
+          ),
+          h('div', { className: 'so-card-sub' }, t('updates.dialog.sub')),
+          updateDialog.loading
+            ? h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('updates.dialog.loading'))
+            : h('div', { className: 'so-update-dialog-body' },
+                updateTargets.length > 0 && updateSelected.length > 0 ? renderMechanismNotices(updateDialog.mechanisms) : null,
+                updateTargets.length === 0
+                  ? h('div', { className: 'so-empty' }, t('updates.dialog.empty'))
+                  : h('div', { className: 'so-update-list' }, updateTargets.map((bundle) => h('label', { key: bundle.name, className: 'so-update-item' },
+                      h('input', { type: 'checkbox', checked: updateSelected.includes(bundle.name), disabled: updateApplying, onChange: () => toggleUpdateTarget(bundle.name) }),
+                      h('span', { className: 'so-int-name' }, String(bundle.name)),
+                      h('span', { className: 'so-int-meta' }, String(bundle.installedVersion ?? '—') + ' → ' + String(bundle.latest.version)),
+                    ))),
+                updateDialog.error ? h('div', { className: 'so-status err' }, fmt(t('updates.error'), { message: updateDialog.error })) : null,
+              ),
+          h('div', { className: 'so-update-dialog-actions' },
+            h('button', { type: 'button', className: 'so-btn', disabled: updateApplying, onClick: closeUpdateDialog }, t('updates.dialog.cancel')),
+            h('button', { type: 'button', className: 'so-btn so-btn-primary', disabled: updateApplying || updateDialog.loading === true, onClick: confirmPluginUpdate },
+              updateApplying ? t('updates.dialog.applying') : (updateSelected.length > 0 ? fmt(t('updates.dialog.confirm'), { count: updateSelected.length }) : t('updates.dialog.confirmCheck'))),
+          ),
+        ),
+      ) : null;
 
       const privacyCount = anomalies.filter((item) => item && item.privacy === true).length;
       const anomaliesCard = anomalies.length === 0 ? null : h('div', { className: 'so-card so-collapsible' + (anomaliesOpen ? ' is-open' : '') },
@@ -2278,9 +2400,11 @@ function createOfficerShell(options) {
 
       return h('div', { className: panelClass },
         header,
+        updateDialogNode,
         state.error ? h('div', { className: 'so-status err' }, fmt(t('status.error'), { message: state.error })) : null,
         versionScanPending ? h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('status.versionScan')) : null,
         noticeNode,
+        noticeMechanisms,
         h('div', { className: 'so-grid' }, stats.map(([labelKey, value, hintKey, accent]) => h('div', { className: 'so-stat', key: labelKey, style: { '--so-accent': accent } },
           h('div', { className: 'so-stat-label' }, t(labelKey)),
           h('div', { className: 'so-stat-value' }, String(value)),

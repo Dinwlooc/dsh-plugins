@@ -4,15 +4,49 @@ import os from 'node:os';
 import path from 'node:path';
 import { readJson } from './shared.js';
 
+/** Read Airlock's effective "switch off changed/unscanned plugins" enforcement from its saved settings. */
+export function collectAirlockEnforcement(profileDir) {
+    if (typeof profileDir !== 'string' || profileDir === '') {
+        return { known: false, unscanned: 'default', disableChanged: true, source: 'default' };
+    }
+    const settings = readJson(path.join(profileDir, '.airlock', 'settings.json'));
+    const enforcement = settings && typeof settings === 'object' && !Array.isArray(settings) && settings.enforcement && typeof settings.enforcement === 'object' && !Array.isArray(settings.enforcement) ? settings.enforcement : null;
+    const value = enforcement && (enforcement.unscanned === 'flag' || enforcement.unscanned === 'disable') ? enforcement.unscanned : null;
+    const unscanned = value || 'default';
+    return {
+        known: value !== null,
+        unscanned,
+        disableChanged: value !== 'flag',
+        source: value !== null ? 'settings.json' : 'default',
+    };
+}
+
+function airlockMechanisms(profileDir) {
+    const enforcement = collectAirlockEnforcement(profileDir);
+    const active = enforcement.disableChanged === true;
+    return {
+        reviewAfterUpdate: {
+            active,
+            effective: enforcement.unscanned,
+            source: enforcement.source,
+            message: active ? {
+                zh: 'Airlock 已开启“停用已变更/未扫描插件”机制：更新完成后，更新过的插件会被 Airlock 暂时停用，仍需在 Airlock 中完成审阅请求（重新扫描或确认并启用）才会真正启用。',
+                en: 'Airlock switches off changed or unscanned plugins: after the update, updated plugins stay off until you complete Airlock’s review request (rescan or approve and enable).',
+            } : null,
+        },
+    };
+}
+
 export function collectAirlock(profileDir) {
     if (typeof profileDir !== 'string' || profileDir === '') return { available: false };
     const base = path.join(profileDir, '.airlock');
     const ledgerFile = path.join(base, 'ledger.json');
+    const mechanisms = airlockMechanisms(profileDir);
     let ledgerExists = false;
     try { ledgerExists = fs.existsSync(ledgerFile); } catch { ledgerExists = false; }
     const ledger = readJson(ledgerFile);
     if (ledgerExists && (!ledger || typeof ledger !== 'object' || (ledger.approved !== undefined && (ledger.approved === null || typeof ledger.approved !== 'object' || Array.isArray(ledger.approved))) || (ledger.disabled !== undefined && (ledger.disabled === null || typeof ledger.disabled !== 'object' || Array.isArray(ledger.disabled))))) {
-        return { available: false, incompatible: true, reason: 'airlock ledger schema changed', approvedCount: 0, disabled: [], scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [] };
+        return { available: false, incompatible: true, reason: 'airlock ledger schema changed', approvedCount: 0, disabled: [], scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [], mechanisms };
     }
     const approvedMap = ledger && ledger.approved && typeof ledger.approved === 'object' && !Array.isArray(ledger.approved) ? ledger.approved : {};
     const disabledMap = ledger && ledger.disabled && typeof ledger.disabled === 'object' && !Array.isArray(ledger.disabled) ? ledger.disabled : {};
@@ -53,7 +87,7 @@ export function collectAirlock(profileDir) {
         }
     } catch { /* no reports directory */ }
     if (reportFiles > 0 && validReports === 0) {
-        return { available: false, incompatible: true, reason: 'airlock report schema changed', approvedCount, scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [] };
+        return { available: false, incompatible: true, reason: 'airlock report schema changed', approvedCount, scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [], mechanisms };
     }
     const reports = [...byPackage.values()].map((entry) => ({
         packageName: entry.packageName,
@@ -63,7 +97,7 @@ export function collectAirlock(profileDir) {
         checkedAt: entry.checkedAt,
         reasons: entry.reasons,
     }));
-    if (latest === null) return { available: false, approvedCount, disabled, scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [] };
+    if (latest === null) return { available: false, approvedCount, disabled, scanners: [], missing: [], totalScanners: 0, readyScanners: 0, latestReport: null, reports: [], mechanisms };
     const scanners = latest.checks.map((check) => ({
         id: String((check && check.id) || ''),
         name: String((check && (check.name || check.id)) || ''),
@@ -79,6 +113,7 @@ export function collectAirlock(profileDir) {
         missing,
         totalScanners: scanners.length,
         readyScanners: scanners.length - missing.length,
+        mechanisms,
         latestReport: {
             packageName: latest.packageName,
             version: latest.version,

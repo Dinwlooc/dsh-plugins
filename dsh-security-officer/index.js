@@ -77,7 +77,9 @@ function createUpdateTool(ctx, state, runtimeProvider, envProvider, scanState, s
             type: 'object',
             additionalProperties: false,
             properties: {
-                action: { type: 'string', enum: ['scan', 'update', 'check', 'full'], description: 'scan lists newer compatible versions; update scans then applies; check runs unified local checks; full runs scan, update then checks.' },
+                action: { type: 'string', enum: ['scan', 'update', 'check', 'full'], description: 'scan lists newer compatible versions; update scans then applies; check runs unified local checks; full with preview=true lists updates for user confirmation, then full with selected=[names] installs only those updates and runs checks.' },
+                preview: { type: 'boolean', description: 'For action=full: scan and return the update list without downloading or installing anything.' },
+                selected: { type: 'array', items: { type: 'string' }, description: 'For action=full or update: install only these update-available plugin names; omit only when the user has approved all updates.' },
             },
         },
         output: {
@@ -94,7 +96,7 @@ function createUpdateTool(ctx, state, runtimeProvider, envProvider, scanState, s
                 return { ok: false, schema: 'dsh-security-officer/security-update@1', action, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_ACTION', facts: { action: String(action) } })] };
             }
             const pluginManager = typeof ctx.get === 'function' ? ctx.get('pluginManager') : undefined;
-            return runSecurityUpdate({ action, pluginManager, config: state.config, env: envProvider ? envProvider() : process.env, runtimeProvider, scanState, serviceProbe });
+            return runSecurityUpdate({ action, pluginManager, config: state.config, env: envProvider ? envProvider() : process.env, runtimeProvider, scanState, serviceProbe, ...(args.preview !== undefined ? { preview: args.preview } : {}), ...(args.selected !== undefined ? { selected: args.selected } : {}) });
         },
     };
 }

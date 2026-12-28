@@ -1,11 +1,12 @@
 // 模型面文案集中处：工具描述、禁用与错误回执以此为唯一来源。
 export const MESSAGES = Object.freeze({
     updateDescription:
-        'Comprehensive security update for the active DSH profile. ' 
+        'Plugin update workflow for the active DSH profile. ' 
         + 'action=scan asks the host plugin manager for newer compatible versions of updatable bundles; ' 
         + 'action=update scans and then applies those updates through the host plugin manager; ' 
         + 'action=check runs unified local checks without network access; ' 
-        + 'action=full (one-call comprehensive security update) scans, updates, then runs unified checks: linked open-source sentinel findings, watched security-plugin integration status and host bundle health. ' 
+        + 'action=full with preview=true lists the available updates (and any review-after-update mechanisms) without downloading or installing; ' 
+        + 'action=full with selected=[plugin names] installs only the confirmed selection and then runs unified checks: linked open-source sentinel findings, watched security-plugin integration status and host bundle health. ' 
         + 'Version lookup and installation stay with the host plugin manager; this tool never calls package managers directly.',
     pluginManagerUnavailable: 'Host pluginManager service is unavailable; version listing and updates are delegated to the host and cannot run.',
     invalidUpdateAction: 'Unsupported update action: {action}. Expected scan, update, check or full.',

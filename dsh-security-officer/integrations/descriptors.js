@@ -1,4 +1,6 @@
 // Compatibility descriptors for watched integration plugins.
+// Baseline mechanism interface: an adapter may declare `mechanisms.reviewAfterUpdate`
+// statically, or its collector may return a conditional `mechanisms.reviewAfterUpdate` state.
 export const INTEGRATION_ADAPTERS = Object.freeze({
     'dsh-score': Object.freeze({
         capability: 'quality',
@@ -76,6 +78,7 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
             Object.freeze({ id: 'rescan', rpc: 'airlock.scanInstalled' }),
             Object.freeze({ id: 'trust', rpc: 'airlock.trust', primary: true }),
         ]),
+        mechanisms: Object.freeze({ reviewAfterUpdate: true }),
         redirect: null,
     }),
 });

@@ -27,7 +27,7 @@ import { MESSAGES } from './messages.js';
 export const OFFICER_ID = 'security-officer';
 export const OFFICER_PACKAGE_NAME = '@dinwlooc/dsh-security-officer';
 const CHANGELOG_FILE = new URL('./changelog.json', import.meta.url);
-export const OFFICER_VERSION = '0.4.2';
+export const OFFICER_VERSION = '0.5.0';
 export const OFFICER_DISPLAY_NAME = 'Security Officer';
 export const OFFICER_CAPABILITIES = Object.freeze([
     'security.checks',
@@ -79,8 +79,8 @@ function buildDashboardActions({ manager, capturedAt, checks, config }) {
             id: 'full', contributorId: OFFICER_ID, transport: 'officer-http', tone: 'primary',
             rpc: '/security-officer/api/action',
             availability: managerReady ? 'ready' : 'disabled', disabledIssue,
-            label: { zh: '全面检查', en: 'Full check' },
-            description: { zh: '扫描、更新并运行统一检查', en: 'Scan, update and run unified checks' },
+            label: { zh: '全面插件更新', en: 'Update plugins' },
+            description: { zh: '先列出可更新插件供你勾选，经你最终确认后才下载并安装所选更新，再运行统一检查；取消不会下载或安装任何内容', en: 'List updatable plugins for you to choose, download and install only the selected updates after your final confirmation, then run unified checks; cancelling downloads or installs nothing' },
         }),
     ];
 }
@@ -247,19 +247,37 @@ export function createDashboardActions({ state, getPluginManager, runtimeProvide
     async function readModel() {
         return buildReadModel(await overview());
     }
-    async function perform(action) {
-        if (scanState && scanState.pending) {
-            try { await scanState.pending; } catch { /* background scan best effort */ }
+    async function perform(action, params = {}) {
+        // Do not wait for the background overview version scan: runSecurityUpdate performs its own
+        // fresh scan and a slow registry lookup here would delay the update preview dialog.
+        const options = {};
+        if (params && typeof params === 'object') {
+            if (params.preview !== undefined) {
+                if (typeof params.preview !== 'boolean') {
+                    const message = 'preview must be a boolean';
+                    return { ok: false, schema: 'dsh-security-officer/security-update@1', action, capturedAt: new Date().toISOString(), error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_PREVIEW', severity: 'warn', facts: { action: String(action) } })] };
+                }
+                if (params.preview === true) options.preview = true;
+            }
+            if (params.selected !== undefined) {
+                if (!Array.isArray(params.selected) || params.selected.some((item) => typeof item !== 'string')) {
+                    const message = 'selected updates must be an array of plugin names';
+                    return { ok: false, schema: 'dsh-security-officer/security-update@1', action, capturedAt: new Date().toISOString(), error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_SELECTION', severity: 'warn', facts: { action: String(action) } })] };
+                }
+                options.selected = params.selected.slice();
+            }
         }
-        const result = await runSecurityUpdate({ action, pluginManager: getPluginManager(), config: state.config, env: resolveEnv(), runtimeProvider, scanState, serviceProbe });
-        if (action === 'scan' || action === 'update' || action === 'full') {
+        const result = await runSecurityUpdate({ action, pluginManager: getPluginManager(), config: state.config, env: resolveEnv(), runtimeProvider, scanState, serviceProbe, ...options });
+        if ((action === 'scan' || action === 'update' || action === 'full') && result.preview !== true) {
             lastUpdate = {
                 action,
                 capturedAt: result.capturedAt,
                 ok: result.ok === true,
                 error: result.error ?? null,
+                preview: false,
                 scanSummary: result.scan && result.scan.summary ? result.scan.summary : null,
                 updateSummary: result.updates && result.updates.summary ? result.updates.summary : null,
+                mechanisms: Array.isArray(result.mechanisms) ? result.mechanisms : [],
             };
         }
         broadcast();
@@ -446,7 +464,17 @@ export function mountRoutes(webServer, actions) {
             sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_ACTION', facts: { action: String(action) } })] });
             return;
         }
-        try { sendJson(response, 200, await actions.perform(action)); }
+        if (body.preview !== undefined && typeof body.preview !== 'boolean') {
+            const message = 'preview must be a boolean';
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_PREVIEW', facts: { action: String(action) } })] });
+            return;
+        }
+        if (body.selected !== undefined && (!Array.isArray(body.selected) || body.selected.some((item) => typeof item !== 'string'))) {
+            const message = 'selected updates must be an array of plugin names';
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_SELECTION', facts: { action: String(action) } })] });
+            return;
+        }
+        try { sendJson(response, 200, await actions.perform(action, { preview: body.preview === true, ...(body.selected !== undefined ? { selected: body.selected } : {}) })); }
         catch (error) {
             sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_UPDATE_FAILED', source: 'security-officer' })] });
         }
@@ -534,8 +562,9 @@ export function mountRoutes(webServer, actions) {
                 sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary, issues: Array.isArray(result && result.issues) ? result.issues : [], data: result }));
                 return;
             }
-            const result = await actions.perform(actionId);
-            const summary = { scan: result.scan && result.scan.summary ? result.scan.summary : null, updates: result.updates && result.updates.summary ? result.updates.summary : null };
+            const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+            const result = await actions.perform(actionId, params);
+            const summary = { scan: result.scan && result.scan.summary ? result.scan.summary : null, updates: result.updates && result.updates.summary ? result.updates.summary : null, preview: result.preview === true, mechanisms: Array.isArray(result.mechanisms) ? result.mechanisms : [] };
             sendJson(response, 200, createActionResult({ ok: result.ok === true, actionId, status: result.ok === true ? 'completed' : 'failed', refresh: true, summary, issues: Array.isArray(result.issues) ? result.issues : [], data: result }));
         } catch (error) {
             sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_ACTION_FAILED', source: 'security-officer' })] });
