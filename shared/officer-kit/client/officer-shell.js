@@ -37,6 +37,11 @@ function createOfficerShell(options) {
         '.os-changelog-change{margin:5px 0 0;line-height:1.5;color:var(--dsw-alias-label-secondary);}',
         '.os-changelog-action{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));margin-right:6px;}',
         '.os-changelog-migration{color:var(--dsw-alias-label-tertiary);font-size:11px;}',
+        '.os-config-row{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 45%, transparent);font-size:12px;}',
+        '.os-config-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
+        '.os-config-key{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:620;}',
+        '.os-config-controls{display:flex;align-items:center;gap:6px;}',
+        '.os-config-input{flex:1;min-width:120px;border:1px solid var(--dsw-alias-border-default,#30384b);background:var(--dsw-alias-bg-layer-1,#151923);color:inherit;border-radius:8px;padding:5px 8px;font-size:12px;}',
     ].join('\n');
     const SECRET_PATTERNS = [
         [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
@@ -218,5 +223,84 @@ function createOfficerShell(options) {
             ),
         );
     }
-    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel, ChangelogCard };
+    function ConfigCard(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const fields = props && Array.isArray(props.fields) ? props.fields.filter((field) => field && typeof field.key === 'string') : [];
+        if (fields.length === 0) return null;
+        const stateHook = react && typeof react.useState === 'function' ? react.useState : (initial) => [initial, () => {}];
+        const [open, setOpen] = stateHook(props && props.defaultOpen === true);
+        const zh = isZh(t);
+        const defaults = zh
+            ? { title: '配置', sub: '本插件的配置键与当前生效值；修改后立即生效并写回插件配置。', stats: '共 {total} 项', save: '保存', saved: '已保存 {key}', failed: '保存失败：{message}', defaultLabel: '默认', sourceLabel: '来源' }
+            : { title: 'Configuration', sub: 'This plugin\'s config keys and effective values; edits apply at once and persist to the plugin config.', stats: '{total} keys', save: 'Save', saved: 'Saved {key}', failed: 'Save failed: {message}', defaultLabel: 'default', sourceLabel: 'source' };
+        const labels = Object.assign({}, defaults, props && props.labels ? props.labels : {});
+        const [drafts, setDrafts] = stateHook({});
+        const busyKey = props && typeof props.busyKey === 'string' ? props.busyKey : null;
+        const notice = props && props.notice && typeof props.notice === 'object' ? props.notice : null;
+        const draftOf = (field) => {
+            if (drafts && Object.prototype.hasOwnProperty.call(drafts, field.key)) return drafts[field.key];
+            if (field.type === 'boolean') return field.value === true;
+            if (Array.isArray(field.value)) return field.value.join(', ');
+            return field.value === undefined || field.value === null ? '' : String(field.value);
+        };
+        const setDraft = (key, value) => setDrafts((previous) => Object.assign({}, previous && typeof previous === 'object' ? previous : {}, { [key]: value }));
+        const valueFor = (field, draft) => {
+            if (field.type === 'boolean') return draft === true;
+            if (field.type === 'integer') { const n = Number(String(draft).trim()); return Number.isFinite(n) ? n : draft; }
+            if (field.type === 'stringList') return String(draft).split(',').map((item) => item.trim()).filter((item) => item !== '');
+            return String(draft);
+        };
+        return h('div', { className: 'os-card os-collapsible' + (open ? ' is-open' : '') },
+            h('div', { className: 'os-card-head', style: { marginBottom: 0 } },
+                h('button', { type: 'button', className: 'os-card-toggle', 'aria-expanded': open, onClick: () => setOpen((value) => !value) },
+                    h('span', { className: 'os-group-chevron', 'aria-hidden': 'true' },
+                        h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+                            h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                        ),
+                    ),
+                    h('span', { className: 'os-card-title' }, labels.title),
+                    h('span', { className: 'os-card-stats' }, fill(labels.stats, { total: fields.length })),
+                ),
+            ),
+            h('div', { className: 'os-group-body', 'aria-hidden': !open },
+                h('div', { className: 'os-group-inner' },
+                    h('div', { className: 'os-card-sub', style: { marginBottom: '8px' } }, labels.sub),
+                    notice ? h('div', { className: 'os-card-sub', role: 'status' }, notice.ok === true ? fill(labels.saved, { key: String(notice.key || '') }) : fill(labels.failed, { message: String(notice.error || '') })) : null,
+                    h('div', { className: 'os-list' }, fields.map((field) => h('div', { className: 'os-config-row', key: field.key },
+                        h('div', { className: 'os-config-head' },
+                            h('span', { className: 'os-config-key' }, String(field.key)),
+                            h('span', { className: 'os-card-sub' }, (field.source ? labels.sourceLabel + ': ' + String(field.source) + ' · ' : '') + labels.defaultLabel + ': ' + String(Array.isArray(field.defaultValue) ? field.defaultValue.join(',') : field.defaultValue)),
+                        ),
+                        field.description ? h('div', { className: 'os-card-sub' }, redactText(String(field.description), 240)) : null,
+                        h('div', { className: 'os-config-controls' },
+                            field.type === 'boolean'
+                                ? h('input', { type: 'checkbox', checked: draftOf(field) === true, disabled: busyKey === field.key, onChange: (event) => setDraft(field.key, Boolean(event && event.target ? event.target.checked : !draftOf(field))) })
+                                : h('input', { type: 'text', className: 'os-config-input', value: String(draftOf(field)), disabled: busyKey === field.key, onChange: (event) => setDraft(field.key, event && event.target ? String(event.target.value) : '') }),
+                            props && typeof props.onSet === 'function' ? h('button', { type: 'button', className: 'os-btn os-btn-mini', disabled: busyKey === field.key, onClick: () => props.onSet(field.key, valueFor(field, draftOf(field))) }, busyKey === field.key ? t('action.working') : labels.save) : null,
+                        ),
+                    ))),
+                ),
+            ),
+        );
+    }
+    function NoticeOverlay(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const lib = props && props.toast ? props.toast : null;
+        const Toast = lib && typeof lib.Toast === 'function' ? lib.Toast : null;
+        const items = props && Array.isArray(props.notices) ? props.notices.filter((item) => item && typeof item === 'object') : [];
+        if (Toast === null || items.length === 0) return null;
+        const head = items[0];
+        const text = redactText(localized(head.text, t) || String(head.text || ''), 400);
+        const actions = props && typeof props.onOpen === 'function'
+            ? [{ prefix: localized({ zh: '或', en: 'or' }, t), label: localized({ zh: '查看', en: 'view' }, t), onClick: () => props.onOpen(head) }]
+            : undefined;
+        return h(Toast, {
+            key: String(head.id || 'notice') + ':' + String(props && props.seq !== undefined ? props.seq : 0),
+            text,
+            holdMs: props && typeof props.holdMs === 'number' ? props.holdMs : 6000,
+            ...(actions ? { actions } : {}),
+            onDone: () => { if (props && typeof props.onDone === 'function') props.onDone(head); },
+        });
+    }
+    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel, ChangelogCard, ConfigCard, NoticeOverlay };
 }

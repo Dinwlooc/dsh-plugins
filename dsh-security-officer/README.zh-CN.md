@@ -21,10 +21,15 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 ### 与其他插件的相互作用
 
 - 通过 provider 无关适配器联动安全插件：读取 `dsh-plugin-airlock` 报告（待确认决策提供重新扫描/确认并启用 RPC 动作，异常工况单列）、`dsh-score` 评分与 `@toryn899/dsh-plugin-trust` 信任报告；已冻结且只有单条自评记录的 `dsh-cert-mcp` 明确不入选受支持联动；不兼容适配器降级为接口不匹配。更新经宿主 `pluginManager` 执行，可能返回 `restart-required`；Git 组合包标记 `needs-spec` 不自动更新。并通过 `openSourceSentinel` 服务或缓存（`cache.json`）联动 `@dinwlooc/dsh-open-source-sentinel`：联动矩阵展示开源哨兵的仓库、协议、发布与静态发现，打开安全官面板时（`GET /security-officer/api/overview?panel=open`）立即驱动哨兵对本地已安装插件执行检查，并在 `sentinelPanelWaitMs` 内等待检查完成后再返回总览；模型空闲时也可请求哨兵服务刷新已安装插件报告。同时发布 `GET /security-officer/api/read-model`、`GET /security-officer/api/changelog` 与 `officerPlatform` 服务；更新 POST 要求同源。信任联动标记为实验性；开源哨兵联动为稳定联动；适配器带成熟度/来源徽标（实验性联动、本地补丁），补丁适配器读取自身本地化 display 文案，不按插件名写死分支。
+- 宿主弹窗提醒：新的安全决策、新的异常工况与可更新项进入一次性提醒队列（`$DSH_HOME/security-officer/notices.json` 记录已见 id，首次运行建立静默基线）；客户端在宿主 `shell.overlay` 插槽挂载宿主前端 `Toast`（`@deepseek-ai/dsh-client-ui-primitives`），经轮询与 SSE 触发，用户不在安全官界面时也会弹出，确认后调用 `POST /security-officer/api/notices/ack` 消音（`GET /security-officer/api/notices` 读取待提醒项）。
+- 配置页卡片：面板“本地补丁”下方新增默认折叠的配置卡片（共享壳 `ConfigCard`），列出配置键、当前值、默认值与来源，可直接修改并经 `POST /security-officer/api/config` 写回、立即生效。
+- 全面安全更新缓存优先：打开全面更新确认窗时优先展示已缓存的扫描结果并标注 `cached`，同时后台强制重扫；用户可直接按缓存勾选并确认（`params.cached=true`），服务端以缓存扫描应用更新，`runSecurityUpdate` 接受预置 `scan`。
+- 升级后保底恢复（归因决策）：联动更新器（dsh-aupdate）更新过的插件若仍处于启用、且其自身运行条目确有 `FAILED`/具体错误，才视为更新引入的问题并生成「待决策」（用户开关停用、airlock 等门阀拦截、宿主 `incompatible-version` 版本门禁都不算）；决策可一键经宿主 `pluginManager` 回退到更新记录里的上一版本并复核运行态，进入 `overview`、读模型 `security.recovery` 段与宿主 Toast 提醒；回退结果写入 `$DSH_HOME/security-officer/recovery.json`，失败保留诊断与重试/忽略动作。`recoveryEnabled` 默认开、`recoveryWindowHours` 默认 24 小时；`recoveryAutoApprove` 默认 `false`，开启即全自动审批同一条决策（同一回退路径与记录）；待决策提醒属于持续提醒，消音后按 `recoveryRemindMinutes`（默认 30 分钟）再次弹出，决策被批准/忽略后停止；已过期的回退结果记录不会在面板与提醒中显示。
+- 更新代理（单向只读联动）：安全官可切换更新代理，默认 `host`（宿主插件管理器），可选 `aupdate`（第三方更新系统 dsh-aupdate，实验性联动）。联动为单向只读：适配器读取 `$DSH_HOME/aupdate-settings.json`（或 `DSH_AUPDATE_SETTINGS`）、`aupdate-lastrun.json`、`aupdate-history.json` 与 `aupdate-failures.json`，转译成内核定义的数据接口，不写回、不调用其路由或工具；面板只显示其自动更新计划的各项信息（调度方式与参数、下次运行估计、上次结果、不更新名单、更新记录与失败抑制），不干预其自动任务的决策与配置。无论选择哪一方，内核都会聚合所有可用代理的更新项、按 `name@to` 去重合并来源、选定代理置顶后统一呈现。面板中的更新代理卡片位于异常工况卡片上方，仅在存在可用的第三方联动更新代理时出现，默认折叠；dsh-aupdate 同时写入联动矩阵（experimental、capability=updater，默认 `watchedPlugins` 包含它，矩阵行带实验性徽标并展示其自动任务与计划摘要）。
 
 ### 自定义行为
 
-- 使用 `security_officer_config`（`list`/`get`/`set`）或编辑持久化文件 `$DSH_HOME/security-officer/config.json` 修改 `enabled`、`patchesEnabled`、`profile`、自动检查 TTL、`sentinelRefreshOnIdle`、`sentinelRefreshTtlSeconds`、`sentinelPanelWaitMs`、`backfillEnabled`、`backfillMaxTargets` 与 `watchedPlugins`；持久化值覆盖插件配置与默认表，profile 环境变量在检查时读取。
+- 使用 `security_officer_config`（`list`/`get`/`set`）或编辑持久化文件 `$DSH_HOME/security-officer/config.json` 修改 `enabled`、`patchesEnabled`、`updateAgent`、`profile`、自动检查 TTL、`sentinelRefreshOnIdle`、`sentinelRefreshTtlSeconds`、`sentinelPanelWaitMs`、`backfillEnabled`、`backfillMaxTargets` 与 `watchedPlugins`；持久化值覆盖插件配置与默认表，profile 环境变量在检查时读取。
 - 位于“扫描更新”旁的“补全安全信息”按键筛选已安装、存在五维缺口且能明确定位仓库的插件：在会话视图中按 `props.sessionId` 查找该会话的活跃代理，并经宿主命令通道为该会话提交一条 `/score <repos...>` 命令；主面板或无活跃会话时改为返回 `/score <repo>` 回退命令并给出会话不可用诊断。面板不会直接调用任何插件工具，也不修改 `dsh-score`。
 - 通过界面动作或 `POST /security-officer/api/update`（`{action, preview?, selected?}`，校验同源）执行 scan/update/check/full；`full` 以 `preview=true` 返回列表、以 `selected` 安装所选插件；模型工具 `security_officer_update` 只允许 `scan`/`check`，`update`/`full` 返回 `E_TOOL_UPDATE_DISABLED`；`enabled=false` 时 `security_officer_update` 返回禁用结果且不执行检查。这些控制在插件已安装时有效；版本更新仍取决于宿主插件管理器与重启/HMR 状态。
 
@@ -80,24 +85,30 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 | `enabled` | `true` | 安全官工具总开关 |
 | `patchesEnabled` | `true` | 声明式本地补丁通道总开关；单补丁仍默认禁用，显式携带匹配 sha256 才能启用 |
 | `profile` | `""` | 环境变量未指定 profile 时要检查的 profile 名 |
+| `recoveryEnabled` | `true` | 升级后保底恢复总开关：为归因于更新引入的未激活插件提供待决策回退 |
+| `recoveryWindowHours` | `24` | 仅考虑该小时数内的第三方更新记录（1..168） |
+| `recoveryAutoApprove` | `false` | 全自动审批开关：开启后自动批准同一条待决策（同一回退路径与记录） |
+| `recoveryRemindMinutes` | `30` | 待决策提醒弹窗消音后再次提醒的分钟数；`0` 表示只弹一次 |
+| `updateAgent` | `host` | 当前更新代理：`host` 为宿主插件管理器，`aupdate` 为第三方 dsh-aupdate 的只读联动；非法值被校验拒绝。内核仍聚合所有可用代理并去重 |
 | `updateCheckTtlSeconds` | `1800` | 自动版本检查开关：大于 0 时在首次读取与宿主插件清单变化（事件驱动）时检查；0 表示关闭自动检查 |
 | `sentinelRefreshOnIdle` | `true` | 模型空闲时是否允许联动的开源哨兵服务刷新已安装插件报告 |
 | `sentinelRefreshTtlSeconds` | `1800` | 两次空闲哨兵刷新之间的最小秒数；`0` 表示每次空闲都允许 |
 | `sentinelPanelWaitMs` | `6000` | 打开面板时总览等待开源哨兵本地检查完成的最大毫秒数；`0` 表示立即返回并依赖 SSE 刷新 |
 | `backfillEnabled` | `true` | 是否提供只读的“补全安全信息”动作及其 `/score` 回退命令；设为 `false` 时禁用且无副作用 |
 | `backfillMaxTargets` | `10` | 补全动作最多列出的缺口目标数（范围 1..100），每个目标生成一条 `/score` 命令 |
-| `watchedPlugins` | 安全插件包名列表（含 `@dinwlooc/dsh-open-source-sentinel`） | 统一检查中报告安装/启用状态的插件名单 |
+| `watchedPlugins` | 安全插件包名列表（含 `@dinwlooc/dsh-open-source-sentinel` 与 `dsh-aupdate`） | 统一检查中报告安装/启用状态的插件名单 |
 
 profile 解析顺序：`DSH_PROFILE_DIR` 环境变量 → `DSH_PROFILE` 环境变量对应的 `$DSH_HOME/profiles/<name>` → 配置 `profile` → `$DSH_HOME/profiles` 下唯一含 `package.json` 的 profile。
 
 ### 存储与边界
 
 - 配置持久化文件：`$DSH_HOME/security-officer/config.json`，采用临时文件加改名写入。
+- 提醒队列：`$DSH_HOME/security-officer/notices.json` 保存已确认的决策/异常/可更新项 id（上限 800），首次写入即为基线。
 - 更新失败记录：`$DSH_HOME/security-officer/update-failures.json` 保存失败更新（含已回退项，最多 50 条），直到操作员经面板或确认路由确认删除。
 - 本地补丁：`$DSH_HOME/security-officer/patches/<id>.patch.json` 与 `state.json`（记录保存/启用/停用/回滚审计）。补丁文件是不可信本地声明；坏文件隔离，源路径不得越出根目录或指向敏感位置，所有补丁均标注“本地补丁”。
 - 生效优先级：持久化文件覆盖插件配置，插件配置覆盖默认表；`DSH_HOME`、`OPEN_SOURCE_SENTINEL_HOME` 与 profile 环境变量在检查时读取。
 - 联动发现分析由开源哨兵负责；安全官只读取其服务或缓存，不执行被检查插件。
-- 版本查询、兼容性判断与安装/更新全部由宿主插件管理器的 `listBundles`、`listVersions`、`updateBundle` 承担；本插件不直接调用包管理器。
+- 版本查询、兼容性判断与安装/更新全部由宿主插件管理器的 `listBundles`、`listVersions`、`updateBundle` 承担；本插件不直接调用包管理器。更新代理 `aupdate` 只读取 dsh-aupdate 自身落盘的 settings/lastrun/history/failures 文件，不写入、不触发其检查或安装；对应文件缺失即视为未安装，坏文件降级为诊断问题。
 - 更新可能因宿主 HMR 状态返回 `restart-required`；Git 组合包与不可更新来源在扫描结果中明确标记。
 - 上游来源：运行态 fiber 健康分类改编自 dsh-xray 0.11.0（MIT，Copyright (c) 2026 alloevil），归属与许可见 `THIRD_PARTY_NOTICES.md` 与 `LICENSE.upstream`。
 
@@ -105,10 +116,10 @@ profile 解析顺序：`DSH_PROFILE_DIR` 环境变量 → `DSH_PROFILE` 环境�
 
 ```bash
 dsh plugin --profile desktop add link:<本目录绝对路径>
-dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.5.2
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.6.1
 ```
 
 ```bash
 node dsh-security-officer/test/run.mjs
-# RESULT security-officer: pass=60 fail=0
+# RESULT security-officer: pass=85 fail=0
 ```

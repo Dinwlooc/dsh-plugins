@@ -21,7 +21,7 @@ The packages are grouped by development track and availability. Integration-plat
 
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.5.2 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.6.1 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
 | `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.2.1 | published | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
 
 #### Other published plugins
@@ -88,7 +88,7 @@ node dsh-exploration-guard/test/run.mjs    # RESULT run.mjs: pass=31 fail=0
 node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=134 fail=0
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
 node dsh-budget-officer/test/run.mjs        # RESULT budget-officer test: pass=45 fail=0
-node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=53 fail=0
+node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=85 fail=0
 node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=147 fail=0
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=233 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0

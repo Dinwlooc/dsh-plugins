@@ -676,7 +676,7 @@ export function buildUpdateFailureAnomalies(env = process.env, now = new Date())
     try { return updateFailureAnomalies(env, now); } catch { return []; }
 }
 
-export async function runSecurityUpdate({ action = 'scan', pluginManager, pluginMarket, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe, preview = false, selected } = {}) {
+export async function runSecurityUpdate({ action = 'scan', pluginManager, pluginMarket, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe, preview = false, selected, scan: presetScan } = {}) {
     const capturedAt = now.toISOString();
     const base = { schema: UPDATE_TOOL_SCHEMA, action, capturedAt, issues: [] };
     if (!['scan', 'update', 'check', 'full'].includes(action)) {
@@ -695,7 +695,9 @@ export async function runSecurityUpdate({ action = 'scan', pluginManager, plugin
         const checks = await unifiedChecks({ pluginManager, config, env, now, runtimeProvider, updateScan: scanState ? scanState.scan : undefined, serviceProbe });
         return { ...base, ok: true, checks, issues: checks.issues || [] };
     }
-    const scan = await scanUpdates(pluginManager, { pluginMarket });
+    const usePreset = Boolean(presetScan && presetScan.ok === true && Array.isArray(presetScan.bundles));
+    const scan = usePreset ? presetScan : await scanUpdates(pluginManager, { pluginMarket });
+    const cachedFlag = usePreset ? { cached: true } : {};
     if (!scan.ok) return { ...base, ok: false, error: scan.error, scan, issues: scan.issues || [] };
     if (scanState) { scanState.scan = scan; scanState.checkedAt = Date.now(); }
     let profileDir = '';
@@ -726,7 +728,7 @@ export async function runSecurityUpdate({ action = 'scan', pluginManager, plugin
         .map((mechanism) => ({ ...mechanism, targets: updateTargets }));
     const previewMechanisms = updateTargets.length > 0 ? mechanisms : [];
     if (action === 'scan') return { ...base, ok: true, scan, mechanisms, issues: scan.issues || [] };
-    if (action === 'full' && preview === true) return { ...base, ok: true, preview: true, scan, mechanisms: previewMechanisms, issues: scan.issues || [] };
+    if (action === 'full' && preview === true) return { ...base, ...cachedFlag, ok: true, preview: true, scan, mechanisms: previewMechanisms, issues: scan.issues || [] };
     const updates = await applyUpdates(pluginManager, scan, selected !== undefined ? { selected } : {});
     if (!updates.ok) return { ...base, ok: false, error: updates.error, scan, updates, mechanisms, issues: mergeIssues(scan.issues, updates.issues) };
     const failureManager = managerOf(pluginManager);
@@ -847,7 +849,7 @@ export async function runSecurityUpdate({ action = 'scan', pluginManager, plugin
         .filter((entry) => entry && entry.rolledBack !== true && !entry.failureReason && entry.changed === true && (entry.application === 'applied' || entry.application === 'restart-required' || entry.application === 'overridden'))
         .map((entry) => entry.name);
     const resultMechanisms = updatedNames.length > 0 ? mechanisms.map((mechanism) => ({ ...mechanism, targets: updatedNames })) : [];
-    if (action === 'update') return { ...base, ok: true, scan, updates, mechanisms: resultMechanisms, issues: mergeIssues(scan.issues, updates.issues) };
+    if (action === 'update') return { ...base, ...cachedFlag, ok: true, scan, updates, mechanisms: resultMechanisms, issues: mergeIssues(scan.issues, updates.issues) };
     const checks = await unifiedChecks({ pluginManager, config, env, now, runtimeProvider, updateScan: scanState ? scanState.scan : scan, serviceProbe });
-    return { ...base, ok: checks.ok, scan, updates, mechanisms: resultMechanisms, checks, issues: mergeIssues(scan.issues, updates.issues, checks.issues) };
+    return { ...base, ...cachedFlag, ok: checks.ok, scan, updates, mechanisms: resultMechanisms, checks, issues: mergeIssues(scan.issues, updates.issues, checks.issues) };
 }

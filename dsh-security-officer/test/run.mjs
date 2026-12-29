@@ -19,11 +19,14 @@ import { collectTrust, collectTrustSignals } from '../integrations/trust.js';
 import { buildReleaseNotes, compareVersions } from '../release-notes.js';
 import { getOfficerPlatformService, readOfficerSection, registerOfficerPlatform, createOfficerReadModel, createSection, collectOfficerPatches, normalizeOfficerPatch, serializeOfficerPatch, hashPatchText, saveOfficerPatch, enableOfficerPatch, disableOfficerPatch, rollbackOfficerPatch, createOfficerPatchesSection, readOfficerChangelogFile, normalizeAdapterDescriptor } from '../lib/officer-kit/index.js';
 import { INTEGRATION_ADAPTERS } from '../integrations/descriptors.js';
-import { buildFiveDimensionSummary, buildTargetCatalog } from '../integrations/index.js';
+import { buildFiveDimensionSummary, buildTargetCatalog, describeIntegration, collectIntegrationData } from '../integrations/index.js';
 import { aggregateFiveDimensions } from '../integrations/five-dimension.js';
 import { collectSentinel } from '../integrations/sentinel.js';
 import { createSentinelLink, discoverInstalledPluginDirs, SENTINEL_SERVICE_NAME } from '../sentinel-link.js';
 import { buildBackfillPlan, evaluateBackfill } from '../backfill.js';
+import { collectUpdateAgents, describeUpdateAgents } from '../update-agents/index.js';
+import { evaluateNotices, ackNotice } from '../notices.js';
+import { findRecoveryDecisions, recoverUpdate, recordRecovery, readRecoveryRecords } from '../recovery.js';
 
 const REMOTE_HOST_URL = 'https://' + 'remote-service.example';
 const HIDDEN_HOST_URL = 'https://' + 'hidden.example';
@@ -636,7 +639,11 @@ try {
         });
         assert.equal(localeCalls[0].ns, 'security-officer');
         assert.ok(localeCalls[0].dictionaries.zh && localeCalls[0].dictionaries.en);
-        assert.equal(slotCalls.length, 3);
+        assert.equal(slotCalls.length, 4);
+        const overlayCall = slotCalls.find((call) => call.meta.name === 'shell.overlay');
+        assert.ok(overlayCall, 'notice overlay registers on the host shell.overlay slot');
+        assert.equal(overlayCall.meta.id, 'security-officer-notices');
+        assert.equal(typeof overlayCall.component, 'function');
         const tabCall = slotCalls.find((call) => call.meta.name === 'conversation.view');
         assert.ok(tabCall);
         assert.equal(tabCall.meta.id, 'security-officer');
@@ -2844,7 +2851,7 @@ try {
         assert.ok(code.includes("'updates.dialog.title': '全面插件更新'"));
         assert.ok(code.includes("type: 'checkbox'"));
         assert.ok(code.includes('preview: true'));
-        assert.ok(code.includes('params: { selected }'));
+        assert.ok(code.includes('params: { selected, ...(updateDialog.cached === true ? { cached: true } : {}) }'));
         assert.ok(code.includes('renderMechanismNotices'));
         assert.ok(code.includes("updates.dialog.cancel"));
         assert.equal(code.includes('全面检查'), false);
@@ -3478,6 +3485,556 @@ try {
         const stored = JSON.parse(fs.readFileSync(path.join(homeDir, 'security-officer', 'update-failures.json'), 'utf8'));
         assert.equal(stored.failures.length, 1);
         assert.equal(stored.failures[0].rolledBack, true);
+    });
+    await test('updateAgent config key defaults to host and rejects unknown agents', async () => {
+        const state = createConfigState({ profile: 'testp', updateCheckTtlSeconds: 0 }, { DSH_HOME: path.join(tmp, 'ua-config-home') });
+        assert.equal(state.config.updateAgent, 'host');
+        assert.deepEqual(describeUpdateAgents().map((item) => item.id).sort(), ['aupdate', 'host']);
+        const rejected = state.set('updateAgent', 'nope');
+        assert.equal(rejected.ok, false);
+        const accepted = state.set('updateAgent', 'aupdate');
+        assert.equal(accepted.ok, true);
+        assert.equal(accepted.value, 'aupdate');
+        assert.equal(state.config.updateAgent, 'aupdate');
+    });
+    await test('aupdate adapter normalizes persisted settings, plan, history and failures', async () => {
+        const uaHome = path.join(tmp, 'ua-aupdate-home');
+        write(path.join(uaHome, 'aupdate-settings.json'), JSON.stringify({ enabled: true, autoApply: true, scheduleMode: 'hours', everyHours: 6, exclude: ['left-pkg'], allowMajor: false }));
+        write(path.join(uaHome, 'aupdate-lastrun.json'), JSON.stringify({ at: '2026-12-29T20:00:00.000Z', status: 'checked', checked: 5, updates: [{ name: 'alpha', from: '1.0.0', to: '2.0.0' }], installed: [], reload: 'none' }));
+        write(path.join(uaHome, 'aupdate-history.json'), JSON.stringify({ entries: [{ at: '2026-12-28T10:00:00.000Z', name: 'beta', from: '1.0.0', to: '1.1.0', profile: 'testp', rolledBack: false }, { at: '2026-12-27T10:00:00.000Z', name: 'gamma', from: '1.0.0', to: '1.2.0', profile: 'testp', rolledBack: true }] }));
+        write(path.join(uaHome, 'aupdate-failures.json'), JSON.stringify({ entries: [{ key: 'delta@3.0.0', at: '2026-12-29T19:00:00.000Z' }] }));
+        const aggregated = await collectUpdateAgents({ selected: 'aupdate', env: { DSH_HOME: uaHome }, home: uaHome, bundles: [], capturedAt: '2026-12-30T00:00:00.000Z' });
+        assert.equal(aggregated.schema, 'dsh-security-officer/update-agents@1');
+        assert.equal(aggregated.selected, 'aupdate');
+        assert.deepEqual(aggregated.events, { select: 'update-agent-select', refresh: 'update-agent-refresh' });
+        assert.equal(aggregated.agents[0].id, 'aupdate');
+        assert.equal(aggregated.agents[0].available, true);
+        assert.equal(aggregated.agents[0].maturity, 'experimental');
+        assert.equal(aggregated.agents[0].origin, 'adapter');
+        assert.equal(aggregated.tasks.length, 1);
+        const task = aggregated.tasks[0];
+        assert.equal(task.agent, 'aupdate');
+        assert.equal(task.enabled, true);
+        assert.equal(task.schedule.mode, 'hours');
+        assert.equal(task.schedule.delayMinutes, 360);
+        assert.equal(task.schedule.autoApply, true);
+        assert.ok(task.nextRunAt);
+        assert.equal(task.lastRunAt, '2026-12-29T20:00:00.000Z');
+        assert.equal(task.lastResult.status, 'checked');
+        assert.deepEqual(task.lastResult.updates, [{ name: 'alpha', from: '1.0.0', to: '2.0.0' }]);
+        assert.deepEqual(task.details.exclude, ['left-pkg']);
+        assert.deepEqual(aggregated.items.map((item) => item.key), ['alpha@2.0.0']);
+        assert.equal(aggregated.items[0].status, 'reported');
+        assert.equal(aggregated.items[0].agents.includes('aupdate'), true);
+        assert.equal(aggregated.records.length, 2);
+        assert.equal(aggregated.records.find((record) => record.name === 'gamma').status, 'rolled-back');
+        assert.equal(aggregated.failures.length, 1);
+        assert.equal(aggregated.failures[0].name, 'delta');
+        assert.equal(aggregated.failures[0].version, '3.0.0');
+        const hostAgent = aggregated.agents.find((agent) => agent.id === 'host');
+        assert.equal(hostAgent.available, false);
+        assert.ok(aggregated.issues.some((issue) => issue.code === 'E_UPDATE_AGENT_HOST_UNAVAILABLE'));
+    });
+    await test('update agents aggregate dedupes the same name@to across host and aupdate', async () => {
+        const uaHome = path.join(tmp, 'ua-aupdate-home');
+        const manager = { async listBundles() { return []; } };
+        const hostScan = { ok: true, schema: 'dsh-security-officer/update-scan@1', bundles: [
+            { name: 'alpha', installedVersion: '1.0.0', status: 'update-available', latest: { version: '2.0.0' } },
+            { name: 'omega', installedVersion: '1.0.0', status: 'update-available', latest: { version: '3.0.0' } },
+        ] };
+        const merged = await collectUpdateAgents({ selected: 'host', pluginManager: manager, hostScan, env: { DSH_HOME: uaHome }, home: uaHome, bundles: [], capturedAt: '2026-12-30T00:00:00.000Z' });
+        assert.deepEqual(merged.items.map((item) => item.key).sort(), ['alpha@2.0.0', 'omega@3.0.0']);
+        const shared = merged.items.find((item) => item.key === 'alpha@2.0.0');
+        assert.deepEqual(shared.agents, ['host', 'aupdate']);
+        assert.equal(shared.details.length, 2);
+        assert.equal(merged.agents[0].id, 'host');
+        assert.equal(merged.summary.plans, 2);
+        assert.equal(merged.summary.autoTasks, 1);
+    });
+
+    await test('aupdate adapter degrades on corrupt state files and unknown selection falls back to host', async () => {
+        const brokenHome = path.join(tmp, 'ua-broken-home');
+        write(path.join(brokenHome, 'aupdate-settings.json'), '{not json');
+        const broken = await collectUpdateAgents({ selected: 'aupdate', env: { DSH_HOME: brokenHome }, home: brokenHome, bundles: [], capturedAt: '2026-12-30T00:00:00.000Z' });
+        const agent = broken.agents.find((item) => item.id === 'aupdate');
+        assert.equal(agent.installed, true);
+        assert.equal(agent.available, true);
+        assert.ok(broken.issues.some((issue) => issue.code === 'E_UPDATE_AGENT_AUPDATE_UNREADABLE'));
+        const fallback = await collectUpdateAgents({ selected: 'nope', env: { DSH_HOME: brokenHome }, home: brokenHome, bundles: [], capturedAt: '2026-12-30T00:00:00.000Z' });
+        assert.equal(fallback.selected, 'host');
+        const emptyHome = path.join(tmp, 'ua-empty-home');
+        const missing = await collectUpdateAgents({ selected: 'aupdate', env: { DSH_HOME: emptyHome }, home: emptyHome, bundles: [], capturedAt: '2026-12-30T00:00:00.000Z' });
+        const unavailable = missing.agents.find((item) => item.id === 'aupdate');
+        assert.equal(unavailable.available, false);
+        assert.ok(missing.issues.some((issue) => issue.code === 'E_UPDATE_AGENT_UNAVAILABLE'));
+    });
+    await test('update agent switch action persists selection and shows up in overview and read model', async () => {
+        const uaHome = path.join(tmp, 'ua-route-home');
+        const state = createConfigState({ profile: 'testp', updateCheckTtlSeconds: 0 }, { DSH_HOME: uaHome });
+        const actions = createDashboardActions({ state, getPluginManager: () => undefined, envProvider: () => ({ DSH_HOME: uaHome }), scanState: { scan: null, checkedAt: 0 } });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+        const readModelRoute = registrations.find((entry) => entry.path === '/security-officer/api/read-model');
+        assert.ok(actionRoute && readModelRoute);
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const post = async (body) => {
+            const req = Readable.from([Buffer.from(JSON.stringify(body))]);
+            req.method = 'POST';
+            const res = makeResponse();
+            await actionRoute.handler(req, res);
+            return { status: res.statusCode, body: JSON.parse(res.body) };
+        };
+        const bad = await post({ actionId: 'update-agent-select', params: { agentId: 'nope' } });
+        assert.equal(bad.status, 200);
+        assert.equal(bad.body.ok, false);
+        assert.equal(bad.body.issues[0].code, 'E_UPDATE_AGENT_UNKNOWN');
+        const good = await post({ actionId: 'update-agent-select', params: { agentId: 'aupdate' } });
+        assert.equal(good.body.ok, true);
+        assert.equal(state.config.updateAgent, 'aupdate');
+        const refreshed = await post({ actionId: 'update-agent-refresh', params: {} });
+        assert.equal(refreshed.body.ok, true);
+        const overview = await actions.overview();
+        assert.equal(overview.updateAgents.selected, 'aupdate');
+        assert.equal(overview.updateAgents.agents[0].id, 'aupdate');
+        const rmRes = makeResponse();
+        await readModelRoute.handler({ method: 'GET' }, rmRes);
+        const model = JSON.parse(rmRes.body);
+        assert.ok(model.sections['security.updateAgents']);
+        assert.equal(model.sections['security.updateAgents'].data.selected, 'aupdate');
+    });
+    await test('client update agent card renders agents, deduped items and auto task details and switches agent', async () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        const updateAgents = {
+            schema: 'dsh-security-officer/update-agents@1', capturedAt: '2026-12-30T00:00:00.000Z', selected: 'host',
+            events: { select: 'update-agent-select', refresh: 'update-agent-refresh' },
+            agents: [
+                { id: 'host', kind: 'host', maturity: 'stable', origin: 'builtin', label: { zh: '宿主插件管理器', en: 'Host plugin manager' }, description: { zh: '', en: '' }, installed: true, version: null, available: true, pending: false, observedAt: '2026-12-30T00:00:00.000Z', source: null, error: null, selected: true, counts: {} },
+                { id: 'aupdate', kind: 'third-party', maturity: 'experimental', origin: 'adapter', label: { zh: 'dsh-aupdate', en: 'dsh-aupdate' }, description: { zh: '只读', en: 'read only' }, installed: true, version: '1.1.0', available: true, pending: false, observedAt: '2026-12-30T00:00:00.000Z', source: null, error: null, selected: false, counts: {} },
+            ],
+            items: [{ key: 'alpha@2.0.0', name: 'alpha', from: '1.0.0', to: '2.0.0', status: 'update-available', agents: ['host', 'aupdate'], details: [] }],
+            tasks: [{ key: 'aupdate:scheduled-update', agent: 'aupdate', taskId: 'scheduled-update', title: { zh: '定时检查与自动更新', en: 'Scheduled check and auto-update' }, enabled: true, schedule: { mode: 'hours', everyHours: 6, delayMinutes: 360 }, nextRunAt: '2026-12-30T06:00:00.000Z', lastRunAt: '2026-12-29T20:00:00.000Z', lastResult: { status: 'checked', checked: 5, installed: ['x'] }, details: { exclude: ['left-pkg'] }, sources: ['aupdate'] }],
+            records: [{ at: '2026-12-28T10:00:00.000Z', name: 'beta', from: '1.0.0', to: '1.1.0', status: 'installed', agent: 'aupdate' }],
+            failures: [{ key: 'delta@3.0.0', name: 'delta', version: '3.0.0', at: '2026-12-29T19:00:00.000Z', agent: 'aupdate' }],
+            summary: { agents: 2, selected: 'host', selectedAvailable: true, plans: 1, autoTasks: 1, records: 1, failures: 1 }, issues: [],
+        };
+        const cachedBody = {
+            ok: true, schema: 'dsh-security-officer/overview@1', capturedAt: '2026-12-30T00:00:00.000Z', updateAgents,
+            checks: { ok: true, capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, scannedPlugins: [], findings: [] }, host: { ok: true, summary: { bundles: 0, enabled: 0, missing: 0, errors: 0 }, errors: [] }, integrations: [], fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@2', dimensionIds: [], targets: [] }, inventory: [], runtime: null, risk: null, decisions: [], anomalies: [], privacy: { signals: [], testUnverifiedSignals: [], testSignals: [] } },
+            actions: [], lastUpdate: null, versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(cachedBody)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        const actionCalls = [];
+        const fetchMock = async (url, options = {}) => {
+            if (String(url).includes('/security-officer/api/overview')) return { ok: true, json: async () => cachedBody };
+            const payload = JSON.parse(options.body || '{}');
+            actionCalls.push(payload);
+            return { ok: true, json: async () => ({ ok: true, actionId: payload.actionId, status: 'completed', summary: {}, data: {} }) };
+        };
+        let loaded = null;
+        vm.runInNewContext(code, { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage, fetch: fetchMock });
+        const stores = new Map();
+        let currentHooks = [];
+        let hookIndex = 0;
+        const getStore = (key) => { if (!stores.has(key)) stores.set(key, []); return stores.get(key); };
+        const reactStub = {
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    const previousHooks = currentHooks;
+                    const previousIndex = hookIndex;
+                    currentHooks = getStore(type);
+                    hookIndex = 0;
+                    try { return type(fullProps); } finally { currentHooks = previousHooks; hookIndex = previousIndex; }
+                }
+                return [type, props, ...children];
+            },
+            useState: (initial) => { const hooks = currentHooks; const index = hookIndex++; if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial; const set = (value) => { hooks[index] = typeof value === 'function' ? value(hooks[index]) : value; }; return [hooks[index], set]; },
+            useEffect: () => {},
+            useCallback: (fn) => fn,
+        };
+        reactStub.Component.prototype.isReactComponent = {};
+        const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const tTemplate = (key) => ({ 'updateAgents.taskSchedule': 'schedule:{schedule}', 'updateAgents.taskNext': 'next:{time}', 'updateAgents.taskLast': 'last:{time}', 'updateAgents.taskResult': 'result:{status}:{checked}:{installed}', 'updateAgents.taskExclude': 'exclude:{list}', 'updateAgents.sources': 'sources:{agents}', 'updateAgents.noticeSelect': 'switched:{agent}', 'updateAgents.noticeSelectFailed': 'failed:{message}' }[key] || key);
+        const slotCalls = [];
+        client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return tTemplate; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
+        const mainComponent = slotCalls.find((call) => call.meta.name === 'main').component;
+        const panelStore = getStore('panel');
+        const renderTree = () => { currentHooks = panelStore; hookIndex = 0; return mainComponent({ t: tTemplate }); };
+        const findAll = (node, predicate, out = []) => {
+            if (Array.isArray(node)) {
+                if (predicate(node)) out.push(node);
+                if (typeof node[0] === 'string') { for (const item of node.slice(2)) findAll(item, predicate, out); }
+                else { for (const item of node) findAll(item, predicate, out); }
+            } else if (node && typeof node === 'object') {
+                if (predicate(node)) out.push(node);
+                if (node.children) findAll(node.children, predicate, out);
+            }
+            return out;
+        };
+        const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+        let tree = renderTree();
+        let serialized = JSON.stringify(tree);
+        assert.ok(serialized.includes('updateAgents.title'));
+        assert.ok(serialized.includes('Host plugin manager'));
+        assert.ok(serialized.includes('dsh-aupdate'));
+        assert.ok(serialized.includes('updateAgents.experimental'));
+        assert.ok(serialized.includes('so-int-state'));
+        assert.ok(serialized.includes('alpha'));
+        assert.ok(serialized.includes('sources:host, aupdate'));
+        assert.ok(serialized.includes('schedule:every 6h'));
+        assert.ok(serialized.includes('next:2026-12-30T06:00:00.000Z'));
+        assert.ok(serialized.includes('last:2026-12-29T20:00:00.000Z'));
+        assert.ok(serialized.includes('result:checked:5:1'));
+        assert.ok(serialized.includes('exclude:left-pkg'));
+        const switchButton = findAll(tree, (node) => Array.isArray(node) && node[0] === 'button' && node[2] === 'updateAgents.switch')[0];
+        assert.ok(switchButton);
+        switchButton[1].onClick();
+        await flush(); await flush();
+        tree = renderTree();
+        serialized = JSON.stringify(tree);
+        assert.equal(actionCalls.length, 1);
+        assert.deepEqual(actionCalls[0], { actionId: 'update-agent-select', params: { agentId: 'aupdate' } });
+        assert.ok(serialized.includes('switched:aupdate'));
+        const agentCard = findAll(tree, (node) => Array.isArray(node) && node[0] === 'div' && node[1] && typeof node[1].className === 'string' && node[1].className.indexOf('so-card so-collapsible') === 0)[0];
+        assert.ok(agentCard, 'update agent card is a collapsible card');
+        assert.equal(agentCard[1].className.includes('is-open'), false, 'update agent card is collapsed by default');
+        const agentToggle = findAll(agentCard, (node) => Array.isArray(node) && node[0] === 'button' && node[1] && node[1]['aria-expanded'] === false)[0];
+        assert.ok(agentToggle);
+        agentToggle[1].onClick();
+        tree = renderTree();
+        const agentCardOpen = findAll(tree, (node) => Array.isArray(node) && node[0] === 'div' && node[1] && typeof node[1].className === 'string' && node[1].className.indexOf('so-card so-collapsible') === 0)[0];
+        assert.equal(agentCardOpen[1].className.includes('is-open'), true, 'toggling expands the update agent card');
+    });
+    await test('notices keep a silent baseline, report new decisions/anomalies/updates and stop after ack', async () => {
+        const nHome = path.join(tmp, 'notice-home');
+        const env = { DSH_HOME: nHome };
+        const baseChecks = { decisions: [{ packageName: 'alpha', version: '1.0.0', provider: 'airlock', level: 'review' }], anomalies: [] };
+        const first = evaluateNotices({ checks: baseChecks, scan: null, env });
+        assert.equal(first.schema, 'dsh-security-officer/notices@1');
+        assert.equal(first.baseline, true);
+        assert.equal(first.pending.length, 0);
+        const nextChecks = { decisions: [...baseChecks.decisions, { packageName: 'beta', version: '2.0.0', provider: 'airlock', level: 'review' }], anomalies: [{ packageName: 'dsh-defend', version: '0.5.3', reasons: ['scanner missing'] }] };
+        const scan = { bundles: [{ name: 'gamma', status: 'update-available', installedVersion: '1.0.0', latest: { version: '1.1.0' } }] };
+        const second = evaluateNotices({ checks: nextChecks, scan, env });
+        assert.equal(second.baseline, false);
+        assert.deepEqual(second.pending.map((item) => item.kind).sort(), ['anomaly', 'decision', 'update']);
+        const target = second.pending.find((item) => item.kind === 'decision' && String(item.text.zh).includes('beta'));
+        assert.ok(target);
+        assert.equal(ackNotice(target.id, env).ok, true);
+        assert.equal(ackNotice('', env).ok, false);
+        const third = evaluateNotices({ checks: nextChecks, scan, env });
+        assert.equal(third.pending.some((item) => item.id === target.id), false);
+        assert.equal(third.pending.length, 2);
+    });
+
+    await test('config route writes a key, notices route serves pending notices and cached full preview/apply uses the cached scan', async () => {
+        const uaHome = path.join(tmp, 'cached-full-home');
+        const state = createConfigState({ profile: 'testp', updateCheckTtlSeconds: 0 }, { DSH_HOME: uaHome });
+        const calls = { listBundles: 0, listVersions: 0, updateBundle: [] };
+        const manager = {
+            async listBundles() { calls.listBundles += 1; return [{ name: 'upd', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd@1.0.0' }]; },
+            async listVersions() { calls.listVersions += 1; return { status: 'listed', registry: REGISTRY_URL, attempts: [], omitted: 0, versions: [{ version: '1.5.0', bundle: true, prerelease: false }] }; },
+            async updateBundle(name, version) { calls.updateBundle.push({ name, version }); return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied', target: name } }; },
+        };
+        const cachedScan = { ok: true, schema: 'dsh-security-officer/update-scan@1', capturedAt: '2026-12-30T00:00:00.000Z', bundles: [{ name: 'upd', installedVersion: '1.0.0', status: 'update-available', latest: { version: '1.5.0' } }], summary: { totalBundles: 1, updatable: 1, updateAvailable: 1, upToDate: 0, refused: 0, needsSpec: 0, skipped: 0 }, issues: [] };
+        const scanState = { scan: cachedScan, checkedAt: Date.now() };
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, getPluginMarket: () => undefined, envProvider: () => ({ DSH_HOME: uaHome }), runtimeProvider: () => ({ unhealthy: [] }), scanState });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const routeOf = (p) => registrations.find((entry) => entry.path === p);
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const post = async (route, body) => { const req = Readable.from([Buffer.from(JSON.stringify(body))]); req.method = 'POST'; const res = makeResponse(); await route.handler(req, res); return { status: res.statusCode, body: JSON.parse(res.body) }; };
+        const get = async (route) => { const res = makeResponse(); await route.handler({ method: 'GET' }, res); return { status: res.statusCode, body: JSON.parse(res.body) }; };
+        const overview = await actions.overview();
+        assert.ok(Array.isArray(overview.config));
+        assert.equal(overview.config.find((field) => field.key === 'updateAgent').value, 'host');
+        const saved = await post(routeOf('/security-officer/api/config'), { key: 'updateAgent', value: 'aupdate' });
+        assert.equal(saved.status, 200);
+        assert.equal(saved.body.ok, true);
+        assert.equal(state.config.updateAgent, 'aupdate');
+        assert.ok(Array.isArray(saved.body.fields));
+        const rejected = await post(routeOf('/security-officer/api/config'), { key: 'updateAgent', value: 'nope' });
+        assert.equal(rejected.status, 400);
+        assert.equal(rejected.body.ok, false);
+        const noticesRes = await get(routeOf('/security-officer/api/notices'));
+        assert.equal(noticesRes.status, 200);
+        assert.equal(noticesRes.body.schema, 'dsh-security-officer/notices@1');
+        assert.ok(Array.isArray(noticesRes.body.pending));
+        const ackRes = await post(routeOf('/security-officer/api/notices/ack'), { id: 'decision|airlock|upd|1.0.0' });
+        assert.equal(ackRes.status, 200);
+        assert.equal(ackRes.body.ok, true);
+        const preview = await post(routeOf('/security-officer/api/action'), { actionId: 'full', params: { preview: true } });
+        assert.equal(preview.body.ok, true);
+        assert.equal(preview.body.data.cached, true);
+        assert.equal(preview.body.data.scan.bundles[0].latest.version, '1.5.0');
+        if (scanState.pending) await scanState.pending;
+        const applied = await post(routeOf('/security-officer/api/action'), { actionId: 'full', params: { selected: ['upd'], cached: true } });
+        assert.equal(applied.body.ok, true);
+        assert.deepEqual(calls.updateBundle, [{ name: 'upd', version: '1.5.0' }]);
+        assert.equal(applied.body.data.cached, true);
+    });
+
+    await test('client shows a collapsed config card below local patches and a host-Toast notice overlay', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        assert.ok(code.includes("require('@deepseek-ai/dsh-client-ui-primitives')"));
+        assert.ok(code.includes('officerShell.NoticeOverlay'));
+        assert.ok(code.includes('/security-officer/api/notices'));
+        assert.ok(code.includes('/security-officer/api/notices/ack'));
+        assert.ok(code.includes("name: 'shell.overlay'"));
+        const patchesAt = code.indexOf("safeCard('patches', t('patches.title'), patchesCard)");
+        const configAt = code.indexOf("safeCard('config', t('config.title'), configCard)");
+        assert.ok(patchesAt > 0 && configAt > patchesAt, 'config card renders below the local patches card');
+        assert.ok(code.includes('function ConfigCard(props)'));
+        assert.ok(code.includes('props && props.defaultOpen === true'), 'config card is collapsed by default');
+        assert.ok(code.includes("'config.title': '配置'"));
+        assert.ok(code.includes("'updates.dialog.cachedHint'"));
+    });
+    await test('client update agent card only appears for an available linked agent, sits above anomalies and starts collapsed', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        assert.ok(code.includes("agent.kind === 'third-party' && agent.available === true"));
+        assert.ok(code.includes('linkedAgents.length === 0 ? null'));
+        assert.ok(code.includes('const [updateAgentsOpen, setUpdateAgentsOpen] = react.useState(false);'));
+        assert.ok(code.includes("so-card so-collapsible' + (updateAgentsOpen ? ' is-open' : '')"));
+        const agentIdx = code.indexOf("safeCard('update-agents', t('updateAgents.title'), updateAgentCard)");
+        const anomaliesIdx = code.indexOf("safeCard('anomalies', t('anomalies.title'), anomaliesCard)");
+        assert.ok(agentIdx > 0 && anomaliesIdx > agentIdx, 'update agent card sits above the anomalies card');
+        assert.ok(anomaliesIdx - agentIdx < 200, 'no other card between update agents and anomalies');
+    });
+    await test('dsh-aupdate is linked into the matrix through a read-only file collector', async () => {
+        assert.equal(DEFAULTS.watchedPlugins.includes('dsh-aupdate'), true);
+        assert.equal(INTEGRATION_ADAPTERS['dsh-aupdate'].mode, 'matrix');
+        assert.equal(INTEGRATION_ADAPTERS['dsh-aupdate'].maturity, 'experimental');
+        assert.equal(INTEGRATION_ADAPTERS['dsh-aupdate'].collector, 'aupdate');
+        const mHome = path.join(tmp, 'matrix-aupdate-home');
+        write(path.join(mHome, 'aupdate-settings.json'), JSON.stringify({ enabled: true, scheduleMode: 'daily', dailyAt: '04:30', autoApply: true }));
+        write(path.join(mHome, 'aupdate-lastrun.json'), JSON.stringify({ at: '2026-12-29T20:00:00.000Z', status: 'done', checked: 4, updates: [{ name: 'alpha', from: '1.0.0', to: '2.0.0' }], installed: [] }));
+        const data = collectIntegrationData('dsh-aupdate', { env: { DSH_HOME: mHome } });
+        assert.equal(data.available, true);
+        assert.equal(data.installed, true);
+        assert.equal(data.autoTasks, 1);
+        assert.equal(data.schedule.mode, 'daily');
+        assert.equal(data.schedule.dailyAt, '04:30');
+        assert.equal(data.records, 0);
+        assert.equal(data.failures, 0);
+        assert.equal(data.items.length, 1);
+        assert.equal(data.items[0].name, 'alpha');
+        const described = describeIntegration({ name: 'dsh-aupdate', bundle: { name: 'dsh-aupdate', version: '1.1.0', enabled: true, installed: true, availability: 'profile' }, runtime: { healthy: ['dsh-aupdate'], waiting: [], unhealthy: [], stopped: [] }, serviceProbe: () => undefined, env: { DSH_HOME: mHome }, profileDir: null });
+        assert.equal(described.mode, 'matrix');
+        assert.equal(described.compatibility, 'compatible');
+        assert.equal(described.adapter.capability, 'updater');
+        assert.equal(described.adapter.maturity, 'experimental');
+        assert.equal(described.data.available, true);
+        const emptyHome = path.join(tmp, 'matrix-aupdate-empty');
+        const missing = describeIntegration({ name: 'dsh-aupdate', bundle: null, runtime: null, serviceProbe: () => undefined, env: { DSH_HOME: emptyHome }, profileDir: null });
+        assert.equal(missing.compatibility, 'missing');
+        assert.equal(missing.data, null);
+    });
+    await test('recovery decisions only attribute update-caused failures and skip switches, gatekeepers and version gates', async () => {
+        const rHome = path.join(tmp, 'recovery-home');
+        const now = new Date('2026-12-30T03:00:00.000Z');
+        const records = [
+            { at: '2026-12-30T02:00:00.000Z', name: 'dsh-score', from: '0.2.43', to: '0.2.44', status: 'installed' },
+            { at: '2026-12-30T02:05:00.000Z', name: 'held-pkg', from: '1.0.0', to: '1.1.0', status: 'installed' },
+            { at: '2026-12-30T02:06:00.000Z', name: 'gate-pkg', from: '1.0.0', to: '1.1.0', status: 'installed' },
+            { at: '2026-12-30T02:07:00.000Z', name: 'quiet-pkg', from: '1.0.0', to: '1.1.0', status: 'installed' },
+            { at: '2026-12-30T02:10:00.000Z', name: 'back-pkg', from: '1.0.0', to: '1.1.0', status: 'rolled-back' },
+            { at: '2026-12-29T01:00:00.000Z', name: 'old-pkg', from: '1.0.0', to: '1.1.0', status: 'installed' },
+        ];
+        const runtime = { unhealthy: [
+            { name: 'dsh-score', fibers: [{ state: 'FAILED', error: null }] },
+            { name: 'held-pkg', fibers: [{ state: 'FAILED' }] },
+            { name: 'gate-pkg', fibers: [{ state: 'FAILED' }] },
+            { name: 'quiet-pkg', fibers: [{ state: 'ACTIVE' }] },
+            { name: 'back-pkg', fibers: [{ state: 'FAILED' }] },
+            { name: 'old-pkg', fibers: [{ state: 'FAILED' }] },
+        ] };
+        const bundles = [
+            { name: 'dsh-score', enabled: true },
+            { name: 'held-pkg', enabled: false },
+            { name: 'gate-pkg', enabled: true, error: { code: 'incompatible-version' } },
+            { name: 'quiet-pkg', enabled: true },
+            { name: 'back-pkg', enabled: true },
+            { name: 'old-pkg', enabled: true },
+        ];
+        const decisions = findRecoveryDecisions({ records, runtime, bundles, env: { DSH_HOME: rHome }, now, windowHours: 24 });
+        assert.deepEqual(decisions.map((item) => item.key), ['dsh-score@0.2.44@2026-12-30T02:00:00.000Z']);
+        assert.equal(decisions[0].from, '0.2.43');
+        assert.equal(decisions[0].actions[0].id, 'recover-approve');
+        assert.equal(decisions[0].actions[1].id, 'recover-dismiss');
+        assert.equal(decisions[0].evidence.fibers[0].state, 'FAILED');
+        recordRecovery({ schema: 'dsh-security-officer/recovery@1', key: 'dsh-score@0.2.44@2026-12-30T02:00:00.000Z', name: 'dsh-score', from: '0.2.43', to: '0.2.44', ok: true }, { DSH_HOME: rHome });
+        assert.deepEqual(findRecoveryDecisions({ records, runtime, bundles, env: { DSH_HOME: rHome }, now, windowHours: 24 }), []);
+    });
+
+    await test('fallback recovery rolls back through host pluginManager and reports failures with diagnostics', async () => {
+        const calls = { remove: [], install: [] };
+        const manager = {
+            async removeBundle(name) { calls.remove.push(name); },
+            async installBundle(spec, options) { calls.install.push({ spec, options }); return { result: { changed: true, application: 'applied' } }; },
+        };
+        const target = { key: 'dsh-score@0.2.44', name: 'dsh-score', from: '0.2.43', to: '0.2.44' };
+        const ok = await recoverUpdate({ pluginManager: manager, target, now: new Date('2026-12-30T03:00:00.000Z'), runtimeProvider: () => ({ unhealthy: [] }) });
+        assert.equal(ok.ok, true);
+        assert.deepEqual(calls.remove, ['dsh-score']);
+        assert.deepEqual(calls.install, [{ spec: 'dsh-score@0.2.43', options: { enabled: true } }]);
+        const stillBad = await recoverUpdate({ pluginManager: manager, target, runtimeProvider: () => ({ unhealthy: [{ name: 'dsh-score' }] }) });
+        assert.equal(stillBad.ok, false);
+        assert.equal(stillBad.issues[0].code, 'E_RECOVERY_FAILED');
+        const failedInstall = await recoverUpdate({ pluginManager: { async removeBundle() {}, async installBundle() { return { result: { application: 'failed', error: { code: 'install-failed' } } }; } }, target });
+        assert.equal(failedInstall.ok, false);
+        assert.equal(failedInstall.detail.code, 'install-failed');
+        const noHost = await recoverUpdate({ pluginManager: null, target });
+        assert.equal(noHost.ok, false);
+        assert.equal(noHost.issues[0].code, 'E_RECOVERY_HOST_UNAVAILABLE');
+    });
+
+    await test('recovery config keys default to decisions with a 24h window and validate', async () => {
+        assert.equal(DEFAULTS.recoveryEnabled, true);
+        assert.equal(DEFAULTS.recoveryWindowHours, 24);
+        assert.equal(DEFAULTS.recoveryAutoApprove, false);
+        const state = createConfigState({ profile: 'testp', updateCheckTtlSeconds: 0 }, { DSH_HOME: path.join(tmp, 'recovery-config-home') });
+        assert.equal(state.set('recoveryEnabled', false).ok, true);
+        assert.equal(state.config.recoveryEnabled, false);
+        assert.equal(state.set('recoveryEnabled', 'yes').ok, false);
+        assert.equal(state.set('recoveryWindowHours', 168).ok, true);
+        assert.equal(state.set('recoveryWindowHours', 169).ok, false);
+        assert.equal(state.set('recoveryWindowHours', 0).ok, false);
+        assert.equal(state.set('recoveryAutoApprove', true).ok, true);
+        assert.equal(state.config.recoveryAutoApprove, true);
+        assert.equal(state.set('recoveryAutoApprove', 'yes').ok, false);
+    });
+
+    await test('overview offers a pending rollback decision and auto-approves only when recoveryAutoApprove is on', async () => {
+        const recHome = path.join(tmp, 'recovery-route-home');
+        write(path.join(recHome, 'aupdate-history.json'), JSON.stringify({ entries: [{ at: new Date(Date.now() - 3600000).toISOString(), name: 'dsh-score', from: '0.2.43', to: '0.2.44', profile: 'desktop', rolledBack: false }] }));
+        const calls = { remove: [], install: [] };
+        let unhealthy = [{ name: 'dsh-score', fibers: [{ state: 'FAILED' }] }];
+        const manager = {
+            async listBundles() { return [{ name: 'dsh-score', version: '0.2.44', enabled: true, installed: true, availability: 'profile' }]; },
+            async listVersions() { return { status: 'listed', versions: [], attempts: [], omitted: 0, registry: REGISTRY_URL }; },
+            async removeBundle(name) { calls.remove.push(name); },
+            async installBundle(spec, options) { calls.install.push({ spec, options }); unhealthy = []; return { result: { changed: true, application: 'applied' } }; },
+        };
+        const state = createConfigState({ profile: 'testp', watchedPlugins: [], updateCheckTtlSeconds: 0 }, { DSH_HOME: recHome });
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, envProvider: () => ({ DSH_HOME: recHome }), runtimeProvider: () => ({ unhealthy }), scanState: { scan: null, checkedAt: 0 } });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const actionRoute = registrations.find((entry) => entry.path === '/security-officer/api/action');
+        evaluateNotices({ checks: { decisions: [], anomalies: [] }, scan: null, env: { DSH_HOME: recHome } });
+        const overview = await actions.overview();
+        assert.equal(overview.recovery.schema, 'dsh-security-officer/recovery@1');
+        assert.equal(overview.recovery.enabled, true);
+        assert.equal(overview.recovery.autoApprove, false);
+        assert.equal(overview.recovery.decisions.length, 1);
+        assert.equal(overview.recovery.decisions[0].name, 'dsh-score');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.equal(calls.install.length, 0, 'a pending decision is not executed without approval');
+        assert.equal(readRecoveryRecords({ DSH_HOME: recHome }).length, 0);
+        const preNotices = evaluateNotices({ checks: { decisions: [], anomalies: [], inventory: [{ name: 'dsh-score', enabled: true }], runtime: { unhealthy } }, scan: null, env: { DSH_HOME: recHome } });
+        assert.ok(preNotices.pending.some((item) => item.kind === 'recovery' && String(item.text.zh).includes('更新引入未激活：dsh-score 0.2.44')));
+        const req = Readable.from([Buffer.from(JSON.stringify({ actionId: 'recover', params: { name: 'dsh-score' } }))]);
+        req.method = 'POST';
+        const res = { statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } };
+        await actionRoute.handler(req, res);
+        const manual = JSON.parse(res.body);
+        assert.equal(manual.ok, true);
+        assert.deepEqual(calls.install, [{ spec: 'dsh-score@0.2.43', options: { enabled: true } }]);
+        const records = readRecoveryRecords({ DSH_HOME: recHome });
+        assert.equal(records.length, 1);
+        assert.equal(records[0].ok, true);
+        const autoHome = path.join(tmp, 'recovery-auto-home');
+        write(path.join(autoHome, 'aupdate-history.json'), JSON.stringify({ entries: [{ at: new Date(Date.now() - 3600000).toISOString(), name: 'dsh-score', from: '0.2.43', to: '0.2.44', profile: 'desktop', rolledBack: false }] }));
+        const autoCalls = { install: [] };
+        let autoUnhealthy = [{ name: 'dsh-score', fibers: [{ state: 'FAILED' }] }];
+        const autoManager = {
+            async listBundles() { return [{ name: 'dsh-score', version: '0.2.44', enabled: true, installed: true, availability: 'profile' }]; },
+            async listVersions() { return { status: 'listed', versions: [], attempts: [], omitted: 0, registry: REGISTRY_URL }; },
+            async removeBundle() {},
+            async installBundle(spec, options) { autoCalls.install.push({ spec, options }); autoUnhealthy = []; return { result: { changed: true, application: 'applied' } }; },
+        };
+        const autoState = createConfigState({ profile: 'testp', watchedPlugins: [], updateCheckTtlSeconds: 0, recoveryAutoApprove: true }, { DSH_HOME: autoHome });
+        const autoActions = createDashboardActions({ state: autoState, getPluginManager: () => autoManager, envProvider: () => ({ DSH_HOME: autoHome }), runtimeProvider: () => ({ unhealthy: autoUnhealthy }), scanState: { scan: null, checkedAt: 0 } });
+        await autoActions.overview();
+        for (let i = 0; i < 20 && readRecoveryRecords({ DSH_HOME: autoHome }).length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(readRecoveryRecords({ DSH_HOME: autoHome }).length, 1);
+        assert.deepEqual(autoCalls.install, [{ spec: 'dsh-score@0.2.43', options: { enabled: true } }]);
+    });
+
+    await test('client shows recovery decisions inside the pending decisions card, not the update card', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        assert.equal(code.includes('const recoveryNode'), false, 'the update card no longer carries a recovery block');
+        assert.ok(code.includes('const recoveryDecisions = data.recovery && Array.isArray(data.recovery.decisions)'));
+        assert.ok(code.includes('decisions.length === 0 && recoveryDecisions.length === 0'));
+        assert.ok(code.includes("...recoveryDecisions.map((decision) => h('div', { className: 'so-int so-int-node'"));
+        assert.ok(code.includes("recoveryAction('recover', String(decision.name))"));
+        assert.ok(code.includes("recoveryAction('recover-dismiss', String(decision.name))"));
+        assert.ok(code.includes("'recovery.decision': '更新引入未激活：{name} {from} → {to}'"));
+        assert.ok(code.includes("'recovery.approve'"));
+        assert.ok(code.includes("'recovery.dismiss'"));
+        const cardAt = code.indexOf('const decisionsCard =');
+        const recAt = code.indexOf('...recoveryDecisions.map(');
+        assert.ok(cardAt > 0 && recAt > cardAt, 'recovery decision rows live inside the pending decisions card');
+        const updateCardAt = code.indexOf('const updateCard = h(');
+        const recoveryHelpersAt = code.indexOf('const recoveryAction =');
+        assert.ok(updateCardAt > 0 && recoveryHelpersAt > updateCardAt);
+        assert.equal(code.slice(updateCardAt, recoveryHelpersAt).includes('recovery'), false, 'the update card carries no recovery rows');
+    });
+    await test('recovery result notices only fire when the installed version agrees with the outcome', async () => {
+        const nHome = path.join(tmp, 'recovery-notice-home');
+        evaluateNotices({ checks: { decisions: [], anomalies: [], inventory: [], runtime: null }, scan: null, env: { DSH_HOME: nHome } });
+        recordRecovery({ schema: 'dsh-security-officer/recovery@1', key: 'dsh-score@0.2.44@t1', name: 'dsh-score', from: '0.2.43', to: '0.2.44', attemptedAt: '2026-12-30T01:00:00.000Z', action: 'rollback', ok: true }, { DSH_HOME: nHome });
+        const stale = evaluateNotices({ checks: { decisions: [], anomalies: [], inventory: [{ name: 'dsh-score', version: '0.2.44', enabled: true }], runtime: null }, scan: null, env: { DSH_HOME: nHome } });
+        assert.equal(stale.pending.some((item) => item.kind === 'recovery'), false, 'a stale success record must not notify while the newer version is installed');
+        const good = evaluateNotices({ checks: { decisions: [], anomalies: [], inventory: [{ name: 'dsh-score', version: '0.2.43', enabled: true }], runtime: null }, scan: null, env: { DSH_HOME: nHome } });
+        assert.ok(good.pending.some((item) => item.kind === 'recovery' && String(item.text.zh).includes('已自动回退 dsh-score 0.2.44 → 0.2.43')));
+        recordRecovery({ schema: 'dsh-security-officer/recovery@1', key: 'other@2.0.0@t2', name: 'other', from: '1.0.0', to: '2.0.0', attemptedAt: '2026-12-30T01:05:00.000Z', action: 'rollback', ok: false }, { DSH_HOME: nHome });
+        const failedOn = evaluateNotices({ checks: { decisions: [], anomalies: [], inventory: [{ name: 'other', version: '2.0.0', enabled: true }], runtime: null }, scan: null, env: { DSH_HOME: nHome } });
+        assert.ok(failedOn.pending.some((item) => item.kind === 'recovery' && String(item.text.zh).includes('自动回退未完成：other 2.0.0')));
+        const failedOff = evaluateNotices({ checks: { decisions: [], anomalies: [], inventory: [{ name: 'other', version: '1.0.0', enabled: true }], runtime: null }, scan: null, env: { DSH_HOME: nHome } });
+        assert.equal(failedOff.pending.some((item) => item.kind === 'recovery' && String(item.text.zh).includes('other')), false);
+    });
+    await test('pending recovery decision notices persist and repeat after the snooze window until handled', async () => {
+        const sHome = path.join(tmp, 'decision-snooze-home');
+        const emptyChecks = { decisions: [], anomalies: [], inventory: [], runtime: null };
+        evaluateNotices({ checks: emptyChecks, scan: null, env: { DSH_HOME: sHome } });
+        write(path.join(sHome, 'aupdate-history.json'), JSON.stringify({ entries: [{ at: new Date().toISOString(), name: 'dsh-score', from: '0.2.43', to: '0.2.44', profile: 'desktop', rolledBack: false }] }));
+        const checks = { decisions: [], anomalies: [], inventory: [{ name: 'dsh-score', version: '0.2.44', enabled: true }], runtime: { unhealthy: [{ name: 'dsh-score', fibers: [{ state: 'FAILED' }] }] } };
+        const t0 = Date.now();
+        const first = evaluateNotices({ checks, scan: null, env: { DSH_HOME: sHome }, now: t0, remindMinutes: 30 });
+        const decision = first.pending.find((item) => item.kind === 'recovery');
+        assert.ok(decision);
+        const decisionId = decision.id;
+        assert.ok(decisionId.startsWith('recovery-decision|'));
+        assert.equal(ackNotice(decisionId, { DSH_HOME: sHome }, { remindMinutes: 30 }).ok, true);
+        const snoozed = evaluateNotices({ checks, scan: null, env: { DSH_HOME: sHome }, now: t0 + 1000, remindMinutes: 30 });
+        assert.equal(snoozed.pending.some((item) => item.id === decisionId), false);
+        const again = evaluateNotices({ checks, scan: null, env: { DSH_HOME: sHome }, now: Date.now() + 31 * 60000, remindMinutes: 30 });
+        assert.equal(again.pending.some((item) => item.id === decisionId), true);
+        const onceHome = path.join(tmp, 'decision-once-home');
+        evaluateNotices({ checks: emptyChecks, scan: null, env: { DSH_HOME: onceHome } });
+        write(path.join(onceHome, 'aupdate-history.json'), JSON.stringify({ entries: [{ at: new Date().toISOString(), name: 'dsh-score', from: '0.2.43', to: '0.2.44', profile: 'desktop', rolledBack: false }] }));
+        const onceFirst = evaluateNotices({ checks, scan: null, env: { DSH_HOME: onceHome }, now: Date.now(), remindMinutes: 0 });
+        const onceId = onceFirst.pending.find((item) => item.kind === 'recovery').id;
+        ackNotice(onceId, { DSH_HOME: onceHome }, { remindMinutes: 0 });
+        const onceLater = evaluateNotices({ checks, scan: null, env: { DSH_HOME: onceHome }, now: Date.now() + 365 * 24 * 3600000, remindMinutes: 0 });
+        assert.equal(onceLater.pending.some((item) => item.id === onceId), false);
+    });
+    await test('dsh-aupdate matrix row has localized capability, role and data copy in both languages', () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        assert.ok(code.includes("'integrations.capability.updater': '插件更新器'"));
+        assert.ok(code.includes("'integrations.capability.updater': 'Plugin updater'"));
+        assert.ok(code.includes("'integrations.role.updater'"));
+        assert.ok(code.includes("'integrations.data.updaterSummary'"));
+        assert.ok(code.includes("'integrations.data.updaterSchedule'"));
+        assert.ok(code.includes("integrations.data.updaterNone"));
+        const dataBranchAt = code.indexOf("if (capability === 'updater') {");
+        const airlockAt = code.indexOf("if (capability === 'airlock') {");
+        assert.ok(dataBranchAt > 0 && airlockAt > dataBranchAt, 'updater data lines render in the integration matrix');
+        assert.equal(code.includes("integrations) {'}"), false);
     });
 } finally {
     for (const [key, value] of Object.entries(savedEnv)) {

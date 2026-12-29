@@ -81,6 +81,19 @@ export const INTEGRATION_ADAPTERS = Object.freeze({
         mechanisms: Object.freeze({ reviewAfterUpdate: true }),
         redirect: null,
     }),
+    'dsh-aupdate': Object.freeze({
+        capability: 'updater',
+        mode: 'matrix',
+        collector: 'aupdate',
+        surface: 'files',
+        testedVersion: '1.1.0',
+        maturity: 'experimental',
+        maturityNote: Object.freeze({
+            zh: '单向只读其落盘状态文件（settings/lastrun/history/failures），只显示不改写；更新代理卡片与联动矩阵共用该适配数据。',
+            en: 'Reads its persisted state files single direction (settings/lastrun/history/failures); display only, never writes. The update agents card and the matrix share this adapter data.',
+        }),
+        redirect: null,
+    }),
 });
 
 export const RUNTIME_ALIASES = Object.freeze({

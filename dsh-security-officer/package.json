@@ -1,6 +1,6 @@
 {
   "name": "@dinwlooc/dsh-security-officer",
-  "version": "0.5.2",
+  "version": "0.6.1",
   "description": "Plugin security officer for DeepSeek Harness: ecosystem status and host runtime health, linked open-source sentinel findings and risk, managed security-plugin integration matrix, host plugin manager updates and declarative local patches.",
   "author": "Dinwlooc",
   "keywords": [
@@ -32,11 +32,14 @@
     "sentinel-link.js",
     "lib/**/*.js",
     "integrations",
+    "update-agents",
     "release-notes.js",
     "changelog.json",
     "issues.js",
     "routes.js",
     "messages.js",
+    "notices.js",
+    "recovery.js",
     "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",

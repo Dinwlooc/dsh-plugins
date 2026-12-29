@@ -8,6 +8,8 @@ import { mergeTrustAudit } from './trust-merge.js';
 import { collectSentinel } from './sentinel.js';
 import { collectDimensionSources } from './dimension-sources.js';
 import { aggregateFiveDimensions, SCORE_DIMENSION_IDS } from './five-dimension.js';
+import { collectAupdateSnapshot } from '../update-agents/aupdate.js';
+import { resolveHomeDir } from '../lib/officer-kit/index.js';
 
 export { INTEGRATION_ADAPTERS };
 export { SCORE_DIMENSION_IDS };
@@ -76,7 +78,33 @@ export function buildFiveDimensionSummary(integrations = [], capturedAt = null, 
     return aggregateFiveDimensions({ observations: collectDimensionSources(integrations), targetCatalog, capturedAt });
 }
 
+function collectAupdateIntegration(env) {
+    const home = resolveHomeDir(env || {});
+    const snapshot = collectAupdateSnapshot({ env: env || {}, home, bundles: [], capturedAt: new Date().toISOString() });
+    const task = Array.isArray(snapshot.autoTasks) && snapshot.autoTasks[0] ? snapshot.autoTasks[0] : null;
+    const plans = Array.isArray(snapshot.plans) ? snapshot.plans : [];
+    if (snapshot.available !== true) return { available: false, installed: snapshot.installed === true, autoTasks: 0, plans: 0, records: 0, failures: 0, items: [], issues: [] };
+    return {
+        available: true,
+        installed: snapshot.installed === true,
+        version: snapshot.version || null,
+        observedAt: snapshot.observedAt || null,
+        source: { kind: 'files' },
+        autoTasks: Array.isArray(snapshot.autoTasks) ? snapshot.autoTasks.length : 0,
+        schedule: task ? task.schedule : null,
+        lastRunAt: task ? task.lastRunAt : null,
+        nextRunAt: task ? task.nextRunAt : null,
+        lastResult: task ? task.lastResult : null,
+        plans: plans.length,
+        records: Array.isArray(snapshot.records) ? snapshot.records.length : 0,
+        failures: Array.isArray(snapshot.failures) ? snapshot.failures.length : 0,
+        items: plans.map((plan) => ({ name: plan.name, from: plan.from, to: plan.to, status: plan.status, observedAt: snapshot.observedAt || null })),
+        issues: snapshot.issues || [],
+    };
+}
+
 const COLLECTORS = Object.freeze({
+    aupdate: ({ env }) => collectAupdateIntegration(env),
     airlock: ({ profileDir }) => collectAirlock(profileDir),
     score: ({ env }) => collectScore(env),
     trust: ({ env, profileDir }) => collectTrust(env, profileDir),

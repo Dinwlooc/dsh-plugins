@@ -9,6 +9,8 @@ window.__ModuleLoader__.load({
     Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
     const react = require('react');
     const h = react.createElement;
+    let uiPrimitives = null;
+    try { uiPrimitives = require('@deepseek-ai/dsh-client-ui-primitives'); } catch { uiPrimitives = null; }
 // BEGIN officer-client-shell (generated from shared/officer-kit/client/officer-shell.js; do not edit)
 // Officer integration kit - canonical browser panel shell (single source of truth).
 // Copied verbatim into officer client.js between the officer-client-shell markers by
@@ -49,6 +51,11 @@ function createOfficerShell(options) {
         '.os-changelog-change{margin:5px 0 0;line-height:1.5;color:var(--dsw-alias-label-secondary);}',
         '.os-changelog-action{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid color-mix(in srgb,#22d3ee 42%, var(--dsw-alias-border-default));margin-right:6px;}',
         '.os-changelog-migration{color:var(--dsw-alias-label-tertiary);font-size:11px;}',
+        '.os-config-row{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-3,#1d2330) 45%, transparent);font-size:12px;}',
+        '.os-config-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
+        '.os-config-key{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:620;}',
+        '.os-config-controls{display:flex;align-items:center;gap:6px;}',
+        '.os-config-input{flex:1;min-width:120px;border:1px solid var(--dsw-alias-border-default,#30384b);background:var(--dsw-alias-bg-layer-1,#151923);color:inherit;border-radius:8px;padding:5px 8px;font-size:12px;}',
     ].join('\n');
     const SECRET_PATTERNS = [
         [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
@@ -230,7 +237,86 @@ function createOfficerShell(options) {
             ),
         );
     }
-    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel, ChangelogCard };
+    function ConfigCard(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const fields = props && Array.isArray(props.fields) ? props.fields.filter((field) => field && typeof field.key === 'string') : [];
+        if (fields.length === 0) return null;
+        const stateHook = react && typeof react.useState === 'function' ? react.useState : (initial) => [initial, () => {}];
+        const [open, setOpen] = stateHook(props && props.defaultOpen === true);
+        const zh = isZh(t);
+        const defaults = zh
+            ? { title: '配置', sub: '本插件的配置键与当前生效值；修改后立即生效并写回插件配置。', stats: '共 {total} 项', save: '保存', saved: '已保存 {key}', failed: '保存失败：{message}', defaultLabel: '默认', sourceLabel: '来源' }
+            : { title: 'Configuration', sub: 'This plugin\'s config keys and effective values; edits apply at once and persist to the plugin config.', stats: '{total} keys', save: 'Save', saved: 'Saved {key}', failed: 'Save failed: {message}', defaultLabel: 'default', sourceLabel: 'source' };
+        const labels = Object.assign({}, defaults, props && props.labels ? props.labels : {});
+        const [drafts, setDrafts] = stateHook({});
+        const busyKey = props && typeof props.busyKey === 'string' ? props.busyKey : null;
+        const notice = props && props.notice && typeof props.notice === 'object' ? props.notice : null;
+        const draftOf = (field) => {
+            if (drafts && Object.prototype.hasOwnProperty.call(drafts, field.key)) return drafts[field.key];
+            if (field.type === 'boolean') return field.value === true;
+            if (Array.isArray(field.value)) return field.value.join(', ');
+            return field.value === undefined || field.value === null ? '' : String(field.value);
+        };
+        const setDraft = (key, value) => setDrafts((previous) => Object.assign({}, previous && typeof previous === 'object' ? previous : {}, { [key]: value }));
+        const valueFor = (field, draft) => {
+            if (field.type === 'boolean') return draft === true;
+            if (field.type === 'integer') { const n = Number(String(draft).trim()); return Number.isFinite(n) ? n : draft; }
+            if (field.type === 'stringList') return String(draft).split(',').map((item) => item.trim()).filter((item) => item !== '');
+            return String(draft);
+        };
+        return h('div', { className: 'os-card os-collapsible' + (open ? ' is-open' : '') },
+            h('div', { className: 'os-card-head', style: { marginBottom: 0 } },
+                h('button', { type: 'button', className: 'os-card-toggle', 'aria-expanded': open, onClick: () => setOpen((value) => !value) },
+                    h('span', { className: 'os-group-chevron', 'aria-hidden': 'true' },
+                        h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' },
+                            h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                        ),
+                    ),
+                    h('span', { className: 'os-card-title' }, labels.title),
+                    h('span', { className: 'os-card-stats' }, fill(labels.stats, { total: fields.length })),
+                ),
+            ),
+            h('div', { className: 'os-group-body', 'aria-hidden': !open },
+                h('div', { className: 'os-group-inner' },
+                    h('div', { className: 'os-card-sub', style: { marginBottom: '8px' } }, labels.sub),
+                    notice ? h('div', { className: 'os-card-sub', role: 'status' }, notice.ok === true ? fill(labels.saved, { key: String(notice.key || '') }) : fill(labels.failed, { message: String(notice.error || '') })) : null,
+                    h('div', { className: 'os-list' }, fields.map((field) => h('div', { className: 'os-config-row', key: field.key },
+                        h('div', { className: 'os-config-head' },
+                            h('span', { className: 'os-config-key' }, String(field.key)),
+                            h('span', { className: 'os-card-sub' }, (field.source ? labels.sourceLabel + ': ' + String(field.source) + ' · ' : '') + labels.defaultLabel + ': ' + String(Array.isArray(field.defaultValue) ? field.defaultValue.join(',') : field.defaultValue)),
+                        ),
+                        field.description ? h('div', { className: 'os-card-sub' }, redactText(String(field.description), 240)) : null,
+                        h('div', { className: 'os-config-controls' },
+                            field.type === 'boolean'
+                                ? h('input', { type: 'checkbox', checked: draftOf(field) === true, disabled: busyKey === field.key, onChange: (event) => setDraft(field.key, Boolean(event && event.target ? event.target.checked : !draftOf(field))) })
+                                : h('input', { type: 'text', className: 'os-config-input', value: String(draftOf(field)), disabled: busyKey === field.key, onChange: (event) => setDraft(field.key, event && event.target ? String(event.target.value) : '') }),
+                            props && typeof props.onSet === 'function' ? h('button', { type: 'button', className: 'os-btn os-btn-mini', disabled: busyKey === field.key, onClick: () => props.onSet(field.key, valueFor(field, draftOf(field))) }, busyKey === field.key ? t('action.working') : labels.save) : null,
+                        ),
+                    ))),
+                ),
+            ),
+        );
+    }
+    function NoticeOverlay(props) {
+        const t = props && props.t ? props.t : ((key) => key);
+        const lib = props && props.toast ? props.toast : null;
+        const Toast = lib && typeof lib.Toast === 'function' ? lib.Toast : null;
+        const items = props && Array.isArray(props.notices) ? props.notices.filter((item) => item && typeof item === 'object') : [];
+        if (Toast === null || items.length === 0) return null;
+        const head = items[0];
+        const text = redactText(localized(head.text, t) || String(head.text || ''), 400);
+        const actions = props && typeof props.onOpen === 'function'
+            ? [{ prefix: localized({ zh: '或', en: 'or' }, t), label: localized({ zh: '查看', en: 'view' }, t), onClick: () => props.onOpen(head) }]
+            : undefined;
+        return h(Toast, {
+            key: String(head.id || 'notice') + ':' + String(props && props.seq !== undefined ? props.seq : 0),
+            text,
+            holdMs: props && typeof props.holdMs === 'number' ? props.holdMs : 6000,
+            ...(actions ? { actions } : {}),
+            onDone: () => { if (props && typeof props.onDone === 'function') props.onDone(head); },
+        });
+    }
+    return { version, css, redactText, localized, CardBoundary, ActionBar, IssuesPanel, ChangelogCard, ConfigCard, NoticeOverlay };
 }
 // END officer-client-shell
     const officerShell = createOfficerShell({ react, h });
@@ -528,6 +614,7 @@ function createOfficerShell(options) {
       'integrations.capability.defend': '注入与密钥防御',
       'integrations.capability.airlock': '安装门禁',
       'integrations.capability.open-source': '开源发布哨兵',
+      'integrations.capability.updater': '插件更新器',
       'integrations.compat.compatible': '兼容',
       'integrations.compat.mismatch': '接口不匹配',
       'integrations.compat.pending': '待就绪',
@@ -545,6 +632,7 @@ function createOfficerShell(options) {
       'integrations.role.defend': '功能：运行时检测并处置提示注入、越狱与密钥泄漏，注册 defend_report 工具与 /defend 命令。',
       'integrations.role.airlock': '功能：安装前扫描、门禁、安全评分与插件页标记；需外部扫描器才能完整生效。\n联动：安全官探测 airlock 服务并读取最近报告，统一展示扫描器就绪/缺失清单与最近扫描结果。',
       'integrations.role.open-source': '功能：判定本地插件仓库类型、逐插件解析开源协议，并执行发布检查、DSH 适配解析与静态安全规则。\n联动：安全官通过 openSourceSentinel 服务或缓存读取仓库、协议、发布与静态发现摘要，并在模型空闲时按 TTL 请求哨兵刷新已安装插件报告。',
+      'integrations.role.updater': '功能：检查并自动安装 DSH 插件更新，支持版本切换、回滚、备份快照与一键兼容修复。\n联动：安全官单向只读其落盘状态（settings/lastrun/history/failures），在联动矩阵与更新代理卡片展示自动任务计划与更新记录；更新后未激活且归因于更新引入的问题会进入待确认决策，可一键回退到上一版本。',
       'integrations.role.unadapted': '功能：未登记适配描述。',
       'integrations.capability.patch': '本地补丁',
       'integrations.maturity.experimental': '实验性联动',
@@ -571,6 +659,9 @@ function createOfficerShell(options) {
       'integrations.data.sentinelNone': '联动数据：暂无开源哨兵缓存或服务数据。',
       'integrations.data.sentinelModeLocal': '发布检查范围：仅本地插件（开发者建议，蓝/紫）',
       'integrations.data.sentinelModeEcosystem': '发布检查范围：全生态扫描（用户警告，黄/红）',
+      'integrations.data.updaterSummary': '联动数据：自动任务 {autoTasks} 个 · 更新记录 {records} 条 · 失败抑制 {failures} 条',
+      'integrations.data.updaterSchedule': '调度：{schedule} · 上次运行：{last}',
+      'integrations.data.updaterNone': '联动数据：未检测到 dsh-aupdate 的落盘状态文件。',
       'inventory.trust.badge': '信任 {risk}',
       'inventory.trust.risk.high': '高危',
       'inventory.trust.risk.medium': '中危',
@@ -786,6 +877,41 @@ function createOfficerShell(options) {
       'updates.result.approvedBuilds': '已批准构建脚本：{names}',
       'updates.result.restore': '回滚恢复：{application}',
       'updates.result.rolledBack': '已自动回退到 {from}',
+      'recovery.title': '更新后保底恢复',
+      'recovery.decisionBadge': '更新后未激活',
+      'recovery.pending': '{name} {from} → {to} 更新后未激活，正在自动回退',
+      'recovery.decision': '更新引入未激活：{name} {from} → {to}',
+      'recovery.approve': '回退到 {from}',
+      'recovery.dismiss': '忽略',
+      'recovery.recovered': '已自动回退 {name} {to} → {from}，恢复可用',
+      'recovery.failed': '自动回退未完成：{name} {to}',
+      'recovery.retry': '重试回退',
+      'config.title': '配置',
+      'config.sub': '本插件配置键与当前生效值；修改后立即生效并写回插件配置。',
+      'updates.dialog.cachedHint': '先显示缓存扫描结果，后台正在重新扫描；可直接勾选并按缓存确认。',
+      'updateAgents.title': '更新代理',
+      'updateAgents.sub': '当前更新代理可切换；展示聚合去重后的更新项与各代理的自动任务信息。只显示，不干预第三方更新器。',
+      'updateAgents.current': '当前',
+      'updateAgents.available': '可用',
+      'updateAgents.unavailable': '未检测到',
+      'updateAgents.pending': '扫描中',
+      'updateAgents.switch': '设为当前',
+      'updateAgents.experimental': '实验性联动',
+      'updateAgents.items': '更新项',
+      'updateAgents.itemsNone': '当前没有可显示的更新项。',
+      'updateAgents.sources': '来源：{agents}',
+      'updateAgents.tasks': '自动任务',
+      'updateAgents.taskEnabled': '已启用',
+      'updateAgents.taskDisabled': '已停用',
+      'updateAgents.taskSchedule': '调度：{schedule}',
+      'updateAgents.taskNext': '下次运行（估计）：{time}',
+      'updateAgents.taskLast': '上次运行：{time}',
+      'updateAgents.taskResult': '上次结果：{status}（检查 {checked} 个，更新 {installed} 个）',
+      'updateAgents.taskExclude': '不更新的包：{list}',
+      'updateAgents.records': '更新记录',
+      'updateAgents.failures': '失败抑制',
+      'updateAgents.noticeSelect': '已切换更新代理：{agent}',
+      'updateAgents.noticeSelectFailed': '切换失败：{message}',
       'footer.updated': '数据时间 {time}',
       'footer.mode': '能力面 · 供应链 · 运行状态',
       'footer.ack': '鸣谢：dsh-xray 0.11.0 [运行态健康思路来源] · dsh-context [前端侧边栏/主面板样式与布局参考]',
@@ -858,6 +984,7 @@ function createOfficerShell(options) {
       'integrations.capability.defend': 'Injection & secret defense',
       'integrations.capability.airlock': 'Install gate',
       'integrations.capability.open-source': 'Open-source sentinel',
+      'integrations.capability.updater': 'Plugin updater',
       'integrations.compat.compatible': 'compatible',
       'integrations.compat.mismatch': 'interface mismatch',
       'integrations.compat.pending': 'pending',
@@ -875,6 +1002,7 @@ function createOfficerShell(options) {
       'integrations.role.defend': 'Function: runtime detection and handling of prompt injection, jailbreak and secret leaks; registers the defend_report tool and /defend command.',
       'integrations.role.airlock': 'Function: pre-install scanning, install gate, security scores and plugin-page badges; external scanners are required for full coverage.\nLinkage: the officer probes the airlock service and reads its latest report to show scanner readiness/missing list and the latest scan result.',
       'integrations.role.open-source': 'Function: detects local plugin repository type, resolves per-plugin licenses, and runs release, DSH adaptation and static safety checks.\nLinkage: the officer reads repository, license, release and static finding summaries from the openSourceSentinel service or cache, and asks the sentinel to refresh installed plugin reports on idle according to the TTL.',
+      'integrations.role.updater': 'Function: checks and auto-installs DSH plugin updates with version switching, rollback, backup snapshots and one-click compatibility repair.\nLinkage: the officer reads its persisted state single direction (settings/lastrun/history/failures) and shows its auto-task schedule and update records in the integration matrix and update-agents card; an update-caused inactive package becomes a pending decision with one-click rollback to the previous version.',
       'integrations.role.unadapted': 'Function: no adapter description registered.',
       'integrations.capability.patch': 'Local patch',
       'integrations.maturity.experimental': 'Experimental linkage',
@@ -901,6 +1029,9 @@ function createOfficerShell(options) {
       'integrations.data.sentinelNone': 'Linked data: no sentinel cache or service data available.',
       'integrations.data.sentinelModeLocal': 'Release scope: local plugins only (developer advice, blue/purple)',
       'integrations.data.sentinelModeEcosystem': 'Release scope: full ecosystem (user warnings, yellow/red)',
+      'integrations.data.updaterSummary': 'Linked data: {autoTasks} auto task(s) · {records} history record(s) · {failures} failure suppression(s)',
+      'integrations.data.updaterSchedule': 'Schedule: {schedule} · last run: {last}',
+      'integrations.data.updaterNone': 'Linked data: dsh-aupdate persisted state files were not found.',
       'inventory.trust.badge': 'trust {risk}',
       'inventory.trust.risk.high': 'high',
       'inventory.trust.risk.medium': 'medium',
@@ -1116,6 +1247,41 @@ function createOfficerShell(options) {
       'updates.result.approvedBuilds': 'Approved build scripts: {names}',
       'updates.result.restore': 'Restore: {application}',
       'updates.result.rolledBack': 'Automatically rolled back to {from}',
+      'recovery.title': 'Fallback recovery after updates',
+      'recovery.decisionBadge': 'inactive after update',
+      'recovery.pending': '{name} {from} → {to} did not activate; rolling back automatically',
+      'recovery.decision': 'Update left {name} {from} → {to} inactive',
+      'recovery.approve': 'Roll back to {from}',
+      'recovery.dismiss': 'Dismiss',
+      'recovery.recovered': 'Automatically rolled back {name} {to} → {from}; usable again',
+      'recovery.failed': 'Automatic rollback did not complete: {name} {to}',
+      'recovery.retry': 'Retry rollback',
+      'config.title': 'Configuration',
+      'config.sub': 'This plugin\'s config keys and effective values; edits apply at once and persist to the plugin config.',
+      'updates.dialog.cachedHint': 'Showing the cached scan first while a fresh scan runs in the background; tick and confirm from the cache right away.',
+      'updateAgents.title': 'Update agents',
+      'updateAgents.sub': 'Switch the current update agent; shows deduped update items and each agent\'s auto-task details. Display only, never controls a third-party updater.',
+      'updateAgents.current': 'current',
+      'updateAgents.available': 'available',
+      'updateAgents.unavailable': 'not detected',
+      'updateAgents.pending': 'scanning',
+      'updateAgents.switch': 'Make current',
+      'updateAgents.experimental': 'experimental linkage',
+      'updateAgents.items': 'Update items',
+      'updateAgents.itemsNone': 'No update items to show right now.',
+      'updateAgents.sources': 'sources: {agents}',
+      'updateAgents.tasks': 'Auto tasks',
+      'updateAgents.taskEnabled': 'enabled',
+      'updateAgents.taskDisabled': 'disabled',
+      'updateAgents.taskSchedule': 'schedule: {schedule}',
+      'updateAgents.taskNext': 'next run (estimate): {time}',
+      'updateAgents.taskLast': 'last run: {time}',
+      'updateAgents.taskResult': 'last result: {status} (checked {checked}, installed {installed})',
+      'updateAgents.taskExclude': 'never-update list: {list}',
+      'updateAgents.records': 'Update history',
+      'updateAgents.failures': 'Failure suppression',
+      'updateAgents.noticeSelect': 'Update agent switched: {agent}',
+      'updateAgents.noticeSelectFailed': 'Switch failed: {message}',
       'footer.updated': 'Data time {time}',
       'footer.mode': 'Capability · supply chain · runtime',
       'footer.ack': 'Acknowledgments: dsh-xray 0.11.0 [source for runtime-health ideas] · dsh-context [reference for sidebar/main-panel frontend styles and layout]',
@@ -1367,6 +1533,15 @@ function createOfficerShell(options) {
         }
         return lines;
       }
+      if (capability === 'updater') {
+        if (data.available) {
+          lines.push(fmt(t('integrations.data.updaterSummary'), { autoTasks: data.autoTasks || 0, records: data.records || 0, failures: data.failures || 0 }));
+          const sched = data.schedule && typeof data.schedule === 'object' ? data.schedule : {};
+          const scheduleText = [String(sched.mode || 'minutes'), sched.dailyAt ? String(sched.dailyAt) : '', sched.everyHours ? String(sched.everyHours) + 'h' : '', sched.everyDays ? String(sched.everyDays) + 'd' : '', sched.intervalMinutes ? String(sched.intervalMinutes) + 'm' : ''].filter(Boolean).join(' ');
+          lines.push(fmt(t('integrations.data.updaterSchedule'), { schedule: scheduleText || '—', last: data.lastRunAt ? String(data.lastRunAt) : '—' }));
+        } else lines.push(t('integrations.data.updaterNone'));
+        return lines;
+      }
       if (capability === 'airlock') {
         if (!data.available && !data.latestReport) lines.push(t('integrations.data.airlockNoReport'));
         else {
@@ -1577,6 +1752,27 @@ function createOfficerShell(options) {
       return h(officerShell.ChangelogCard, { section: state.section, t, defaultOpen: true, labels: { title: t('changelog.title'), sub: t('changelog.sub') } });
     }
 
+    function SecurityOfficerNotices({ t }) {
+      const [state, setState] = react.useState({ notices: [], seq: 0 });
+      const load = react.useCallback(() => fetch('/security-officer/api/notices', { headers: { accept: 'application/json' } })
+        .then(async (response) => { const body = await response.json().catch(() => null); if (response.ok && body && body.ok !== false && Array.isArray(body.pending)) setState((prev) => ({ notices: body.pending, seq: (prev.seq || 0) + 1 })); })
+        .catch(() => {}), []);
+      react.useEffect(() => {
+        load();
+        const timer = setInterval(load, 30000);
+        const onVisible = () => { if (typeof document !== 'undefined' && document.visibilityState === 'visible') load(); };
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+        let source = null;
+        if (typeof EventSource === 'function') { source = new EventSource('/security-officer/api/events'); source.addEventListener('overview', load); }
+        return () => { clearInterval(timer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible); if (source) source.close(); };
+      }, [load]);
+      const ack = react.useCallback((id) => {
+        setState((prev) => ({ notices: (prev.notices || []).filter((item) => item.id !== id), seq: (prev.seq || 0) + 1 }));
+        fetch('/security-officer/api/notices/ack', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ id }) }).catch(() => {});
+      }, []);
+      return h(officerShell.NoticeOverlay, { t, toast: uiPrimitives, notices: state.notices, seq: state.seq, onDone: (item) => { if (item && item.id) ack(item.id); } });
+    }
+
     function SecurityOfficerPanel({ t, rpcCall, host: entryHost, sessionId }) {
       const panelClass = 'so-panel' + (entryHost === 'main' ? ' so-panel-main' : '');
       const [state, setState] = react.useState(() => {
@@ -1599,6 +1795,11 @@ function createOfficerShell(options) {
       const [patchesOpen, setPatchesOpen] = react.useState(false);
       const [updateDialog, setUpdateDialog] = react.useState(null);
       const [updateApplying, setUpdateApplying] = react.useState(false);
+      const [agentBusy, setAgentBusy] = react.useState(null);
+      const [agentNotice, setAgentNotice] = react.useState(null);
+      const [updateAgentsOpen, setUpdateAgentsOpen] = react.useState(false);
+      const [configBusy, setConfigBusy] = react.useState(null);
+      const [configNotice, setConfigNotice] = react.useState(null);
 
       const load = react.useCallback((panelOpen = false) => {
         setState((previous) => (previous.phase === 'ready' ? { ...previous, refreshing: true, error: null } : { phase: 'loading' }));
@@ -1655,7 +1856,7 @@ function createOfficerShell(options) {
         }
         setBusy(action.id);
         setNotice(null);
-        if (action.id === 'full') setUpdateDialog({ scan: null, mechanisms: [], selected: [], error: null, loading: true });
+        if (action.id === 'full') setUpdateDialog({ scan: null, mechanisms: [], selected: [], error: null, loading: true, cached: false });
         try {
           const params = action.id === 'backfill' && typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : (action.id === 'full' ? { preview: true } : {});
           const response = await fetch(action.rpc || '/security-officer/api/action', {
@@ -1675,7 +1876,7 @@ function createOfficerShell(options) {
             const scan = data.scan || null;
             const targets = scan && Array.isArray(scan.bundles) ? scan.bundles.filter((bundle) => bundle && bundle.status === 'update-available' && bundle.latest && typeof bundle.latest.version === 'string') : [];
             const mechanisms = Array.isArray(data.mechanisms) ? data.mechanisms : (body.summary && Array.isArray(body.summary.mechanisms) ? body.summary.mechanisms : []);
-            setUpdateDialog({ scan, mechanisms, selected: targets.map((bundle) => bundle.name), error: null, loading: false });
+            setUpdateDialog({ scan, mechanisms, selected: targets.map((bundle) => bundle.name), error: null, loading: false, cached: data.cached === true });
             return;
           }
           setNotice({ ok: true, action: action.id, summary: body.summary || null });
@@ -1708,7 +1909,7 @@ function createOfficerShell(options) {
           const response = await fetch('/security-officer/api/action', {
             method: 'POST',
             headers: { 'content-type': 'application/json', accept: 'application/json' },
-            body: JSON.stringify({ actionId: 'full', params: { selected } }),
+            body: JSON.stringify({ actionId: 'full', params: { selected, ...(updateDialog.cached === true ? { cached: true } : {}) } }),
           });
           const body = await response.json().catch(() => null);
           if (!response.ok || !body || body.ok === false) {
@@ -2232,6 +2433,143 @@ function createOfficerShell(options) {
           return h('div', { key: 'update-result:' + String(entry.name || index), className: 'so-update-result ' + (ok ? 'ok' : 'err') }, lines.map((line, lineIndex) => h('div', { key: lineIndex }, line)));
         }));
       };
+      const updateAgentsData = data.updateAgents && typeof data.updateAgents === 'object' ? data.updateAgents : null;
+      const updateAgentEvents = updateAgentsData && updateAgentsData.events && typeof updateAgentsData.events === 'object' ? updateAgentsData.events : {};
+      const switchUpdateAgent = async (agentId) => {
+        setAgentBusy(agentId);
+        setAgentNotice(null);
+        try {
+          const response = await fetch('/security-officer/api/action', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ actionId: updateAgentEvents.select || 'update-agent-select', params: { agentId } }),
+          });
+          const body = await response.json().catch(() => null);
+          if (!response.ok || !body) throw new Error((body && body.error) || ('HTTP ' + response.status));
+          if (body.ok === false) throw new Error(body.error || 'action failed');
+          setAgentNotice({ ok: true, agent: agentId });
+          await load();
+        } catch (error) {
+          setAgentNotice({ ok: false, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          setAgentBusy(null);
+        }
+      };
+      const scheduleSummary = (schedule) => {
+        if (!schedule || typeof schedule !== 'object') return '';
+        const mode = String(schedule.mode || 'minutes');
+        if (mode === 'daily') return 'daily ' + String(schedule.dailyAt || '—');
+        if (mode === 'hours') return 'every ' + String(schedule.everyHours) + 'h';
+        if (mode === 'days') return 'every ' + String(schedule.everyDays) + 'd';
+        return 'every ' + String(schedule.intervalMinutes) + 'm';
+      };
+      const linkedAgents = updateAgentsData && Array.isArray(updateAgentsData.agents) ? updateAgentsData.agents.filter((agent) => agent && agent.kind === 'third-party' && agent.available === true) : [];
+      const updateAgentCard = updateAgentsData === null || linkedAgents.length === 0 ? null : (() => {
+        const agents = Array.isArray(updateAgentsData.agents) ? updateAgentsData.agents : [];
+        const items = Array.isArray(updateAgentsData.items) ? updateAgentsData.items : [];
+        const tasks = Array.isArray(updateAgentsData.tasks) ? updateAgentsData.tasks : [];
+        const records = Array.isArray(updateAgentsData.records) ? updateAgentsData.records : [];
+        const failures = Array.isArray(updateAgentsData.failures) ? updateAgentsData.failures : [];
+        const agentLabel = (agent) => officerShell.localized(agent && agent.label, t) || String(agent && agent.id || '');
+        const selectedAgent = agents.find((agent) => agent && agent.selected === true) || null;
+        return h('div', { className: 'so-card so-collapsible' + (updateAgentsOpen ? ' is-open' : '') },
+          h('div', { className: 'so-card-head', style: { marginBottom: 0 } },
+            h('button', { type: 'button', className: 'so-card-toggle', 'aria-expanded': updateAgentsOpen, onClick: () => setUpdateAgentsOpen((value) => !value) },
+              h('span', { className: 'so-group-chevron', 'aria-hidden': 'true' }, h('svg', { viewBox: '0 0 16 16', width: '14', height: '14' }, h('path', { d: 'M4.5 6.25 8 9.75l3.5-3.5', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }))),
+              h('span', { className: 'so-card-title' }, t('updateAgents.title')),
+              h('span', { className: 'so-card-sub' }, selectedAgent ? agentLabel(selectedAgent) : ''),
+            ),
+          ),
+          h('div', { className: 'so-group-body', 'aria-hidden': !updateAgentsOpen },
+          h('div', { className: 'so-group-inner' },
+          h('div', { className: 'so-card-sub', style: { marginBottom: '8px' } }, t('updateAgents.sub')),
+          agentNotice ? h('div', { className: 'so-status ' + (agentNotice.ok ? 'ok' : 'err') }, agentNotice.ok ? fmt(t('updateAgents.noticeSelect'), { agent: String(agentNotice.agent || '') }) : fmt(t('updateAgents.noticeSelectFailed'), { message: agentNotice.error || '' })) : null,
+          h('div', { className: 'so-list' }, agents.map((agent) => {
+            const available = agent.available === true;
+            return h('div', { className: 'so-int so-int-node', key: 'update-agent:' + String(agent.id) },
+              h('span', { className: 'so-dot ' + (agent.selected === true ? (available ? 'ok' : 'warn') : 'off') }),
+              h('span', { className: 'so-int-name' }, agentLabel(agent)),
+              agent.version ? h('span', { className: 'so-int-meta' }, String(agent.version)) : null,
+              agent.selected === true ? h('span', { className: 'so-int-state on' }, t('updateAgents.current')) : null,
+              agent.maturity === 'experimental' ? h('span', { className: 'so-int-state find' }, t('updateAgents.experimental')) : null,
+              h('span', { className: 'so-int-state ' + (available ? 'on' : 'off') }, available ? t('updateAgents.available') : (agent.pending === true ? t('updateAgents.pending') : t('updateAgents.unavailable'))),
+              agent.selected === true ? null : h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: agentBusy !== null, onClick: () => switchUpdateAgent(String(agent.id)) }, agentBusy === agent.id ? t('status.refreshing') : t('updateAgents.switch')),
+              h('div', { className: 'so-int-desc' }, officerShell.localized(agent.description, t) || ''),
+              agent.error ? h('div', { className: 'so-int-desc' }, String(agent.error)) : null,
+            );
+          })),
+          h('div', { style: { marginTop: '10px' } },
+            h('div', { className: 'so-card-sub', style: { marginBottom: '6px' } }, t('updateAgents.items') + ' (' + items.length + ')'),
+            items.length === 0
+              ? h('div', { className: 'so-empty' }, t('updateAgents.itemsNone'))
+              : h('div', { className: 'so-list' }, items.map((item) => h('div', { className: 'so-int', key: 'update-agent-item:' + String(item.key) },
+                  h('span', { className: 'so-int-name' }, String(item.name)),
+                  h('span', { className: 'so-int-meta' }, String(item.from === null || item.from === undefined ? '—' : item.from) + ' → ' + String(item.to === null || item.to === undefined ? '—' : item.to)),
+                  h('span', { className: 'so-int-state find' }, String(item.status || '')),
+                  h('span', { className: 'so-int-state' }, fmt(t('updateAgents.sources'), { agents: (Array.isArray(item.agents) ? item.agents : []).join(', ') })),
+                ))),
+          ),
+          tasks.length === 0 ? null : h('div', { style: { marginTop: '10px' } },
+            h('div', { className: 'so-card-sub', style: { marginBottom: '6px' } }, t('updateAgents.tasks') + ' (' + tasks.length + ')'),
+            h('div', { className: 'so-list' }, tasks.map((task) => {
+              const lastResult = task.lastResult && typeof task.lastResult === 'object' ? task.lastResult : null;
+              const exclude = task.details && Array.isArray(task.details.exclude) ? task.details.exclude : [];
+              return h('div', { className: 'so-int so-int-node', key: 'update-agent-task:' + String(task.key) },
+                h('span', { className: 'so-dot ' + (task.enabled === false ? 'off' : 'ok') }),
+                h('span', { className: 'so-int-name' }, officerShell.localized(task.title, t) || String(task.taskId)),
+                h('span', { className: 'so-int-state ' + (task.enabled === false ? 'off' : 'on') }, task.enabled === false ? t('updateAgents.taskDisabled') : t('updateAgents.taskEnabled')),
+                h('div', { className: 'so-int-desc' }, fmt(t('updateAgents.taskSchedule'), { schedule: scheduleSummary(task.schedule) })),
+                task.nextRunAt ? h('div', { className: 'so-int-desc' }, fmt(t('updateAgents.taskNext'), { time: String(task.nextRunAt) })) : null,
+                task.lastRunAt ? h('div', { className: 'so-int-desc' }, fmt(t('updateAgents.taskLast'), { time: String(task.lastRunAt) })) : null,
+                lastResult ? h('div', { className: 'so-int-desc' }, fmt(t('updateAgents.taskResult'), { status: String(lastResult.status || '—'), checked: Number(lastResult.checked) || 0, installed: Array.isArray(lastResult.installed) ? lastResult.installed.length : 0 })) : null,
+                exclude.length > 0 ? h('div', { className: 'so-int-desc' }, fmt(t('updateAgents.taskExclude'), { list: exclude.join(', ') })) : null,
+              );
+            })),
+          ),
+          records.length === 0 ? null : h('div', { style: { marginTop: '10px' } },
+            h('div', { className: 'so-card-sub', style: { marginBottom: '6px' } }, t('updateAgents.records') + ' (' + records.length + ')'),
+            h('div', { className: 'so-list' }, records.slice(0, 10).map((record, index) => h('div', { className: 'so-int', key: 'update-agent-record:' + index },
+              h('span', { className: 'so-int-name' }, String(record.name)),
+              h('span', { className: 'so-int-meta' }, String(record.from || '—') + ' → ' + String(record.to || '—')),
+              h('span', { className: 'so-int-state find' }, String(record.status || '')),
+              h('span', { className: 'so-int-meta' }, String(record.at || '')),
+              h('span', { className: 'so-int-state' }, String(record.agent || '')),
+            ))),
+          ),
+          failures.length === 0 ? null : h('div', { style: { marginTop: '10px' } },
+            h('div', { className: 'so-card-sub', style: { marginBottom: '6px' } }, t('updateAgents.failures') + ' (' + failures.length + ')'),
+            h('div', { className: 'so-list' }, failures.map((failure) => h('div', { className: 'so-int', key: 'update-agent-failure:' + String(failure.key) },
+              h('span', { className: 'so-int-name' }, String(failure.name || failure.key)),
+              failure.version ? h('span', { className: 'so-int-meta' }, String(failure.version)) : null,
+              h('span', { className: 'so-int-meta' }, String(failure.at || '')),
+              h('span', { className: 'so-int-state' }, String(failure.agent || '')),
+            ))),
+          ),
+          ),
+          ),
+        );
+      })();
+      const configFields = Array.isArray(data.config) ? data.config : [];
+      const setConfigValue = async (key, value) => {
+        setConfigBusy(key);
+        setConfigNotice(null);
+        try {
+          const response = await fetch('/security-officer/api/config', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ key, value }),
+          });
+          const body = await response.json().catch(() => null);
+          if (!response.ok || !body || body.ok !== true) throw new Error((body && body.error) || ('HTTP ' + response.status));
+          setConfigNotice({ ok: true, key });
+          await load();
+        } catch (error) {
+          setConfigNotice({ ok: false, key, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          setConfigBusy(null);
+        }
+      };
+      const configCard = configFields.length === 0 ? null : h(officerShell.ConfigCard, { t, fields: configFields, busyKey: configBusy, notice: configNotice, onSet: setConfigValue, labels: { title: t('config.title'), sub: t('config.sub') } });
       const last = data.lastUpdate;
       const updateCard = h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('updates.title')), h('span', { className: 'so-card-sub' }, last ? last.capturedAt : '')),
@@ -2269,6 +2607,7 @@ function createOfficerShell(options) {
             h('button', { type: 'button', className: 'so-btn so-btn-mini', disabled: updateApplying, onClick: closeUpdateDialog }, t('updates.dialog.cancel')),
           ),
           h('div', { className: 'so-card-sub' }, t('updates.dialog.sub')),
+          updateDialog.cached === true ? h('div', { className: 'so-status' }, t('updates.dialog.cachedHint')) : null,
           updateDialog.loading
             ? h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('updates.dialog.loading'))
             : h('div', { className: 'so-update-dialog-body' },
@@ -2357,11 +2696,18 @@ function createOfficerShell(options) {
           ),
         ),
       );
-      const decisionsCard = decisions.length === 0 ? null : h('div', { className: 'so-card' },
+      const recoveryAction = async (actionId, name) => {
+        try {
+          await fetch('/security-officer/api/action', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ actionId, params: { name } }) });
+        } catch { /* ignore */ }
+        await load();
+      };
+      const recoveryDecisions = data.recovery && Array.isArray(data.recovery.decisions) ? data.recovery.decisions : [];
+      const decisionsCard = decisions.length === 0 && recoveryDecisions.length === 0 ? null : h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('decisions.title')), h('span', { className: 'so-card-sub' }, t('decisions.sub'))),
         airlockFallback,
         decisionNotice ? h('div', { className: 'so-status ' + (decisionNotice.ok ? 'ok' : 'err') }, fmt(t(decisionNotice.ok ? decisionDoneKey(decisionNotice.actionId) : 'decisions.actionFailed'), { name: decisionNotice.name, message: decisionNotice.error || '' })) : null,
-        h('div', { className: 'so-list' }, decisions.map((item) => {
+        h('div', { className: 'so-list' }, [...decisions.map((item) => {
           const version = item.version || '—';
           const reasons = Array.isArray(item.reasons) && item.reasons.length > 0 ? fmt(t('decisions.reason'), { reason: item.reasons.join(' / ') }) : '';
           return h('div', { className: 'so-int so-int-node', key: (item.provider || 'provider') + ':' + item.packageName },
@@ -2373,7 +2719,17 @@ function createOfficerShell(options) {
             h('div', { className: 'so-int-desc' }, (reasons ? reasons + '\n' : '') + t('decisions.confirm')),
             renderDecisionActions(item),
           );
-        })),
+        }), ...recoveryDecisions.map((decision) => h('div', { className: 'so-int so-int-node', key: 'recovery-decision:' + String(decision.key) },
+          h('span', { className: 'so-dot err' }),
+          h('span', { className: 'so-int-name' }, String(decision.name)),
+          h('span', { className: 'so-int-meta' }, String(decision.from || '—') + ' → ' + String(decision.to || '—')),
+          h('span', { className: 'so-int-state find' }, t('recovery.decisionBadge')),
+          h('div', { className: 'so-int-desc' }, fmt(t('recovery.decision'), { name: String(decision.name), from: String(decision.from), to: String(decision.to) })),
+          h('div', { className: 'so-decision-actions' },
+            h('button', { type: 'button', className: 'so-btn so-btn-mini so-btn-primary', onClick: () => recoveryAction('recover', String(decision.name)) }, fmt(t('recovery.approve'), { from: String(decision.from) })),
+            h('button', { type: 'button', className: 'so-btn so-btn-mini', onClick: () => recoveryAction('recover-dismiss', String(decision.name)) }, t('recovery.dismiss')),
+          ),
+        ))])
       );
 
       const patchInfo = data.checks && data.checks.patches ? data.checks.patches : null;
@@ -2535,6 +2891,7 @@ function createOfficerShell(options) {
         h('div', { className: 'so-main' }, safeCard('pulse', t('pulse.title'), pulseCard), safeCard('changelog', t('changelog.title'), h(PluginChangelogCard, { t, section: data.changelog }))),
         h('div', { className: 'so-main' }, safeCard('runtime', t('runtime.title'), runtimeCard), safeCard('host', t('host.title'), hostCard)),
         safeCard('decisions', t('decisions.title'), decisionsCard),
+        safeCard('update-agents', t('updateAgents.title'), updateAgentCard),
         safeCard('anomalies', t('anomalies.title'), anomaliesCard),
         safeCard('issues', t('issues.title'), issuesCard),
         safeCard('release', t('release.title'), h(ReleaseNotesCard, { t })),
@@ -2542,6 +2899,7 @@ function createOfficerShell(options) {
         safeCard('local-check', t('localCheck.title'), localCheckCard),
         h('div', { className: 'so-main' }, safeCard('findings', t('findings.title'), findingsCard), h('div', { className: 'so-side' }, safeCard('integration', { zh: '集成联动', en: 'Integrations' }, integrationCard), safeCard('suggested', { zh: '建议安装', en: 'Suggested installs' }, suggestedCard), safeCard('updates', t('updates.title'), updateCard))),
         safeCard('patches', t('patches.title'), patchesCard),
+        safeCard('config', t('config.title'), configCard),
         h('div', { className: 'so-ack' }, t('footer.ack')),
         h('div', { className: 'so-footer' },
           h('span', { className: 'so-card-sub' }, t('footer.mode')),
@@ -2588,6 +2946,12 @@ function createOfficerShell(options) {
         label: () => t('view.label'),
         locale: NS,
       }, SidebarIcon));
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay',
+        id: 'security-officer-notices',
+        order: 70,
+        locale: NS,
+      }, (props) => SecurityOfficerNotices({ ...(props || {}), t: (props && props.t) || t })));
     }
     exports.apply = apply;
     exports.inject = inject;

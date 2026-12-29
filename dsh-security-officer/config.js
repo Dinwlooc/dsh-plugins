@@ -1,10 +1,16 @@
 // Security-officer configuration: defaults, validation and storage delegate to the inlined officer-kit config kernel.
 import { createConfigStore, resolveHomeDir, configFileFor, readJsonFile, writeAtomicJson } from './lib/officer-kit/index.js';
 import { MESSAGES } from './messages.js';
+import { DEFAULT_UPDATE_AGENT, UPDATE_AGENT_IDS, isUpdateAgentId } from './update-agents/index.js';
 
 export const DEFAULTS = Object.freeze({
     enabled: true,
     patchesEnabled: true,
+    updateAgent: DEFAULT_UPDATE_AGENT,
+    recoveryEnabled: true,
+    recoveryWindowHours: 24,
+    recoveryAutoApprove: false,
+    recoveryRemindMinutes: 30,
     profile: '',
     updateCheckTtlSeconds: 1800,
     sentinelRefreshOnIdle: true,
@@ -19,12 +25,18 @@ export const DEFAULTS = Object.freeze({
         'dsh-plugin-airlock',
         '@toryn899/dsh-plugin-trust',
         '@dinwlooc/dsh-open-source-sentinel',
+        'dsh-aupdate',
     ]),
 });
 export const CONFIG_KEYS = Object.freeze(Object.keys(DEFAULTS));
 export const SETTINGS_FIELDS = Object.freeze([
     { key: 'enabled', type: 'boolean', description: 'Master switch for security-officer tools. When false, checks return a disabled result.' },
     { key: 'patchesEnabled', type: 'boolean', description: 'Enable the declarative local patch channel. Individual patches remain disabled until explicitly enabled with their matching sha256.' },
+    { key: 'updateAgent', type: 'string', enum: [...UPDATE_AGENT_IDS], description: 'Which update agent the officer presents as selected: host uses the built-in host pluginManager path; aupdate is a single-direction read-only adapter for the third-party dsh-aupdate updater. The kernel still aggregates every available agent and dedupes items, display only.' },
+    { key: 'recoveryEnabled', type: 'boolean', description: 'Safety net after automatic updates: offer a pending recovery decision (one-click rollback to the previous version) when a plugin installed by a linked updater is still enabled but its own runtime entry failed with a concrete error. Packages held off by a switch, gatekeeper (e.g. review-after-update) or the host version gate are never treated as update failures.' },
+    { key: 'recoveryWindowHours', type: 'integer', min: 1, max: 168, description: 'Only automatic-update records younger than this many hours are considered for a recovery decision.' },
+    { key: 'recoveryAutoApprove', type: 'boolean', description: 'Fully automatic mode: approve the same recovery decisions automatically (same rollback path and record as a manual approval) instead of waiting for the operator.' },
+    { key: 'recoveryRemindMinutes', type: 'integer', min: 0, max: 1440, description: 'Minutes before a pending recovery decision reminder pops again after dismissal; 0 pops it once only.' },
     { key: 'profile', type: 'string', description: 'Profile name to inspect when DSH_PROFILE_DIR and DSH_PROFILE are unset.' },
     { key: 'updateCheckTtlSeconds', type: 'integer', min: 0, max: 86400, description: 'Automatic version-check switch: >0 enables event-driven checks on first read and host plugin changes; 0 disables automatic checks.' },
     { key: 'sentinelRefreshOnIdle', type: 'boolean', description: 'Allow the linked open-source sentinel service to be refreshed when the agent becomes idle.' },
@@ -81,6 +93,20 @@ export function validateField(key, value) {
             return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
         case 'patchesEnabled':
             return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
+        case 'updateAgent':
+            return isUpdateAgentId(value) ? { ok: true, value } : { ok: false, error: 'expected one of: ' + UPDATE_AGENT_IDS.join(', ') };
+        case 'recoveryEnabled':
+            return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
+        case 'recoveryWindowHours': {
+            const v = clampInt(value, 1, 168);
+            return v === undefined ? { ok: false, error: 'expected integer between 1 and 168' } : { ok: true, value: v };
+        }
+        case 'recoveryAutoApprove':
+            return typeof value === 'boolean' ? { ok: true, value } : { ok: false, error: 'expected boolean' };
+        case 'recoveryRemindMinutes': {
+            const v = clampInt(value, 0, 1440);
+            return v === undefined ? { ok: false, error: 'expected integer between 0 and 1440' } : { ok: true, value: v };
+        }
         case 'profile': {
             if (typeof value !== 'string') return { ok: false, error: 'expected string' };
             return { ok: true, value: value.trim() };

@@ -3,6 +3,113 @@
   "plugin": "@dinwlooc/dsh-security-officer",
   "entries": [
     {
+      "version": "0.6.1",
+      "date": "2026-12-30",
+      "title": {
+        "zh": "联动矩阵中 dsh-aupdate 的译文修正",
+        "en": "Corrected dsh-aupdate copy in the integration matrix"
+      },
+      "summary": {
+        "zh": "修正联动矩阵中 dsh-aupdate 行的能力标签、角色描述与联动数据文案，使能力标签与其它适配条目保持同类写法（括号内插件名移除）。功能与 0.6.0 一致。",
+        "en": "Corrected the capability label, role description and linked-data copy for the dsh-aupdate row in the integration matrix so the capability label matches the other adapters' wording (the plugin name in parentheses is removed). Features are identical to 0.6.0."
+      },
+      "changes": [
+        {
+          "kind": "fix",
+          "text": {
+            "zh": "联动矩阵 dsh-aupdate 行：能力标签改为「插件更新器 / Plugin updater」，补角色描述与联动数据（自动任务、调度、上次运行、更新记录、失败抑制）中英译文。",
+            "en": "Integration matrix dsh-aupdate row: the capability label is now 插件更新器 / Plugin updater, with role description and linked-data (auto tasks, schedule, last run, history, failure suppression) copy in both languages."
+          }
+        }
+      ]
+    },
+    {
+      "version": "0.6.0",
+      "date": "2026-12-30",
+      "title": {
+        "zh": "可切换更新代理、宿主弹窗提醒、配置卡片与缓存优先全面更新",
+        "en": "Switchable update agents, host toast notices, config card and cached-first full update"
+      },
+      "summary": {
+        "zh": "安全官新增更新代理切换：默认宿主插件管理器，可切换为第三方更新系统 dsh-aupdate 的只读适配；内核定义统一数据接口与交互事件，聚合所有可用代理的更新项并去重呈现，同时显示第三方自动更新计划的各项信息（只显示，不干预）。 安全官通过宿主前端 Toast 弹窗提醒新决策与新异常（挂在宿主 shell.overlay 插槽，不在安全官界面时也会弹出）；面板新增默认折叠的配置卡片；全面安全更新先用缓存扫描结果展示并允许按缓存确认，同时后台刷新。",
+        "en": "Security Officer adds a switchable update agent: defaults to the host plugin manager, can switch to a read-only adapter for the third-party updater dsh-aupdate. The kernel defines one data interface and interaction events, aggregates and dedupes update items from every available agent, and shows the third-party auto-update plan details (display only, no intervention). Security Officer raises new-decision and new-anomaly notices through the host frontend Toast (mounted on the host shell.overlay slot, so they pop even outside the officer panel); the panel gains a collapsed config card; the full update dialog shows the cached scan first, lets the operator confirm from cache, and refreshes in the background."
+      },
+      "changes": [
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "升级后保底恢复（归因决策）：仅当联动更新器（dsh-aupdate）更新过的插件仍处于启用、且其自身运行条目确有 FAILED/具体错误时，才视为更新引入的问题（用户开关停用、airlock 等门阀拦截、宿主 incompatibility 版本门禁都不算）；默认生成「待决策」条目（一次点击经宿主 pluginManager 回退到更新记录里的上一版本并复核运行态），决策进入 overview、读模型 security.recovery 段与宿主 Toast 提醒；回退结果写入 $DSH_HOME/security-officer/recovery.json，失败保留诊断与重试/忽略动作；recoveryEnabled 默认开、recoveryWindowHours 默认 24 小时；新增 recoveryAutoApprove（默认 false）开启即全自动审批同一条决策（同一回退路径与记录）。",
+            "en": "Fallback recovery after updates (attribution-based decision): a linked updater's (dsh-aupdate) recently updated package counts as an update-caused failure only when the package is still enabled and its own runtime entry actually failed (FAILED/concrete error) — packages disabled by the operator switch, held by a gatekeeper (e.g. airlock review-after-update) or rejected on the host version gate are excluded. The officer creates a pending decision (one click rolls back through the host pluginManager to the previous version in the updater history and re-verifies runtime health), surfaced in overview, the security.recovery read-model section and host toasts; outcomes persist in $DSH_HOME/security-officer/recovery.json with retry/dismiss on failure. recoveryEnabled defaults on, recoveryWindowHours defaults to 24h, and recoveryAutoApprove (default false) auto-approves the same decision (same rollback path and record)."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "experimental",
+          "text": {
+            "zh": "dsh-aupdate 写入联动矩阵（experimental，capability=updater，collector 只读其落盘文件）：默认 watchedPlugins 含 dsh-aupdate，矩阵行带实验性徽标并展示其自动任务调度与计划摘要，与更新代理卡片共用同一份只读适配数据。",
+            "en": "dsh-aupdate is now listed in the integration matrix (experimental, capability=updater, collector reads its persisted files only): the default watchedPlugins includes dsh-aupdate, the matrix row carries the experimental badge and shows its auto-task schedule and plan summary, sharing the same read-only adapter data as the update agents card."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增 notice 队列与路由：GET /security-officer/api/notices 返回尚未确认的新决策、新异常与可更新项（首轮建立静默基线，已见 id 存于 $DSH_HOME/security-officer/notices.json），POST /security-officer/api/notices/ack 标记已读；客户端在宿主 shell.overlay 插槽挂载宿主 Toast 组件，轮询与 SSE 触发，后台也可弹出提醒。",
+            "en": "Added the notice queue and routes: GET /security-officer/api/notices returns unacknowledged new decisions, anomalies and update candidates (first run records a silent baseline; seen ids live in $DSH_HOME/security-officer/notices.json); POST /security-officer/api/notices/ack acknowledges one; the client registers the host Toast on the host shell.overlay slot and reacts to polling and SSE, so notices pop even in the background."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "集成平台共享壳新增 ConfigCard（默认折叠、可编辑并保存）与 NoticeOverlay（宿主 Toast 队列包装）；安全官面板在“本地补丁”下方展示配置卡片，经 POST /security-officer/api/config 写回配置并即时生效。",
+            "en": "Added ConfigCard (collapsed by default, editable and savable) and NoticeOverlay (host Toast queue wrapper) to the shared officer shell; the Security Officer panel renders the config card below Local patches and persists edits through POST /security-officer/api/config."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "全面安全更新缓存优先：预览优先返回已缓存扫描结果并标记 cached，同时后台强制重扫；确认可携带 cached:true 按缓存扫描应用，runSecurityUpdate 接受预置 scan。",
+            "en": "Cached-first full update: the preview returns the cached scan first with cached: true while forcing a background rescan; confirmation may pass cached: true to apply from the cached scan, and runSecurityUpdate accepts a preset scan."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增配置键 updateAgent（默认 host，可选 aupdate，非法值校验拒绝）：选择安全官以哪一方为当前更新代理；内核仍聚合所有可用代理并去重。",
+            "en": "Added the updateAgent config key (default host, optional aupdate, invalid values rejected): selects which update agent is current; the kernel still aggregates and dedupes every available agent."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增更新代理内核 update-agents/：数据接口 update-agent@1（代理元信息、autoTasks、plans、records、failures、issues）与聚合接口 update-agents@1（按 name@to 去重、合并来源、选定者置顶）；交互事件 update-agent-select 与 update-agent-refresh 经 POST /security-officer/api/action 接收并广播。",
+            "en": "Added the update-agent kernel under update-agents/: data interface update-agent@1 (agent metadata, autoTasks, plans, records, failures, issues) and aggregate update-agents@1 (dedupe by name@to, merge sources, selected agent first); interaction events update-agent-select and update-agent-refresh are accepted through POST /security-officer/api/action and broadcast."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "新增适配器：宿主代理复用已缓存扫描结果；dsh-aupdate 代理单向只读其落盘的 settings/lastrun/history/failures 文件，显示自动更新计划、上次结果、更新记录、失败表与下次运行估算，不写回、不下命令。",
+            "en": "Added adapters: the host agent reuses the cached scan result; the dsh-aupdate agent reads its persisted settings/lastrun/history/failures files single-direction only, showing the auto-update plan, last result, history, failure table and next-run estimate, without writing back or issuing commands."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "面板新增「更新代理」卡片与读模型 security.updateAgents 段：卡片位于异常工况卡片上方，仅在存在可用的第三方联动更新代理时出现，默认折叠；代理选择器可切换当前代理，统一列出聚合去重后的更新项及其来源、自动任务与计划信息。",
+            "en": "Added an Update agents card and the security.updateAgents read-model section in the panel: the card sits above the anomalies card, appears only when an available linked third-party update agent exists, and is collapsed by default; an agent selector switches the current agent and lists deduped update items with sources, auto tasks and plan details."
+          }
+        },
+        {
+          "kind": "compatibility",
+          "action": "added",
+          "text": {
+            "zh": "新增联动 dsh-aupdate（experimental）：单向只读 dsh-aupdate 1.1.0 的落盘格式，不依赖其运行中服务。",
+            "en": "Added dsh-aupdate linkage (experimental): reads dsh-aupdate 1.1.0 persisted files single direction, no dependency on its running service."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.5.2",
       "date": "2026-12-29",
       "title": {

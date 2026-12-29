@@ -20,15 +20,21 @@ import {
     enableOfficerPatch,
     disableOfficerPatch,
     rollbackOfficerPatch,
+    resolveHomeDir,
 } from './lib/officer-kit/index.js';
 import { hostUnavailableIssue, officerErrorIssue, mergeIssues } from './issues.js';
 import { MESSAGES } from './messages.js';
 import { ackUpdateFailure as ackUpdateFailureRecord } from './update-failures.js';
+import { collectUpdateAgents, isUpdateAgentId, UPDATE_AGENT_EVENTS, UPDATE_AGENT_IDS } from './update-agents/index.js';
+import { describeFields } from './config.js';
+import { evaluateNotices, ackNotice as ackNoticeRecord } from './notices.js';
+import { findRecoveryDecisions, recoverUpdate, recordRecovery, readRecoveryRecords, summarizeRecovery, dismissRecovery } from './recovery.js';
+import { collectAupdateSnapshot } from './update-agents/aupdate.js';
 
 export const OFFICER_ID = 'security-officer';
 export const OFFICER_PACKAGE_NAME = '@dinwlooc/dsh-security-officer';
 const CHANGELOG_FILE = new URL('./changelog.json', import.meta.url);
-export const OFFICER_VERSION = '0.5.2';
+export const OFFICER_VERSION = '0.6.1';
 export const OFFICER_DISPLAY_NAME = 'Security Officer';
 export const OFFICER_CAPABILITIES = Object.freeze([
     'security.checks',
@@ -38,6 +44,7 @@ export const OFFICER_CAPABILITIES = Object.freeze([
     'security.risks',
     'officer.changelog',
     'officer.patches',
+    'security.updateAgents',
 ]);
 
 function jsonSafe(value) {
@@ -100,6 +107,7 @@ function buildReadModel(current) {
     const allIssues = mergeIssues(Array.isArray(current.issues) ? current.issues : [], changelog.issues);
     const hostIssues = allIssues.filter((item) => item.layer === 'host');
     const integrationIssues = allIssues.filter((item) => item.code === 'E_INTEGRATION_MISMATCH' || item.code === 'E_INTEGRATION_ANOMALY' || item.code === 'E_INTEGRATION_CLI_MISSING');
+    const updateAgentIssues = Array.isArray(current.updateAgents && current.updateAgents.issues) ? current.updateAgents.issues : [];
     const observedAt = typeof checks.capturedAt === 'string' ? checks.capturedAt : current.capturedAt;
     const source = 'security-officer';
     const patchSection = checks.patchSection && typeof checks.patchSection === 'object'
@@ -147,6 +155,26 @@ function buildReadModel(current) {
             data: checks.risk || null,
             summary: checks.risk ? { total: checks.risk.total, low: checks.risk.low ? checks.risk.low.score : 0, high: checks.risk.high ? checks.risk.high.score : 0 } : null,
             issues: [],
+        }),
+        'security.recovery': createSection({
+            schema: 'dsh-security-officer/security.recovery@1',
+            status: current.recovery && current.recovery.failed > 0 ? 'degraded' : 'ok',
+            observedAt,
+            stale: false,
+            source,
+            data: current.recovery || null,
+            summary: current.recovery ? { total: current.recovery.total, recovered: current.recovery.recovered, failed: current.recovery.failed, decisions: Array.isArray(current.recovery.decisions) ? current.recovery.decisions.length : 0, autoApprove: current.recovery.autoApprove === true } : null,
+            issues: [],
+        }),
+        'security.updateAgents': createSection({
+            schema: 'dsh-security-officer/security.updateAgents@1',
+            status: updateAgentIssues.length === 0 ? 'ok' : 'degraded',
+            observedAt,
+            stale: false,
+            source,
+            data: current.updateAgents || null,
+            summary: current.updateAgents && current.updateAgents.summary ? { ...current.updateAgents.summary } : null,
+            issues: updateAgentIssues,
         }),
         'officer.changelog': changelog.section,
         'officer.patches': patchSection,
@@ -199,9 +227,10 @@ export function createDashboardActions({ state, getPluginManager, getPluginMarke
         if (scanState) scanState.checkedAt = 0;
         broadcast();
     }
-    function kickVersionScan(manager) {
+    function kickVersionScan(manager, force = false) {
         const ttl = Number(state.config.updateCheckTtlSeconds);
         if (!scanState || !(ttl > 0) || !manager || typeof manager.listBundles !== 'function' || typeof manager.listVersions !== 'function') return;
+        if (force) scanState.checkedAt = 0;
         if (scanState.pending) return;
         if (scanState.scan && scanState.checkedAt) return;
         scanState.pending = (async () => {
@@ -220,6 +249,44 @@ export function createDashboardActions({ state, getPluginManager, getPluginMarke
             }
         })();
     }
+    let recoveryInflight = null;
+    function recoveryDecisions(checks, env) {
+        try {
+            const bundles = Array.isArray(checks.inventory) ? checks.inventory : [];
+            const snapshot = collectAupdateSnapshot({ env, home: resolveHomeDir(env), bundles, capturedAt: new Date().toISOString() });
+            return findRecoveryDecisions({ records: Array.isArray(snapshot.records) ? snapshot.records : [], runtime: checks.runtime || null, bundles, env, now: new Date(), windowHours: Number(state.config.recoveryWindowHours) || 24 });
+        } catch { return []; }
+    }
+    function recoveryPayload(checks, env) {
+        const enabled = state.config.recoveryEnabled !== false;
+        const decisions = enabled ? recoveryDecisions(checks, env) : [];
+        const installed = new Map();
+        for (const bundle of Array.isArray(checks.inventory) ? checks.inventory : []) {
+            if (bundle && typeof bundle.name === 'string' && bundle.name !== '') installed.set(bundle.name, typeof bundle.version === 'string' ? bundle.version : null);
+        }
+        const allRecords = readRecoveryRecords(env).slice(-10);
+        const records = allRecords.filter((record) => {
+            if (!record || typeof record !== 'object') return false;
+            if (record.action === 'dismissed' || record.dismissed === true) return false;
+            const current = installed.has(record.name) ? installed.get(record.name) : undefined;
+            return record.ok === true ? current === record.from : current === record.to;
+        });
+        return { schema: 'dsh-security-officer/recovery@1', enabled, autoApprove: state.config.recoveryAutoApprove === true, windowHours: Number(state.config.recoveryWindowHours) || 24, decisions, ...summarizeRecovery(records), records };
+    }
+    function kickRecovery(manager, decisions) {
+        if (state.config.recoveryEnabled === false || state.config.recoveryAutoApprove !== true) return;
+        if (!manager || !Array.isArray(decisions) || decisions.length === 0 || recoveryInflight) return;
+        const env = resolveEnv();
+        recoveryInflight = (async () => {
+            try {
+                for (const decision of decisions) {
+                    const entry = await recoverUpdate({ pluginManager: manager, target: decision, now: new Date(), runtimeProvider });
+                    recordRecovery(entry, env);
+                }
+            } catch { /* recovery must never break the overview */ }
+            finally { recoveryInflight = null; broadcast(); }
+        })();
+    }
     async function overview() {
         const manager = getPluginManager();
         // Version lookup is remote and slow; never block the cached/local overview on it.
@@ -228,11 +295,28 @@ export function createDashboardActions({ state, getPluginManager, getPluginMarke
         const capturedAt = new Date().toISOString();
         const actions = buildDashboardActions({ manager, capturedAt, checks, config: state.config });
         const issues = mergeIssues(checks.issues);
+        const env = resolveEnv();
+        const updateAgents = await collectUpdateAgents({
+            selected: state.config.updateAgent,
+            pluginManager: manager,
+            pluginMarket: typeof getPluginMarket === 'function' ? getPluginMarket() : undefined,
+            env,
+            home: resolveHomeDir(env),
+            hostScan: scanState ? scanState.scan : null,
+            hostScanPending: Boolean(scanState && scanState.pending),
+            bundles: Array.isArray(checks.inventory) ? checks.inventory : [],
+            capturedAt,
+        });
+        const recovery = recoveryPayload(checks, env);
+        kickRecovery(manager, recovery.decisions);
         return {
             ok: checks.ok,
             schema: 'dsh-security-officer/overview@1',
             capturedAt,
             checks,
+            config: describeFields(state),
+            recovery,
+            updateAgents,
             changelog: readPluginChangelog().section,
             issues,
             issueSummary: summaryOfIssues(issues),
@@ -269,7 +353,15 @@ export function createDashboardActions({ state, getPluginManager, getPluginMarke
                 options.selected = params.selected.slice();
             }
         }
-        const result = await runSecurityUpdate({ action, pluginManager: getPluginManager(), pluginMarket: typeof getPluginMarket === 'function' ? getPluginMarket() : undefined, config: state.config, env: resolveEnv(), runtimeProvider, scanState, serviceProbe, ...options });
+        const cachedScan = scanState && scanState.scan && scanState.scan.ok === true ? scanState.scan : null;
+        let presetScan = null;
+        if (action === 'full' && options.preview === true && cachedScan) {
+            presetScan = cachedScan;
+            kickVersionScan(getPluginManager(), true);
+        } else if (params && params.cached === true && (action === 'full' || action === 'update') && cachedScan) {
+            presetScan = cachedScan;
+        }
+        const result = await runSecurityUpdate({ action, pluginManager: getPluginManager(), pluginMarket: typeof getPluginMarket === 'function' ? getPluginMarket() : undefined, config: state.config, env: resolveEnv(), runtimeProvider, scanState, serviceProbe, ...options, ...(presetScan ? { scan: presetScan } : {}) });
         if ((action === 'scan' || action === 'update' || action === 'full') && result.preview !== true) {
             lastUpdate = {
                 action,
@@ -428,7 +520,77 @@ export function createDashboardActions({ state, getPluginManager, getPluginMarke
         broadcast();
         return { ok: true, failureId: id, removed };
     }
-    return { refreshSentinelForPanel, waitForPanelSentinel, overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, exemptInstall, ackUpdateFailure, attachEventClient, closeEventClients, invalidate, broadcast };
+    function dismissRecoveryNow(name) {
+        const targetName = typeof name === 'string' ? name.trim() : '';
+        const env = resolveEnv();
+        const snapshot = collectAupdateSnapshot({ env, home: resolveHomeDir(env), bundles: [], capturedAt: new Date().toISOString() });
+        const record = (Array.isArray(snapshot.records) ? snapshot.records : []).find((item) => item && item.name === targetName && item.status !== 'rolled-back' && typeof item.from === 'string' && item.from !== '');
+        if (!record) {
+            const message = 'no automatic update record to dismiss for ' + String(name);
+            return { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_RECOVERY_NO_RECORD', severity: 'warn', facts: { name: String(name) } })] };
+        }
+        dismissRecovery({ key: record.name + '@' + String(record.to || '') + '@' + String(record.at || ''), name: record.name, from: record.from, to: record.to || '' }, env);
+        broadcast();
+        return { ok: true, name: record.name, issues: [] };
+    }
+    async function recoverNow(name) {
+        const targetName = typeof name === 'string' ? name.trim() : '';
+        const env = resolveEnv();
+        const manager = getPluginManager();
+        const snapshot = collectAupdateSnapshot({ env, home: resolveHomeDir(env), bundles: [], capturedAt: new Date().toISOString() });
+        const record = (Array.isArray(snapshot.records) ? snapshot.records : []).find((item) => item && item.name === targetName && item.status !== 'rolled-back' && typeof item.from === 'string' && item.from !== '');
+        if (!record) {
+            const message = 'no automatic update record to roll back for ' + String(name);
+            return { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_RECOVERY_NO_RECORD', severity: 'warn', facts: { name: String(name) } })] };
+        }
+        const target = { key: record.name + '@' + String(record.to || '') + '@' + String(record.at || ''), name: record.name, from: record.from, to: record.to || '', at: record.at || null, reason: 'manual-recovery' };
+        const entry = await recoverUpdate({ pluginManager: manager, target, now: new Date(), runtimeProvider });
+        recordRecovery(entry, env);
+        broadcast();
+        return { ok: entry.ok === true, entry, issues: entry.issues };
+    }
+    async function notices() {
+        const manager = getPluginManager();
+        const env = resolveEnv();
+        const checks = await unifiedChecks({ pluginManager: manager, config: state.config, env, runtimeProvider, updateScan: scanState ? scanState.scan : undefined, serviceProbe });
+        kickRecovery(manager, recoveryPayload(checks, env).decisions);
+        const remindRaw = Number(state.config.recoveryRemindMinutes);
+        const remindMinutes = Number.isFinite(remindRaw) ? remindRaw : 30;
+        return evaluateNotices({ checks, scan: scanState ? scanState.scan : null, env, remindMinutes });
+    }
+    function ackNotice(id) {
+        const remindRaw = Number(state.config.recoveryRemindMinutes);
+        const remindMinutes = Number.isFinite(remindRaw) ? remindRaw : 30;
+        const result = ackNoticeRecord(id, resolveEnv(), { remindMinutes });
+        if (result && result.ok === true) broadcast();
+        return result;
+    }
+    function setConfig(key, value) {
+        const name = typeof key === 'string' ? key.trim() : '';
+        if (name === '') return { ok: false, error: 'config key is required', issues: [officerErrorIssue('config key is required', { code: 'E_CONFIG_KEY_REQUIRED', severity: 'warn' })] };
+        const outcome = state.set(name, value);
+        if (!outcome || outcome.ok !== true) {
+            const message = outcome && outcome.error ? outcome.error : 'config was not saved';
+            return { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_CONFIG_WRITE_REJECTED', severity: 'warn', facts: { key: name } })] };
+        }
+        broadcast();
+        return { ok: true, key: name, value: outcome.value, source: outcome.source || null, fields: describeFields(state), issues: [] };
+    }
+    async function selectUpdateAgent(agentId) {
+        const id = typeof agentId === 'string' ? agentId.trim() : '';
+        if (!isUpdateAgentId(id)) {
+            const message = 'unknown update agent: ' + String(agentId);
+            return { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_UPDATE_AGENT_UNKNOWN', severity: 'warn', facts: { agentId: String(agentId), known: UPDATE_AGENT_IDS.join(',') } })] };
+        }
+        const outcome = state.set('updateAgent', id);
+        if (!outcome || outcome.ok !== true) {
+            const message = outcome && outcome.error ? outcome.error : 'update agent was not saved';
+            return { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_UPDATE_AGENT_WRITE_FAILED', severity: 'warn', facts: { agentId: id } })] };
+        }
+        broadcast();
+        return { ok: true, agentId: id, source: outcome.source || null, issues: [] };
+    }
+    return { refreshSentinelForPanel, waitForPanelSentinel, overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, exemptInstall, ackUpdateFailure, selectUpdateAgent, notices, ackNotice, setConfig, recoverNow, dismissRecoveryNow, attachEventClient, closeEventClients, invalidate, broadcast };
 }
 
 export function mountRoutes(webServer, actions) {
@@ -513,6 +675,67 @@ export function mountRoutes(webServer, actions) {
             sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_CHANGELOG_UNAVAILABLE', source: 'security-officer' })] });
         }
     });
+    registerExactRoute(webServer, disposers, '/security-officer/api/notices', async (request, response) => {
+        if (request.method !== 'GET') {
+            response.writeHead(405, { allow: 'GET' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        try { sendJson(response, 200, { ok: true, ...(await actions.notices()) }); }
+        catch (error) {
+            sendJson(response, 500, { ok: false, error: String(error && error.message ? error.message : error), issues: [issueFromError(error, { code: 'E_NOTICES_FAILED', source: 'security-officer' })] });
+        }
+    });
+    registerExactRoute(webServer, disposers, '/security-officer/api/notices/ack', async (request, response) => {
+        if (request.method !== 'POST') {
+            response.writeHead(405, { allow: 'POST' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        let body;
+        try { body = await readJsonBody(request); }
+        catch (error) {
+            const message = String(error && error.message ? error.message : error);
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_REQUEST_BODY' })] });
+            return;
+        }
+        try {
+            const result = body && typeof body.id === 'string' ? actions.ackNotice(body.id) : { ok: false, error: 'notice id is required' };
+            if (!result || result.ok !== true) {
+                const message = result && result.error ? result.error : 'notice was not acknowledged';
+                sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_NOTICE_ACK_FAILED', severity: 'warn' })] });
+                return;
+            }
+            sendJson(response, 200, { ok: true });
+        } catch (error) {
+            const message = String(error && error.message ? error.message : error);
+            sendJson(response, 500, { ok: false, error: message, issues: [issueFromError(error, { code: 'E_NOTICE_ACK_FAILED', source: 'security-officer' })] });
+        }
+    });
+    registerExactRoute(webServer, disposers, '/security-officer/api/config', async (request, response) => {
+        if (request.method !== 'POST') {
+            response.writeHead(405, { allow: 'POST' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        let body;
+        try { body = await readJsonBody(request); }
+        catch (error) {
+            const message = String(error && error.message ? error.message : error);
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_REQUEST_BODY' })] });
+            return;
+        }
+        try {
+            const result = actions.setConfig(body && typeof body.key === 'string' ? body.key : '', body ? body.value : undefined);
+            sendJson(response, result && result.ok === true ? 200 : 400, result);
+        } catch (error) {
+            const message = String(error && error.message ? error.message : error);
+            sendJson(response, 500, { ok: false, error: message, issues: [issueFromError(error, { code: 'E_CONFIG_SAVE_FAILED', source: 'security-officer' })] });
+        }
+    });
     registerExactRoute(webServer, disposers, '/security-officer/api/action', async (request, response) => {
         if (request.method !== 'POST') {
             response.writeHead(405, { allow: 'POST' });
@@ -530,7 +753,9 @@ export function mountRoutes(webServer, actions) {
         const actionId = typeof body.actionId === 'string' ? body.actionId : '';
         const patchActions = ['patch-enable', 'patch-disable', 'patch-rollback'];
         const exemptionActions = ['exempt-install'];
-        if (!['refresh', 'scan', 'check', 'full', 'backfill', ...patchActions, ...exemptionActions].includes(actionId)) {
+        const updateAgentActions = [UPDATE_AGENT_EVENTS.select, UPDATE_AGENT_EVENTS.refresh];
+        const recoveryActions = ['recover', 'recover-dismiss'];
+        if (!['refresh', 'scan', 'check', 'full', 'backfill', ...patchActions, ...exemptionActions, ...updateAgentActions, ...recoveryActions].includes(actionId)) {
             const message = 'unknown action: ' + String(actionId);
             sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_UNKNOWN_ACTION', facts: { actionId: String(actionId) } })] });
             return;
@@ -555,6 +780,32 @@ export function mountRoutes(webServer, actions) {
                     message: result.message || null,
                 };
                 sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary, issues: Array.isArray(result.issues) ? result.issues : [], data: result }));
+                return;
+            }
+            if (actionId === 'recover-dismiss') {
+                const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+                const result = actions.dismissRecoveryNow(typeof params.name === 'string' ? params.name : '');
+                const ok = Boolean(result && result.ok === true);
+                sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary: { kind: 'recovery-dismiss', name: result && typeof result.name === 'string' ? result.name : null }, issues: Array.isArray(result && result.issues) ? result.issues : [], data: result }));
+                return;
+            }
+            if (actionId === 'recover') {
+                const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+                const result = await actions.recoverNow(typeof params.name === 'string' ? params.name : '');
+                const ok = Boolean(result && result.ok === true);
+                sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary: { kind: 'recovery', name: result && result.entry ? result.entry.name : null, from: result && result.entry ? result.entry.from : null, to: result && result.entry ? result.entry.to : null }, issues: Array.isArray(result && result.issues) ? result.issues : [], data: result }));
+                return;
+            }
+            if (actionId === UPDATE_AGENT_EVENTS.select) {
+                const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+                const result = await actions.selectUpdateAgent(typeof params.agentId === 'string' ? params.agentId : '');
+                const ok = Boolean(result && result.ok === true);
+                sendJson(response, 200, createActionResult({ ok, actionId, status: ok ? 'completed' : 'failed', refresh: true, summary: { kind: 'update-agent', agentId: result && typeof result.agentId === 'string' ? result.agentId : null }, issues: Array.isArray(result && result.issues) ? result.issues : [], data: result }));
+                return;
+            }
+            if (actionId === UPDATE_AGENT_EVENTS.refresh) {
+                actions.invalidate();
+                sendJson(response, 200, createActionResult({ ok: true, actionId, status: 'completed', refresh: true, summary: { kind: 'update-agent', refreshed: true }, issues: [] }));
                 return;
             }
             if (patchActions.includes(actionId)) {

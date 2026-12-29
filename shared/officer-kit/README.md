@@ -26,7 +26,7 @@
 | `patches.js` | Phase 1 声明式本地补丁通道 `dsh-officer-kit/patch@1`：校验、保存/启用/停用/回滚、哈希锁定、敏感路径拒绝与采集 |
 | `platform-client.js` | 消费方只读客户端：发现 `officerPlatform` 服务，按 schema/新鲜度读取 section，失败返回可回退结果 |
 | `index.js` | 汇总导出 |
-| `client/officer-shell.js` | 权威浏览器面板壳：`ActionBar`、`IssuesPanel`、卡片级 `CardBoundary` 与客户端脱敏；由 `scripts/officer-client-shell.mjs` 内联到各 Officer `client.js` 标记区间 |
+| `client/officer-shell.js` | 权威浏览器面板壳：`ActionBar`、`IssuesPanel`、`ConfigCard`（配置页卡片）、`NoticeOverlay`（宿主 Toast 队列包装）、卡片级 `CardBoundary` 与客户端脱敏；由 `scripts/officer-client-shell.mjs` 内联到各 Officer `client.js` 标记区间 |
 
 ## 3 必须遵守的接口契约
 
