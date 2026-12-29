@@ -875,6 +875,29 @@ await check("custToolBackgroundAfterMs: normalizeConfig, Config schema, SETTINGS
     await rm(join(workspace, ".dsh", "custom_tools"), { recursive: true, force: true });
 });
 
+await check("freezeSdk: frontend-configurable (Config default, normalizeConfig, SETTINGS_FIELDS)", async () => {
+    const { Config, SETTINGS_FIELDS } = await import("../lib/index.js");
+    assert.equal(Config({ enabled: true }).freezeSdk, false, "Config schema defaults freezeSdk to false");
+    assert.equal(Config({ enabled: true, freezeSdk: true }).freezeSdk, true, "Config schema accepts freezeSdk");
+    assert.equal(normalizeConfig({}).freezeSdk, false);
+    assert.equal(normalizeConfig({ freezeSdk: true }).freezeSdk, true);
+    const field = SETTINGS_FIELDS.find((f) => f.key === "freezeSdk");
+    assert.ok(field, "SETTINGS_FIELDS exposes freezeSdk");
+    assert.equal(field.type, "boolean");
+    assert.ok(/[\u4e00-\u9fff]/.test(field.label) && /[\u4e00-\u9fff]/.test(field.hint), "field carries Chinese label and hint");
+    assert.equal(Config({ enabled: true }).incrementalCatalog, false, "Config schema defaults incrementalCatalog to false");
+    assert.equal(Config({ enabled: true, incrementalCatalog: true }).incrementalCatalog, true, "Config schema accepts incrementalCatalog");
+    assert.equal(Config({ enabled: true }).catalogNoticeChannel, "context", "Config schema defaults catalogNoticeChannel to context");
+    assert.equal(normalizeConfig({}).incrementalCatalog, false);
+    assert.equal(normalizeConfig({ incrementalCatalog: true }).incrementalCatalog, true);
+    assert.equal(normalizeConfig({ catalogNoticeChannel: "user" }).catalogNoticeChannel, "user");
+    assert.equal(normalizeConfig({ catalogNoticeChannel: "bogus" }).catalogNoticeChannel, "context");
+    const incField = SETTINGS_FIELDS.find((f) => f.key === "incrementalCatalog");
+    assert.ok(incField && incField.type === "boolean" && /[\u4e00-\u9fff]/.test(incField.label), "SETTINGS_FIELDS exposes incrementalCatalog");
+    const chField = SETTINGS_FIELDS.find((f) => f.key === "catalogNoticeChannel");
+    assert.ok(chField && chField.type === "enum" && chField.options.map((o) => o.value).join(",") === "context,user", "SETTINGS_FIELDS exposes catalogNoticeChannel with both modes");
+});
+
 const summary = `RESULT run.mjs: pass=${pass} fail=${failCount}`;
 console.log(summary);
 await rm(tmp, { recursive: true, force: true });

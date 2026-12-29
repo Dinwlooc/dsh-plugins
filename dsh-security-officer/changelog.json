@@ -3,6 +3,41 @@
   "plugin": "@dinwlooc/dsh-security-officer",
   "entries": [
     {
+      "version": "0.5.2",
+      "date": "2026-12-29",
+      "title": {
+        "zh": "更新失败自动回退与持久异常确认",
+        "en": "Automatic rollback and persisted failure anomalies for plugin updates"
+      },
+      "summary": {
+        "zh": "安全官更新确认面板与更新结果直接展示宿主更新明细，并在更新失败或激活失败时自动回退到旧版本，把失败原因持久记录为异常工况，直到用户确认；已回退项不再视为已更新。",
+        "en": "The Security Officer update confirmation panel and update results render host update details directly, and now roll back failed or unhealthy updates automatically, persist the failure as an anomaly until acknowledged, and never mark rolled-back entries as updated."
+      },
+      "changes": [
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "更新后逐条检查运行态与宿主返回的 application，并在短窗口内轮询以捕获异步激活失败或宿主停用：目标进入 runtime.unhealthy 且 fiber 为 FAILED/error、目标由启用变为停用或带错误、或宿主结果为 failed/cancelled 时判为失败；宿主 restore 已成功则视为已回退，否则经宿主 removeBundle 后以旧版本 spec（registry 为 name@from，Git 为扫描行 source）与 enabled:true 重新 installBundle，失败记录 rollbackError；已回退项写入 entry 的 rolledBack/failureReason 且不进入 scanState 已应用映射，updates.summary 调整 updated/failed/rolledBack。",
+            "en": "After each update, runtime health and the host application result are checked per plugin, polling briefly to catch asynchronous activation failures or host-side disabling: a target in runtime.unhealthy with a FAILED/error fiber, a previously enabled target that becomes disabled or carries an error, or a failed/cancelled application counts as a failure. A successful host restore is treated as rolled back; otherwise the officer removes the bundle and reinstalls the previous spec through the host (name@from with registry for registry bundles, the scan row source for Git) with enabled:true, recording rollbackError when that fails. Rolled-back entries carry rolledBack/failureReason, stay out of the scanState applied map, and updates.summary is adjusted for updated/failed/rolledBack."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "每次更新失败都会持久记录到 $DSH_HOME/security-officer/update-failures.json（schema dsh-security-officer/update-failures@1，上限 50 条），即使自动回退成功也保留记录；unifiedChecks 将其转为 review 级异常工况，面板提供“确认已处理”按钮，经同源 POST /security-officer/api/update-failures/ack 删除记录直至异常消失。",
+            "en": "Every update failure is persisted to $DSH_HOME/security-officer/update-failures.json (schema dsh-security-officer/update-failures@1, capped at 50 entries), even when rollback succeeds; unifiedChecks surfaces them as review-level anomalies and the panel offers an acknowledge button that deletes the record through the same-origin POST /security-officer/api/update-failures/ack until the anomaly disappears."
+          }
+        },
+        {
+          "kind": "feature",
+          "text": {
+            "zh": "更新确认面板逐项显示来源（registry 或 Git spec）、候选版本列表与数量、omitted 数量及查询 attempts 数量；更新完成提示与最近一次更新动作卡片逐条显示应用/失败、失败阶段、错误、待批准构建脚本、已批准构建脚本与恢复状态，并由 lastUpdate.updates 持久化。",
+            "en": "The update confirmation panel now shows each plugin's source (registry or Git spec), candidate versions and count, omitted count and lookup attempt count; the post-update notice and latest-update-action card list each plugin's applied/failed outcome, failure stage, error, pending build scripts, approved build scripts and restore state, persisted through lastUpdate.updates."
+          }
+        }
+      ]
+    },
+    {
       "version": "0.5.1",
       "date": "2026-12-29",
       "title": {

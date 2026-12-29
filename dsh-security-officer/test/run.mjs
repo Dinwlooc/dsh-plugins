@@ -599,6 +599,8 @@ try {
         const afterRes = makeResponse();
         await overviewRoute.handler({ method: 'GET' }, afterRes);
         assert.equal(JSON.parse(afterRes.body).lastUpdate.action, 'full');
+        assert.equal(JSON.parse(afterRes.body).lastUpdate.updates.length, 1);
+        assert.equal(JSON.parse(afterRes.body).lastUpdate.updates[0].name, 'upd');
         const badRes = makeResponse();
         await overviewRoute.handler({ method: 'POST' }, badRes);
         assert.equal(badRes.statusCode, 405);
@@ -2851,8 +2853,8 @@ try {
         const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
         const mechanism = { id: 'review-after-update', provider: 'dsh-plugin-airlock', active: true, targets: ['alpha', 'beta'], message: { zh: '更新后仍需完成审阅请求。', en: 'Complete the review request after updating.' } };
         const bundles = [
-            { name: 'alpha', status: 'update-available', installedVersion: '1.0.0', latest: { version: '2.0.0' }, installed: true, enabled: true },
-            { name: 'beta', status: 'update-available', installedVersion: '1.0.0', latest: { version: '1.5.0' }, installed: true, enabled: true },
+            { name: 'alpha', status: 'update-available', installedVersion: '1.0.0', registry: 'https://registry.example/', latest: { version: '2.0.0' }, candidates: [{ version: '2.0.0' }, { version: '1.9.0' }], omitted: 2, attempts: [{ registry: 'https://registry.example/' }], installed: true, enabled: true },
+            { name: 'beta', status: 'update-available', installedVersion: '1.0.0', sourceKind: 'git', latest: { version: '1.5.0', spec: 'git+https://github.com/acme/beta.git#abc' }, candidates: [{ version: '1.5.0' }], omitted: 0, attempts: [], installed: true, enabled: true },
         ];
         const cachedBody = {
             ok: true, schema: 'dsh-security-officer/overview@1', capturedAt: '2026-01-02T03:04:05.000Z',
@@ -2876,7 +2878,7 @@ try {
             if (payload.params && payload.params.preview === true) {
                 return { ok: true, json: async () => ({ ok: true, actionId: 'full', status: 'completed', summary: { preview: true, mechanisms: [mechanism] }, data: { scan: { bundles }, mechanisms: [mechanism] } }) };
             }
-            return { ok: true, json: async () => ({ ok: true, actionId: 'full', status: 'completed', summary: { preview: false, mechanisms: [mechanism] }, data: { scan: { bundles }, updates: { summary: { updated: 1, failed: 0 } }, mechanisms: [mechanism] } }) };
+            return { ok: true, json: async () => ({ ok: true, actionId: 'full', status: 'completed', summary: { preview: false, mechanisms: [mechanism] }, data: { scan: { bundles }, updates: { summary: { updated: 0, failed: 1 }, updates: [{ name: 'beta', from: '1.0.0', to: '1.5.0', step: 'install', changed: false, application: 'failed', failedAt: 'registry', pendingBuilds: ['esbuild'], approvedBuilds: [], error: { code: 'stale-approval', diagnostic: 'approve build scripts' }, restore: null }] }, mechanisms: [mechanism] } }) };
         };
         let loaded = null;
         const sandbox = { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage, fetch: fetchMock };
@@ -2911,14 +2913,27 @@ try {
         };
         reactStub.Component.prototype.isReactComponent = {};
         const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const tTemplate = (key) => ({
+            'updates.meta.registry': 'registry:{registry}',
+            'updates.meta.gitSpec': 'gitSpec:{spec}',
+            'updates.meta.candidates': 'candidates:{count}:{versions}',
+            'updates.meta.omitted': 'omitted:{count}',
+            'updates.meta.attempts': 'attempts:{count}',
+            'updates.result.failed': 'failed:{name}:{from}->{to}:{step}',
+            'updates.result.failedAt': 'failedAt:{stage}',
+            'updates.result.error': 'error:{error}',
+            'updates.result.pendingBuilds': 'pendingBuilds:{names}',
+            'updates.result.restore': 'restore:{application}',
+            'updates.result.updated': 'updated:{name}:{from}->{to}:{application}',
+        }[key] || key);
         const slotCalls = [];
-        client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return (key) => key; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
+        client.apply({ effect(fn) { fn(); }, locale: { register() {}, bind() { return tTemplate; } }, slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } } });
         const mainComponent = slotCalls.find((call) => call.meta.name === 'main').component;
         const panelStore = getStore('panel');
         const renderTree = () => {
             currentHooks = panelStore;
             hookIndex = 0;
-            return mainComponent({ t: (key) => key });
+            return mainComponent({ t: tTemplate });
         };
         const findAll = (node, predicate, out = []) => {
             if (Array.isArray(node)) {
@@ -2949,6 +2964,11 @@ try {
         assert.ok(serialized.includes('so-update-dialog'));
         assert.ok(serialized.includes('so-update-mechanism'));
         assert.ok(serialized.includes('Complete the review request'));
+        assert.ok(serialized.includes('registry:https://registry.example/'));
+        assert.ok(serialized.includes('candidates:2:2.0.0, 1.9.0'));
+        assert.ok(serialized.includes('omitted:2'));
+        assert.ok(serialized.includes('attempts:1'));
+        assert.ok(serialized.includes('gitSpec:git+https://github.com/acme/beta.git#abc'));
         assert.equal(actionCalls.length, 1);
         assert.deepEqual(actionCalls[0], { actionId: 'full', params: { preview: true } });
         const checkboxes = findAll(tree, (node) => Array.isArray(node) && node[0] === 'input' && node[1] && node[1].type === 'checkbox');
@@ -2988,6 +3008,10 @@ try {
         assert.deepEqual(actionCalls[2].params, { selected: ['beta'] });
         assert.equal(serialized.includes('so-update-dialog'), false);
         assert.ok(serialized.includes('Complete the review request'));
+        assert.ok(serialized.includes('failed:beta:1.0.0->1.5.0:install'));
+        assert.ok(serialized.includes('failedAt:registry'));
+        assert.ok(serialized.includes('error:stale-approval: approve build scripts'));
+        assert.ok(serialized.includes('pendingBuilds:esbuild'));
     });
 
     await test('declarative local patch weakly links review-after-update mechanisms into the update flow', async () => {
@@ -3172,6 +3196,289 @@ try {
         assert.equal(serialized.includes('activationFailed:FAILED'), false);
     });
 
+    await test('update activation failure rolls back, persists failure and ack route clears anomalies', async () => {
+        const failHome = path.join(tmp, 'update-failure-home');
+        const env = { DSH_HOME: failHome, DSH_PROFILE: 'testp' };
+        const calls = { update: [], remove: [], install: [] };
+        let runtimeBody = { unhealthy: [] };
+        const manager = {
+            async listBundles() { return [{ name: 'upd', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd@1.0.0' }]; },
+            async listVersions() { return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], omitted: 0, versions: [{ version: '1.5.0', publishedAt: '2026-01-04T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true }] }; },
+            async updateBundle(name, version, options) {
+                calls.update.push({ name, version, options });
+                runtimeBody = { unhealthy: [{ name, fibers: [{ uid: 1, state: 'FAILED', error: 'boom' }], transitions: [] }] };
+                return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied', stage: 'install', target: name, version } };
+            },
+            async removeBundle(name) { calls.remove.push(name); },
+            async installBundle(spec, options) { calls.install.push({ spec, options }); return { result: { changed: true, application: 'applied' } }; },
+        };
+        const scanState = { scan: null, checkedAt: 0 };
+        const result = await runSecurityUpdate({ action: 'update', pluginManager: manager, config: {}, env, runtimeProvider: () => runtimeBody, scanState });
+        assert.equal(result.ok, true);
+        const entry = result.updates.updates[0];
+        assert.equal(entry.rolledBack, true);
+        assert.equal(entry.failureReason, 'activation-failed');
+        assert.deepEqual(calls.remove, ['upd']);
+        assert.deepEqual(calls.install, [{ spec: 'upd@1.0.0', options: { enabled: true, registry: REGISTRY_URL } }]);
+        assert.equal(result.updates.summary.updated, 0);
+        assert.equal(result.updates.summary.failed, 1);
+        assert.equal(result.updates.summary.rolledBack, 1);
+        assert.equal(scanState.scan.bundles.find((bundle) => bundle.name === 'upd').status, 'update-available');
+        const stored = JSON.parse(fs.readFileSync(path.join(failHome, 'security-officer', 'update-failures.json'), 'utf8'));
+        assert.equal(stored.schema, 'dsh-security-officer/update-failures@1');
+        assert.equal(stored.failures.length, 1);
+        assert.equal(stored.failures[0].name, 'upd');
+        assert.equal(stored.failures[0].rolledBack, true);
+        assert.equal(stored.failures[0].reason, 'activation-failed');
+        const runtimeAfter = () => ({ unhealthy: [] });
+        const checks = await unifiedChecks({ pluginManager: manager, env, runtimeProvider: runtimeAfter, config: {} });
+        const anomaly = checks.anomalies.find((item) => item.provider === 'security-officer' && item.packageName === 'upd');
+        assert.ok(anomaly, 'failure anomaly is surfaced');
+        assert.equal(anomaly.actions[0].id, 'ack-update-failure');
+        assert.equal(anomaly.actions[0].body.failureId, stored.failures[0].id);
+        assert.equal(anomaly.actions[0].primary, true);
+        assert.equal(anomaly.level, 'review');
+        const state = createConfigState({ watchedPlugins: [] }, env);
+        const actions = createDashboardActions({ state, getPluginManager: () => manager, env, runtimeProvider: runtimeAfter });
+        const registrations = [];
+        mountRoutes({ register(entry) { registrations.push(entry); return () => {}; } }, actions);
+        const ackRoute = registrations.find((entry) => entry.path === '/security-officer/api/update-failures/ack');
+        assert.ok(ackRoute, 'ack route is mounted');
+        const makeResponse = () => ({ statusCode: 0, headers: {}, body: '', writeHead(status, headers) { this.statusCode = status; this.headers = headers || {}; }, end(body) { this.body = body || ''; } });
+        const ackRes = makeResponse();
+        const ackReq = Readable.from([Buffer.from(JSON.stringify({ failureId: stored.failures[0].id }))]);
+        ackReq.method = 'POST';
+        await ackRoute.handler(ackReq, ackRes);
+        assert.equal(ackRes.statusCode, 200);
+        assert.deepEqual(JSON.parse(ackRes.body), { ok: true });
+        const checksAfter = await unifiedChecks({ pluginManager: manager, env, runtimeProvider: runtimeAfter, config: {} });
+        assert.equal(checksAfter.anomalies.some((item) => item.provider === 'security-officer' && item.packageName === 'upd'), false);
+        const missingRes = makeResponse();
+        const missingReq = Readable.from([Buffer.from(JSON.stringify({ failureId: stored.failures[0].id }))]);
+        missingReq.method = 'POST';
+        await ackRoute.handler(missingReq, missingRes);
+        assert.equal(missingRes.statusCode, 404);
+        const missingBody = JSON.parse(missingRes.body);
+        assert.equal(missingBody.ok, false);
+        assert.ok(Array.isArray(missingBody.issues) && missingBody.issues.length > 0);
+    });
+
+    await test('host restore success is treated as rolled back without a second rollback and still records the failure', async () => {
+        const homeDir = path.join(tmp, 'update-restore-home');
+        const env = { DSH_HOME: homeDir, DSH_PROFILE: 'testp' };
+        const calls = { remove: [], install: [] };
+        const manager = {
+            async listBundles() { return [{ name: 'upd', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd@1.0.0' }]; },
+            async listVersions() { return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], omitted: 0, versions: [{ version: '1.5.0', publishedAt: '2026-01-04T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true }] }; },
+            async updateBundle(name, version) { return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied', target: name }, restore: { changed: true, application: 'applied' } }; },
+            async removeBundle(name) { calls.remove.push(name); },
+            async installBundle(spec, options) { calls.install.push({ spec, options }); return { result: { changed: true, application: 'applied' } }; },
+        };
+        const runtimeProvider = () => ({ unhealthy: [{ name: 'upd', fibers: [{ state: 'FAILED' }] }] });
+        const result = await runSecurityUpdate({ action: 'update', pluginManager: manager, config: {}, env, runtimeProvider, scanState: { scan: null, checkedAt: 0 } });
+        const entry = result.updates.updates[0];
+        assert.equal(entry.rolledBack, true);
+        assert.equal(entry.rollbackError, null);
+        assert.deepEqual(calls.remove, []);
+        assert.deepEqual(calls.install, []);
+        assert.equal(result.updates.summary.updated, 0);
+        assert.equal(result.updates.summary.rolledBack, 1);
+        const stored = JSON.parse(fs.readFileSync(path.join(homeDir, 'security-officer', 'update-failures.json'), 'utf8'));
+        assert.equal(stored.failures.length, 1);
+        assert.equal(stored.failures[0].rolledBack, true);
+        const checks = await unifiedChecks({ pluginManager: manager, env, runtimeProvider: () => ({ unhealthy: [] }), config: {} });
+        assert.ok(checks.anomalies.some((item) => item.provider === 'security-officer' && item.packageName === 'upd'));
+    });
+
+    await test('failed rollback keeps rolledBack false and records rollbackError in the anomaly', async () => {
+        const homeDir = path.join(tmp, 'update-rollback-fail-home');
+        const env = { DSH_HOME: homeDir, DSH_PROFILE: 'testp' };
+        const manager = {
+            async listBundles() { return [
+                { name: 'upd', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd@1.0.0' },
+                { name: 'gitpkg', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'git', source: 'git+https://github.com/acme/gitpkg.git#old' },
+            ]; },
+            async listVersions() { return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], omitted: 0, versions: [{ version: '1.5.0', publishedAt: '2026-01-04T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true }] }; },
+            async updateBundle(name, version) { return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied', target: name } }; },
+            async removeBundle() {},
+            async installBundle(spec) { if (spec.startsWith('upd@')) throw new Error('install boom'); return { result: { changed: true, application: 'applied' } }; },
+        };
+        const pluginMarket = {
+            async listIndexes() { return [{ url: 'https://market.example/index.json' }]; },
+            async search(url, query) {
+                if (query.text !== 'gitpkg') return { entries: [] };
+                return { entries: [{ name: 'gitpkg', versions: [{ version: '1.1.0', update: true, compatibility: { compatible: true }, install: { spec: 'git+https://github.com/acme/gitpkg.git#new' }, publishTimestamp: 1767225600 }] }] };
+            },
+        };
+        const runtimeProvider = () => ({ unhealthy: [{ name: 'upd', fibers: [{ state: 'FAILED' }] }, { name: 'gitpkg', fibers: [{ state: 'error' }] }] });
+        const result = await runSecurityUpdate({ action: 'update', pluginManager: manager, pluginMarket, config: {}, env, runtimeProvider, scanState: { scan: null, checkedAt: 0 }, selected: ['upd', 'gitpkg'] });
+        const updEntry = result.updates.updates.find((entry) => entry.name === 'upd');
+        assert.equal(updEntry.rolledBack, false);
+        assert.ok(updEntry.rollbackError, 'rollback error is recorded on the entry');
+        assert.match(String(updEntry.rollbackError.diagnostic || ''), /install boom/);
+        const gitEntry = result.updates.updates.find((entry) => entry.name === 'gitpkg');
+        assert.equal(gitEntry.rolledBack, true);
+        assert.equal(result.updates.summary.rolledBack, 1);
+        assert.equal(result.updates.summary.failed, 2);
+        const stored = JSON.parse(fs.readFileSync(path.join(homeDir, 'security-officer', 'update-failures.json'), 'utf8'));
+        const updFailure = stored.failures.find((failure) => failure.name === 'upd');
+        assert.equal(updFailure.rolledBack, false);
+        assert.ok(updFailure.rollbackError);
+        const checks = await unifiedChecks({ pluginManager: manager, env, runtimeProvider: () => ({ unhealthy: [] }), config: {} });
+        const updAnomaly = checks.anomalies.find((item) => item.provider === 'security-officer' && item.packageName === 'upd');
+        assert.ok(updAnomaly);
+        assert.ok(updAnomaly.reasons.some((reason) => String(reason).includes('rollback failed')));
+    });
+
+    await test('client renders the ack update-failure button and posts the failureId to the ack route', async () => {
+        const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client.js'), 'utf8');
+        const makeBody = (hasAnomaly) => ({
+            ok: true, schema: 'dsh-security-officer/overview@1', capturedAt: '2026-01-02T03:04:05.000Z',
+            checks: {
+                ok: true,
+                capabilities: { summary: { plugins: 0, scannedFiles: 0, categories: {} }, scannedPlugins: [], findings: [] },
+                host: { ok: true, summary: { bundles: 1, enabled: 1, missing: 0, errors: 0 }, errors: [] },
+                integrations: [],
+                fiveDimensions: { schema: 'dsh-security-officer/five-dimension-summary@2', dimensionIds: [], targets: [] },
+                inventory: [{ name: 'upd', version: '1.5.0', installed: true, enabled: true, sourceKind: 'npm', availability: 'profile' }],
+                runtime: { schema: 'dsh-security-officer/runtime-health@1', capturedAt: '2026-01-02T03:04:05.000Z', healthy: [], waiting: [], stopped: [], unhealthy: [], summary: { plugins: 0, fibers: 0, healthy: 0, waiting: 0, unhealthy: 0, stopped: 0 } },
+                risk: null, decisions: [],
+                anomalies: hasAnomaly ? [{ packageName: 'upd', version: '1.5.0', level: 'review', checkedAt: '2026-01-02T03:00:00.000Z', reasons: ['activation-failed'], summary: '1.0.0 → 1.5.0 · activation-failed · rolled back', enabled: true, provider: 'security-officer', actions: [{ id: 'ack-update-failure', route: '/security-officer/api/update-failures/ack', body: { failureId: 'upd-failure-1' }, primary: true }] }] : [],
+                privacy: { signals: [], testUnverifiedSignals: [], testSignals: [] }, issues: [],
+            },
+            actions: [], lastUpdate: null, versionScan: { pending: false, checkedAt: null, ttlSeconds: 60, hasScan: false },
+        });
+        let current = makeBody(true);
+        const fetchCalls = [];
+        const fetchMock = async (url, options) => {
+            fetchCalls.push({ url: String(url), options });
+            if (String(url).includes('/security-officer/api/overview')) return { ok: true, json: async () => current };
+            if (String(url).includes('/security-officer/api/update-failures/ack')) { current = makeBody(false); return { ok: true, json: async () => ({ ok: true }) }; }
+            return { ok: true, json: async () => ({ ok: true }) };
+        };
+        const storage = new Map([['dinwlooc.security-officer.overview.v2', JSON.stringify(current)]]);
+        const localStorage = { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => { storage.set(key, String(value)); } };
+        let loaded = null;
+        vm.runInNewContext(code, { window: { __ModuleLoader__: { load(config) { loaded = config; } } }, localStorage, fetch: fetchMock });
+        const stores = new Map();
+        let currentHooks = [];
+        let hookIndex = 0;
+        const getStore = (key) => { if (!stores.has(key)) stores.set(key, []); return stores.get(key); };
+        const reactStub = {
+            Component: class Component { constructor(props) { this.props = props; } setState() {} },
+            createElement: (type, props, ...children) => {
+                const fullProps = { ...(props || {}), children };
+                if (typeof type === 'function') {
+                    if (type.prototype && type.prototype.isReactComponent) { const instance = new type(fullProps); instance.props = fullProps; return instance.render(); }
+                    const previousHooks = currentHooks;
+                    const previousIndex = hookIndex;
+                    currentHooks = getStore(type);
+                    hookIndex = 0;
+                    try { return type(fullProps); } finally { currentHooks = previousHooks; hookIndex = previousIndex; }
+                }
+                return [type, props, ...children];
+            },
+            useState: (initial) => {
+                const hooks = currentHooks;
+                const index = hookIndex++;
+                if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial;
+                const set = (value) => { hooks[index] = typeof value === 'function' ? value(hooks[index]) : value; };
+                return [hooks[index], set];
+            },
+            useEffect: () => {},
+            useCallback: (fn) => fn,
+        };
+        reactStub.Component.prototype.isReactComponent = {};
+        const client = loaded.factory((name) => { if (name === 'react') return reactStub; throw new Error('unexpected require ' + name); });
+        const slotCalls = [];
+        const t = (key) => key;
+        client.apply({
+            effect(fn) { fn(); },
+            locale: { register() {}, bind() { return t; } },
+            connection: { rpc: { call: async () => ({ ok: true, value: { ok: true } }) } },
+            slots: { inject(namespace, fn) { fn(); }, register(meta, component) { slotCalls.push({ meta, component }); } },
+        });
+        const panelStore = getStore('panel');
+        const mainComponent = slotCalls.find((call) => call.meta.name === 'main').component;
+        const renderTree = () => { currentHooks = panelStore; hookIndex = 0; return mainComponent({ t }); };
+        const findAll = (node, predicate, out = []) => {
+            if (Array.isArray(node)) {
+                if (predicate(node)) out.push(node);
+                if (typeof node[0] === 'string') { for (const item of node.slice(2)) findAll(item, predicate, out); } else { for (const item of node) findAll(item, predicate, out); }
+            } else if (node && typeof node === 'object') {
+                if (predicate(node)) out.push(node);
+                if (node.children) findAll(node.children, predicate, out);
+            }
+            return out;
+        };
+        const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+        let tree = renderTree();
+        let ackButton = findAll(tree, (node) => Array.isArray(node) && node[0] === 'button' && node[2] === 'decisions.ackUpdateFailure')[0];
+        assert.ok(ackButton, 'ack button is rendered for a security-officer anomaly');
+        assert.equal(ackButton[1].disabled, false);
+        ackButton[1].onClick();
+        await flush(); await flush(); await flush();
+        const ackCall = fetchCalls.find((call) => call.url.includes('/security-officer/api/update-failures/ack'));
+        assert.ok(ackCall, 'ack route was called');
+        assert.equal(ackCall.options.method, 'POST');
+        assert.equal(JSON.parse(ackCall.options.body).failureId, 'upd-failure-1');
+        tree = renderTree();
+        const serialized = JSON.stringify(tree);
+        assert.equal(serialized.includes('decisions.actionFailed'), false, 'acknowledgement does not report an error');
+        assert.equal(findAll(tree, (node) => Array.isArray(node) && node[0] === 'button' && node[2] === 'decisions.ackUpdateFailure').length, 0);
+    });
+    await test('delayed host-side disable after update is detected as activation failure and rolled back', async () => {
+        const homeDir = path.join(tmp, 'update-delayed-disable-home');
+        const env = { DSH_HOME: homeDir, DSH_PROFILE: 'testp' };
+        const calls = { remove: [], install: [] };
+        let enabled = true;
+        const manager = {
+            async listBundles() { return [{ name: 'upd', version: '1.0.0', enabled, installed: true, availability: 'profile', update: 'registry', source: 'upd@1.0.0' }]; },
+            async listVersions() { return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], omitted: 0, versions: [{ version: '1.5.0', publishedAt: '2026-01-04T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true }] }; },
+            async updateBundle(name, version) {
+                setTimeout(() => { enabled = false; }, 150);
+                return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied', target: name } };
+            },
+            async removeBundle(name) { calls.remove.push(name); },
+            async installBundle(spec, options) { calls.install.push({ spec, options }); enabled = true; return { result: { changed: true, application: 'applied' } }; },
+        };
+        const runtimeProvider = () => ({ unhealthy: [] });
+        const result = await runSecurityUpdate({ action: 'update', pluginManager: manager, config: {}, env, runtimeProvider, scanState: { scan: null, checkedAt: 0 } });
+        const entry = result.updates.updates[0];
+        assert.equal(entry.rolledBack, true);
+        assert.equal(entry.failureReason, 'activation-failed');
+        assert.deepEqual(calls.remove, ['upd']);
+        assert.deepEqual(calls.install, [{ spec: 'upd@1.0.0', options: { enabled: true, registry: REGISTRY_URL } }]);
+        assert.equal(enabled, true);
+        const stored = JSON.parse(fs.readFileSync(path.join(homeDir, 'security-officer', 'update-failures.json'), 'utf8'));
+        assert.equal(stored.failures.length, 1);
+        assert.equal(stored.failures[0].rolledBack, true);
+    });
+
+    await test('delayed runtime unhealthy fiber after update is detected and rolled back', async () => {
+        const homeDir = path.join(tmp, 'update-delayed-unhealthy-home');
+        const env = { DSH_HOME: homeDir, DSH_PROFILE: 'testp' };
+        const calls = { remove: [], install: [] };
+        const manager = {
+            async listBundles() { return [{ name: 'upd', version: '1.0.0', enabled: true, installed: true, availability: 'profile', update: 'registry', source: 'upd@1.0.0' }]; },
+            async listVersions() { return { status: 'listed', installed: '1.0.0', registry: REGISTRY_URL, attempts: [], omitted: 0, versions: [{ version: '1.5.0', publishedAt: '2026-01-04T00:00:00Z', tags: ['latest'], prerelease: false, bundle: true }] }; },
+            async updateBundle(name, version) { return { from: '1.0.0', to: version, step: 'install', result: { changed: true, application: 'applied', target: name } }; },
+            async removeBundle(name) { calls.remove.push(name); },
+            async installBundle(spec, options) { calls.install.push({ spec, options }); return { result: { changed: true, application: 'applied' } }; },
+        };
+        let runtimeCalls = 0;
+        const runtimeProvider = () => { runtimeCalls += 1; return runtimeCalls < 4 ? { unhealthy: [] } : { unhealthy: [{ name: 'upd', fibers: [{ state: 'FAILED' }] }] }; };
+        const result = await runSecurityUpdate({ action: 'update', pluginManager: manager, config: {}, env, runtimeProvider, scanState: { scan: null, checkedAt: 0 } });
+        const entry = result.updates.updates[0];
+        assert.equal(entry.rolledBack, true);
+        assert.equal(entry.failureReason, 'activation-failed');
+        assert.ok(runtimeCalls >= 4);
+        assert.deepEqual(calls.remove, ['upd']);
+        assert.deepEqual(calls.install, [{ spec: 'upd@1.0.0', options: { enabled: true, registry: REGISTRY_URL } }]);
+        const stored = JSON.parse(fs.readFileSync(path.join(homeDir, 'security-officer', 'update-failures.json'), 'utf8'));
+        assert.equal(stored.failures.length, 1);
+        assert.equal(stored.failures[0].rolledBack, true);
+    });
 } finally {
     for (const [key, value] of Object.entries(savedEnv)) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;

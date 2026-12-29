@@ -33,7 +33,7 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 ### 功能与行为
 
 - 联动发现与本地插件检查：通用安全发现与风险分来自联动的开源哨兵服务或缓存（含信任联动发现）；安全官自身不执行本地插件源码扫描。面向开发者的哨兵发现会拆分到独立的“本地插件检查”面板，包括本地发布/适配建议以及本地测试子串或凭据式字符串检测（蓝/紫）。
-- 全面插件更新：模型工具 `security_officer_update` 只支持 `scan`（调用宿主 `listBundles`/`listVersions` 找出可更新候选，Git 来源 bundle 经宿主 `pluginMarket` 获取 pinned commit spec）与 `check`（仅本地统一检查）；`update`/`full` 对模型工具禁用并返回 `E_TOOL_UPDATE_DISABLED`。插件更新只在安全官面板中由用户确认后执行：面板以 `preview=true` 扫描并列出可更新插件与适用的更新后审阅机制，用户勾选并最终确认后才以 `selected` 仅安装所选更新并运行统一检查；未确认不会下载或安装。扫描结果保留宿主 `omitted`、`attempts` 与候选版本列表，预发布版本按宿主原生规则不进入候选；安装结果回传 `failedAt`、`pendingBuilds`、`approvedBuilds` 与 `restore`。
+- 全面插件更新：模型工具 `security_officer_update` 只支持 `scan`（调用宿主 `listBundles`/`listVersions` 找出可更新候选，Git 来源 bundle 经宿主 `pluginMarket` 获取 pinned commit spec）与 `check`（仅本地统一检查）；`update`/`full` 对模型工具禁用并返回 `E_TOOL_UPDATE_DISABLED`。插件更新只在安全官面板中由用户确认后执行：面板以 `preview=true` 扫描并列出可更新插件与适用的更新后审阅机制，用户勾选并最终确认后才以 `selected` 仅安装所选更新并运行统一检查；未确认不会下载或安装。扫描结果保留宿主 `omitted`、`attempts` 与候选版本列表，预发布版本按宿主原生规则不进入候选；安装结果回传 `failedAt`、`pendingBuilds`、`approvedBuilds` 与 `restore`；确认面板逐项展示来源 registry/Git spec、候选版本与数量、`omitted` 与 `attempts`，更新结果展示每条更新的失败阶段、错误、待批准构建脚本与恢复信息。每次更新后在短暂稳定窗口内检查运行态与宿主返回的 application：目标进入 `runtime.unhealthy` 且 fiber 为 `FAILED`/error、原本启用的目标变为停用或带错误，或结果为 `failed`/`cancelled` 时自动回退（宿主 `restore` 已成功视为已回退；否则经宿主 `removeBundle` 后以旧版本 spec 与 `enabled: true` 重新 `installBundle`），在 entry 上标记 `rolledBack`/`failureReason`、移出已应用扫描态并调整更新汇总。每次失败都会持久记录到 `$DSH_HOME/security-officer/update-failures.json`（schema `dsh-security-officer/update-failures@1`，最多 50 条），并以 `review` 级异常工况展示，直到用户点击“确认已处理”。
 - 更新后审阅机制基本接口：适配层可在描述表声明 `mechanisms.reviewAfterUpdate`，采集器可按配置条件返回 `mechanisms.reviewAfterUpdate.active`（airlock 读取 `.airlock/settings.json` 的 `enforcement.unscanned`，`disable` 或默认时生效、`flag` 时失效）；更新确认窗与更新结果据此提醒用户更新后仍需完成该插件的审阅请求才会真正启用。
 - 更新选版：跳过不兼容、已弃用与（默认）预发布版本；Git 组合包标记 `needs-spec`，不自动更新。
 - 统一检查：联动哨兵发现、宿主组合包健康（数量、启用、缺失、加载异常）、全部组合包清单（含安装、启用、官方、可更新与异常状态；按官方、npm 作者、本地来源分类，前端可折叠分组）、插件运行态健康（内部读取 Cordis fiber 状态与迁移历史）以及受观测安全插件的安装/启用状态。安全官覆盖所有插件，不只覆盖安全类插件。
@@ -71,6 +71,7 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 | `/security-officer/api/changelog` | GET | 插件更新日志数据段（`dsh-officer-kit/officer.changelog@1`），返回 `{ ok: true, section }` |
 | `/security-officer/api/action` | POST | 请求体 `{ actionId, params? }`，执行 refresh/scan/check/full/backfill（`full` 支持 `params.preview` 与 `params.selected`）与 patch-enable/patch-disable/patch-rollback；要求同源 `Origin`/`Host`，返回带 `issues` 与 `mechanisms` 的 `ActionResult`；`backfill` 只读并返回 `/score` 回退命令，不调用插件工具 |
 | `/security-officer/api/update` | POST | 请求体 `{action, preview?, selected?}`，执行 `scan`/`update`/`check`/`full`，`full` 支持 `preview` 与 `selected`，必须同源 `Origin`/`Host`（跨源返回 403），结果携带 `issues` 与 `mechanisms` |
+| `/security-officer/api/update-failures/ack` | POST | 请求体 `{failureId}`，确认并删除持久化更新失败记录，必须同源 `Origin`/`Host`，返回 `{ ok: true }` 或带 `DiagnosticIssue` 的 400/404 |
 
 **配置键（默认值）**
 
@@ -92,6 +93,7 @@ profile 解析顺序：`DSH_PROFILE_DIR` 环境变量 → `DSH_PROFILE` 环境�
 ### 存储与边界
 
 - 配置持久化文件：`$DSH_HOME/security-officer/config.json`，采用临时文件加改名写入。
+- 更新失败记录：`$DSH_HOME/security-officer/update-failures.json` 保存失败更新（含已回退项，最多 50 条），直到操作员经面板或确认路由确认删除。
 - 本地补丁：`$DSH_HOME/security-officer/patches/<id>.patch.json` 与 `state.json`（记录保存/启用/停用/回滚审计）。补丁文件是不可信本地声明；坏文件隔离，源路径不得越出根目录或指向敏感位置，所有补丁均标注“本地补丁”。
 - 生效优先级：持久化文件覆盖插件配置，插件配置覆盖默认表；`DSH_HOME`、`OPEN_SOURCE_SENTINEL_HOME` 与 profile 环境变量在检查时读取。
 - 联动发现分析由开源哨兵负责；安全官只读取其服务或缓存，不执行被检查插件。
@@ -103,7 +105,7 @@ profile 解析顺序：`DSH_PROFILE_DIR` 环境变量 → `DSH_PROFILE` 环境�
 
 ```bash
 dsh plugin --profile desktop add link:<本目录绝对路径>
-dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.5.1
+dsh plugin --profile desktop add @dinwlooc/dsh-security-officer@0.5.2
 ```
 
 ```bash

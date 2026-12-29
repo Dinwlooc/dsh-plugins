@@ -21,12 +21,12 @@ DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维
 ### 与其他插件的相互作用
 
 - 注册系统提示段 `dsh-meta-tools:bootstrap`（order 3140）与 `dsh-meta-tools:route-pointer`（order 3150），与其他提示词贡献者的顺序有关；同时注册 `seat-<id>` Agent 预设并控制其工具面，只影响新代理。
-- 随包分发的渐进披露引擎兼容 DSH 0.3.x 与 0.4.x；在会话首次非空披露时冻结整个工具面，其他插件之后注册的工具保持冻结。技能分组在对应技能加载前不出现在发现面，但仍可在 `run_code` 内调用；技能加载会触发一次受控刷新，使该组专向工具进入发现面，其他注册漂移仍保持冻结；席位预设在业务技能解锁前会限制工具。
+- 随包分发的渐进披露引擎兼容 DSH 0.3.x 与 0.4.x；在会话首次非空披露时冻结整个工具面，其他插件之后注册的工具保持冻结。技能分组在对应技能加载前不出现在发现面，但仍可在 `run_code` 内调用；技能加载会触发一次受控刷新，使该组专向工具进入发现面，其他注册漂移仍保持冻结；席位预设在业务技能解锁前会限制工具。可选的实验性增量模式（`incrementalCatalog: true`）让延迟工具目录完全退出 runtime-context：基线清单、后续解锁增量与压缩后的重建清单均通过独立消息通道（`catalogNoticeChannel`：`context` = `developer/message`，`user` = `user/message`）逐行列出精确工具名，并在 `agent/request` 边界写入，位置早于 `time-context` 与系统提示更新，因此外部 runtime-context 重建不再携带目录，且通知位于可缓存前缀内。触发上下文压缩时短暂释放冻结内容并在下一步重发完整基线清单，同时清空排队通知。
 
 ### 自定义行为
 
 - 通过设置页独立栏「Meta-tools 配置」或 HTTP 端点 `GET/POST /api/meta-tools/knobs`、`GET/POST /api/meta-tools/config`、`GET/POST /api/meta-tools/seat-file` 配置提示注入、路由上限、自定义工具执行、主题、席位定义及其提示词文件；knobs 持久化到 `$DSH_HOME/meta-tools/config.json`，写请求校验同源。
-- bundle/patch 键（`enabled`、`scaffold`、`routeMaxFiles`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`subagentPrompt`、`subagentPromptFile`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolBackgroundAfterMs`、`custToolPython`、`custToolSharedDirs`、`skillVisibility`、`presetTheme`、`themes`、`seatProvider`、`seatDirectProviders`、`seatSkillsDir`）提供初始值；库根目录按显式 `root`、调用会话工作目录、激活时 `process.cwd()` 顺序解析。`routeMaxFiles` 刻意不开放给模型修改。
+- bundle/patch 键（`enabled`、`scaffold`、`routeMaxFiles`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`subagentPrompt`、`subagentPromptFile`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolBackgroundAfterMs`、`custToolPython`、`custToolSharedDirs`、`freezeSdk`、`incrementalCatalog`、`catalogNoticeChannel`、`skillVisibility`、`presetTheme`、`themes`、`seatProvider`、`seatDirectProviders`、`seatSkillsDir`）提供初始值；库根目录按显式 `root`、调用会话工作目录、激活时 `process.cwd()` 顺序解析。`routeMaxFiles` 刻意不开放给模型修改。
 
 ## 面向开发者
 
@@ -42,7 +42,7 @@ DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维
 | `custom_tool` | 访问工作区工具库 `.dsh/custom_tools`：`list`（类型清单或某类型工具名）、`show`（按类型/分组/工具读生成文档）、`run`（以 `argv` 数组执行已收录的 `.mjs`/`.py`，`shell: false`，工作区根为 cwd，超时 `custToolTimeoutMs`；阻塞执行（`.mjs` 与 `.py` `async=false`）接入宿主 `ctx.jobs` 服务自动转后台：先按 `attached:true` 等待 `custToolBackgroundAfterMs`（默认 `1000`ms，`0` 表示立即后台），阈值内完成则 `read`+`remove` 并返回原同步形状、不发后台通知；超时未完成则 `detach` 并立即返回 `jobId`，由模型用 `job_output`/`job_list` 取回；缺 `jobs` 或无会话 `owner` 回退旧同步执行；`.py` 默认保持原异步分离启动）、`refresh`（强制重扫）。文档由文件首段注释与导出函数签名生成；标题与目录对应；目录按真实任务类型注册表与公共区目录分类，未归类明确标出；首段注释含 `@module` 的文件只可导入、不进入工具清单/文档/`op=run`；长页超过 `custToolOutlineChars` 改回大纲；缓存位于 `.dsh/.cache/tool-docs/`，写缓存失败退回实时扫描；失效页面自动清理；仅 `op=run` 可执行扫描发现的工具 |
 | `meta_kb` | 只读检查知识库命名：`list` 列出文章，`check` 报告命名违规，`next` 为指定字头分配下一编号；可按 `taskType` 限定目录 |
 | `meta_attention` | 维护模型统忆层 `attention.json`：`list`/`show`/`record`/`archive`/`report`/`check`；记录注意力散失并注明所据条款，失效条目归档而非删除，统计驱动校准措辞强度；按任务类型输出失手次数/机会数/失手率（分母缺失或为零输出 unknown），`meta_route` 成功路由按会话登记一次机会数；`bin/attention.mjs` 为无工具面宿主提供同一 `lib/memory.js` 判据 |
-| `tool_search` / `tool_describe` / `tool_call` / `tool_slimmer_catalog` / `tool_slimmer_update_config` | 随包分发（MIT，`LICENSE.upstream`）的工具检索与渐进披露引擎：已延迟工具只列名称（tier 上限 2），描述与 schema 按需取；会话首次非空披露后冻结整个工具面、`tools:sdk` 声明块与清单文本；冻结后新工具需新会话可见，调用已注销工具返回明确错误；`tool_slimmer_update_config` 可设分组、`coreMode` 等 |
+| `tool_search` / `tool_describe` / `tool_call` / `tool_slimmer_catalog` / `tool_slimmer_update_config` | 随包分发（MIT，`LICENSE.upstream`）的工具检索与渐进披露引擎：已延迟工具只列名称（tier 上限 2），描述与 schema 按需取；会话首次非空披露后冻结整个工具面、`tools:sdk` 声明块与清单文本；冻结后新工具需新会话可见，调用已注销工具返回明确错误；`tool_slimmer_update_config` 可设分组、`coreMode` 等。`freezeSdk` 使冻结的 `tools:sdk` 声明块在技能解锁时也保持不变；实验性 `incrementalCatalog` 下，延迟工具目录不再写入 runtime-context：基线、解锁增量与压缩重建都通过独立通道列出精确工具名，注入早于 `time-context`，压缩时释放冻结面以便重建 |
 
 工具面还支持技能分组门控：`godot-ai-orchestration` 与插件开发/市场相关工具组在对应技能加载前不出现在发现面，但仍在 `run_code` 内可调用；分组可在 patch 配置 `skillVisibility` 覆盖。
 
@@ -73,10 +73,10 @@ DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维
 
 ### 接口与配置
 
-bundle / patch 配置键与默认值：`enabled=true`、`scaffold="fill"`、`routeMaxFiles=40`、`inventoryPlan=false`、`bootstrap=true`、`bootstrapMaxChars=64000`、`bootstrapSubagents=false`、`subagentPrompt=true`、`subagentPromptFile="SUBAGENTS.md"`、`custToolOutlineChars=4000`、`custToolTimeoutMs=120000`、`custToolBackgroundAfterMs=1000`（`0..600000` ms，阻塞 `op=run` 超阈值自动转宿主后台，热生效）、`custToolPython="python"`、`custToolSharedDirs="shared"`、`skillVisibility={}`、`presetTheme` 与 `themes`（可变，设置面维护）、`seatProvider="spawn"`（`meta_seat dispatch` 调用的 subagent 传输 provider）、`seatDirectProviders="antigravity-native"`（逗号分隔的直连 provider，命中时经 `ctx.agents` 直连，空串关闭）、`seatSkillsDir="business-skills"`（相对 `.dsh` 的席位业务技能目录，或绝对路径）。
+bundle / patch 配置键与默认值：`enabled=true`、`scaffold="fill"`、`routeMaxFiles=40`、`inventoryPlan=false`、`bootstrap=true`、`bootstrapMaxChars=64000`、`bootstrapSubagents=false`、`subagentPrompt=true`、`subagentPromptFile="SUBAGENTS.md"`、`custToolOutlineChars=4000`、`custToolTimeoutMs=120000`、`custToolBackgroundAfterMs=1000`（`0..600000` ms，阻塞 `op=run` 超阈值自动转宿主后台，热生效）、`custToolPython="python"`、`custToolSharedDirs="shared"`、`freezeSdk=false`、`incrementalCatalog=false`、`catalogNoticeChannel="context"`（`context` 或 `user`）、`skillVisibility={}`、`presetTheme` 与 `themes`（可变，设置面维护）、`seatProvider="spawn"`（`meta_seat dispatch` 调用的 subagent 传输 provider）、`seatDirectProviders="antigravity-native"`（逗号分隔的直连 provider，命中时经 `ctx.agents` 直连，空串关闭）、`seatSkillsDir="business-skills"`（相对 `.dsh` 的席位业务技能目录，或绝对路径）。
 
 - 设置页独立栏「Meta-tools 配置」：
-  - `GET/POST /api/meta-tools/knobs`：读写设置字段并持久化到 `$DSH_HOME/meta-tools/config.json`；字段含 `enabled`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`routeMaxFiles`、`scaffold`、`root`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolBackgroundAfterMs`、`custToolPython`、`custToolSharedDirs`、`seatProvider`、`seatDirectProviders`、`seatSkillsDir`。
+  - `GET/POST /api/meta-tools/knobs`：读写设置字段并持久化到 `$DSH_HOME/meta-tools/config.json`；字段含 `enabled`、`inventoryPlan`、`bootstrap`、`bootstrapMaxChars`、`bootstrapSubagents`、`routeMaxFiles`、`scaffold`、`root`、`custToolOutlineChars`、`custToolTimeoutMs`、`custToolBackgroundAfterMs`、`custToolPython`、`custToolSharedDirs`、`freezeSdk`、`incrementalCatalog`、`catalogNoticeChannel`、`seatProvider`、`seatDirectProviders`、`seatSkillsDir`。
   - `GET/POST /api/meta-tools/config`：主题、活动主题、`subagentPrompt`、`subagentPromptFile`、`bootstrapSubagents`、席位列表与最近席位预设报告；POST 支持 `seat`（新建/保存席位）、`removeSeat`、`seatPrompt`（保存提示词文件），写请求校验同源。
   - `GET/POST /api/meta-tools/seat-file`：按 `id` 打开或保存席位提示词文件（返回工作区相对路径与正文）。
   - 设置栏席位区可直接编辑候选模型、推理强度、工具面与用途，并可跳转到对应的 SEAT.md 提示词文件进行查看和保存。

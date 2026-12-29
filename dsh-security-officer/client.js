@@ -434,7 +434,13 @@ function createOfficerShell(options) {
       '.so-update-dialog-card{width:min(560px,100%);max-height:70vh;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:12px;border:1px solid var(--dsw-alias-border-default,#30384b);background:var(--dsw-alias-bg-layer-1,#151923);color:var(--dsw-alias-label-primary);box-shadow:0 10px 30px color-mix(in srgb, #000 28%, transparent);}',
       '.so-update-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:10px;}',
       '.so-update-list{display:flex;flex-direction:column;gap:6px;}',
-      '.so-update-item{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 55%, transparent);cursor:pointer;}',
+      '.so-update-item{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 9px;border-radius:8px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 55%, transparent);cursor:pointer;}',
+      '.so-update-main{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap;}',
+      '.so-update-detail{flex:1 1 100%;font-size:10px;line-height:1.5;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;}',
+      '.so-update-results{display:flex;flex-direction:column;gap:4px;margin:4px 0;font-size:10px;line-height:1.5;}',
+      '.so-update-result{padding:6px 8px;border-radius:6px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-default,#30384b) 55%, transparent);background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#151923) 55%, transparent);}',
+      '.so-update-result.ok{border-color:color-mix(in srgb, #22c55e 45%, transparent);}',
+      '.so-update-result.err{border-color:color-mix(in srgb, #f59e0b 55%, transparent);background:color-mix(in srgb, #f59e0b 10%, transparent);}',
       '.so-update-item input{accent-color:var(--dsw-alias-state-success-primary,#22c55e);}',
       '.so-update-item .so-int-name{flex:1;min-width:0;overflow-wrap:anywhere;}',
       '.so-update-mechanism{margin:4px 0;padding:9px 11px;border-radius:8px;border:1px solid color-mix(in srgb, #f59e0b 55%, transparent);background:color-mix(in srgb, #f59e0b 12%, transparent);font-size:11px;line-height:1.6;}',
@@ -604,6 +610,8 @@ function createOfficerShell(options) {
       'decisions.airlockState.disabled': '已停用',
       'decisions.airlockState.mismatch': '接口不兼容',
       'decisions.airlockState.unhealthy': '运行异常',
+      'decisions.ackUpdateFailure': '确认已处理',
+      'decisions.ackUpdateFailureOk': '{name} 的更新失败已确认。',
       'decisions.activationUnhealthy': '插件激活失败（运行态：{state}）',
       'decisions.activationDisabled': '操作后插件仍未启用',
       'decisions.verifyUnavailable': '无法验证插件启用结果',
@@ -764,6 +772,20 @@ function createOfficerShell(options) {
       'updates.dialog.applying': '正在下载并安装…',
       'updates.dialog.reviewHint': '以下机制会影响更新后的启用状态：',
       'updates.mechanismFallback': '该联动插件会拦截更新后的插件，需完成它的审阅请求后才会真正启用。',
+      'updates.meta.defaultRegistry': '默认 registry',
+      'updates.meta.registry': '来源 registry：{registry}',
+      'updates.meta.gitSpec': 'Git spec：{spec}',
+      'updates.meta.candidates': '候选 {count} 个：{versions}',
+      'updates.meta.omitted': '另有 {count} 个候选未列出',
+      'updates.meta.attempts': '查询记录 {count} 条',
+      'updates.result.updated': '{name}：{from} → {to}（{application}）',
+      'updates.result.failed': '{name}：{from} → {to} 失败（阶段：{step}）',
+      'updates.result.failedAt': '失败阶段：{stage}',
+      'updates.result.error': '错误：{error}',
+      'updates.result.pendingBuilds': '待批准构建脚本：{names}',
+      'updates.result.approvedBuilds': '已批准构建脚本：{names}',
+      'updates.result.restore': '回滚恢复：{application}',
+      'updates.result.rolledBack': '已自动回退到 {from}',
       'footer.updated': '数据时间 {time}',
       'footer.mode': '能力面 · 供应链 · 运行状态',
       'footer.ack': '鸣谢：dsh-xray 0.11.0 [运行态健康思路来源] · dsh-context [前端侧边栏/主面板样式与布局参考]',
@@ -918,6 +940,8 @@ function createOfficerShell(options) {
       'decisions.airlockState.disabled': 'disabled',
       'decisions.airlockState.mismatch': 'interface mismatch',
       'decisions.airlockState.unhealthy': 'unhealthy',
+      'decisions.ackUpdateFailure': 'Acknowledge',
+      'decisions.ackUpdateFailureOk': 'Update failure for {name} acknowledged.',
       'decisions.activationUnhealthy': 'Plugin activation failed (runtime state: {state})',
       'decisions.activationDisabled': 'The plugin is still disabled after the action',
       'decisions.verifyUnavailable': 'Could not verify plugin activation',
@@ -1078,6 +1102,20 @@ function createOfficerShell(options) {
       'updates.dialog.applying': 'Downloading and installing…',
       'updates.dialog.reviewHint': 'These mechanisms affect whether updated plugins are enabled:',
       'updates.mechanismFallback': 'This linked plugin holds updated plugins until its review request is completed.',
+      'updates.meta.defaultRegistry': 'default registry',
+      'updates.meta.registry': 'registry: {registry}',
+      'updates.meta.gitSpec': 'Git spec: {spec}',
+      'updates.meta.candidates': '{count} candidate(s): {versions}',
+      'updates.meta.omitted': '{count} more candidate(s) omitted',
+      'updates.meta.attempts': '{count} lookup attempt(s)',
+      'updates.result.updated': '{name}: {from} → {to} ({application})',
+      'updates.result.failed': '{name}: {from} → {to} failed (step: {step})',
+      'updates.result.failedAt': 'Failed at: {stage}',
+      'updates.result.error': 'Error: {error}',
+      'updates.result.pendingBuilds': 'Pending build scripts: {names}',
+      'updates.result.approvedBuilds': 'Approved build scripts: {names}',
+      'updates.result.restore': 'Restore: {application}',
+      'updates.result.rolledBack': 'Automatically rolled back to {from}',
       'footer.updated': 'Data time {time}',
       'footer.mode': 'Capability · supply chain · runtime',
       'footer.ack': 'Acknowledgments: dsh-xray 0.11.0 [source for runtime-health ideas] · dsh-context [reference for sidebar/main-panel frontend styles and layout]',
@@ -1679,7 +1717,7 @@ function createOfficerShell(options) {
           }
           const data = body.data || {};
           setUpdateDialog(null);
-          setNotice({ ok: true, action: 'full', summary: body.summary || null, mechanisms: Array.isArray(data.mechanisms) ? data.mechanisms : [] });
+          setNotice({ ok: true, action: 'full', summary: body.summary || null, updates: data.updates && Array.isArray(data.updates.updates) ? data.updates.updates : [], mechanisms: Array.isArray(data.mechanisms) ? data.mechanisms : [] });
           await load();
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -1860,6 +1898,7 @@ function createOfficerShell(options) {
       // without a name, aggregate with the first action-declaring provider.
       const decisionStateFor = (...args) => {
         const providerName = args[0];
+        if (providerName === 'security-officer') return { ready: true, state: 'compatible', missingRpc: [], installed: true, enabled: true, provider: 'security-officer' };
         const aggregate = args.length === 0;
         const provider = aggregate
           ? decisionProvider
@@ -1881,8 +1920,8 @@ function createOfficerShell(options) {
         .map((provider) => decisionStateFor(provider.name))
         .filter((state) => state.installed && state.enabled && !state.ready);
       const airlockFallback = providerFallbacks.length === 0 ? null : h('div', { className: 'so-fallback-list' }, providerFallbacks.map((state) => h('div', { key: state.provider, className: 'so-status err' }, fmt(t('decisions.fallback'), { provider: state.provider, state: t('decisions.airlockState.' + state.state) }), h('a', { href: 'https://github.com/Dinwlooc/dsh-plugins/issues', target: '_blank', rel: 'noreferrer', className: 'so-link' }, t('decisions.issue')))));
-      const decisionActionLabels = { trust: 'decisions.approve', rescan: 'decisions.rescan', review: 'decisions.review', enable: 'decisions.enable' };
-      const decisionDoneKeys = { trust: 'decisions.trustOk', rescan: 'decisions.rescanInstalledOk', review: 'decisions.reviewOk', enable: 'decisions.enableOk' };
+      const decisionActionLabels = { trust: 'decisions.approve', rescan: 'decisions.rescan', review: 'decisions.review', enable: 'decisions.enable', 'ack-update-failure': 'decisions.ackUpdateFailure' };
+      const decisionDoneKeys = { trust: 'decisions.trustOk', rescan: 'decisions.rescanInstalledOk', review: 'decisions.reviewOk', enable: 'decisions.enableOk', 'ack-update-failure': 'decisions.ackUpdateFailureOk' };
       const decisionActionLabel = (action) => t(decisionActionLabels[action.id] || ('decisions.' + action.id));
       const decisionDoneKey = (actionId) => decisionDoneKeys[actionId] || 'decisions.rescanInstalledOk';
       const renderDecisionActions = (item) => {
@@ -2160,6 +2199,39 @@ function createOfficerShell(options) {
           list.map((item, index) => h('div', { key: String(item.id || 'mechanism') + ':' + String(item.provider || index) }, officerShell.localized(item.message, t) || t('updates.mechanismFallback'))),
         );
       };
+      const formatUpdateError = (error) => {
+        if (!error) return '';
+        if (typeof error === 'string') return error;
+        if (typeof error === 'object') {
+          const code = error.code ? String(error.code) : '';
+          const diagnostic = error.diagnostic ? String(error.diagnostic) : '';
+          return code && diagnostic ? code + ': ' + diagnostic : (code || diagnostic || JSON.stringify(error));
+        }
+        return String(error);
+      };
+      const renderUpdateEntries = (entries) => {
+        const list = Array.isArray(entries) ? entries.filter((entry) => entry && typeof entry === 'object') : [];
+        if (list.length === 0) return null;
+        return h('div', { className: 'so-update-results' }, list.map((entry, index) => {
+          const rolledBack = entry.rolledBack === true;
+          const ok = !rolledBack && entry.changed === true && (entry.application === 'applied' || entry.application === 'restart-required' || entry.application === 'overridden');
+          const lines = [];
+          if (rolledBack) {
+            lines.push(fmt(t('updates.result.rolledBack'), { name: String(entry.name || ''), from: String(entry.from ?? '—'), to: String(entry.to ?? '—') }));
+          } else {
+            lines.push(ok
+              ? fmt(t('updates.result.updated'), { name: String(entry.name || ''), from: String(entry.from ?? '—'), to: String(entry.to ?? '—'), application: String(entry.application || 'applied') })
+              : fmt(t('updates.result.failed'), { name: String(entry.name || ''), from: String(entry.from ?? '—'), to: String(entry.to ?? '—'), step: String(entry.step || '—') }));
+          }
+          if (!rolledBack && entry.rollbackError) lines.push(fmt(t('updates.result.error'), { error: formatUpdateError(entry.rollbackError) }));
+          if (entry.failedAt) lines.push(fmt(t('updates.result.failedAt'), { stage: String(entry.failedAt) }));
+          if (entry.error) lines.push(fmt(t('updates.result.error'), { error: formatUpdateError(entry.error) }));
+          if (Array.isArray(entry.pendingBuilds) && entry.pendingBuilds.length > 0) lines.push(fmt(t('updates.result.pendingBuilds'), { names: entry.pendingBuilds.join(', ') }));
+          if (Array.isArray(entry.approvedBuilds) && entry.approvedBuilds.length > 0) lines.push(fmt(t('updates.result.approvedBuilds'), { names: entry.approvedBuilds.join(', ') }));
+          if (entry.restore) lines.push(fmt(t('updates.result.restore'), { application: String(entry.restore.application || 'failed') }));
+          return h('div', { key: 'update-result:' + String(entry.name || index), className: 'so-update-result ' + (ok ? 'ok' : 'err') }, lines.map((line, lineIndex) => h('div', { key: lineIndex }, line)));
+        }));
+      };
       const last = data.lastUpdate;
       const updateCard = h('div', { className: 'so-card' },
         h('div', { className: 'so-card-head' }, h('span', { className: 'so-card-title' }, t('updates.title')), h('span', { className: 'so-card-sub' }, last ? last.capturedAt : '')),
@@ -2168,6 +2240,7 @@ function createOfficerShell(options) {
               (last.action === 'scan' ? t('updates.scan') : last.action === 'update' ? t('updates.update') : last.action === 'full' ? t('updates.full') : last.action) +
               (last.error ? ' · ' + fmt(t('updates.error'), { message: last.error }) : ' · ' + fmt(t('updates.summary'), { available: (last.scanSummary && last.scanSummary.updateAvailable) || 0, updated: (last.updateSummary && last.updateSummary.updated) || 0, failed: (last.updateSummary && last.updateSummary.failed) || 0 })))
           : h('div', { className: 'so-empty' }, t('updates.none')),
+        last ? renderUpdateEntries(last.updates) : null,
         last ? renderMechanismNotices(last.mechanisms) : null,
       );
 
@@ -2184,6 +2257,7 @@ function createOfficerShell(options) {
         notice.ok ? String(notice.action || 'action') + ' · ' + fmt(t('updates.summary'), { available: (notice.summary && notice.summary.scan && notice.summary.scan.updateAvailable) || (notice.scan && notice.scan.updateAvailable) || 0, updated: (notice.summary && notice.summary.updates && notice.summary.updates.updated) || (notice.updates && notice.updates.updated) || 0, failed: (notice.summary && notice.summary.updates && notice.summary.updates.failed) || (notice.updates && notice.updates.failed) || 0 }) : fmt(t('updates.error'), { message: notice.error }),
       ) : null);
       const noticeMechanisms = notice && notice.ok ? renderMechanismNotices(notice.mechanisms) : null;
+      const noticeUpdates = notice && notice.ok ? renderUpdateEntries(notice.updates) : null;
       const updateTargets = updateDialog && updateDialog.scan && Array.isArray(updateDialog.scan.bundles)
         ? updateDialog.scan.bundles.filter((bundle) => bundle && bundle.status === 'update-available' && bundle.latest && typeof bundle.latest.version === 'string')
         : [];
@@ -2201,11 +2275,30 @@ function createOfficerShell(options) {
                 updateTargets.length > 0 && updateSelected.length > 0 ? renderMechanismNotices(updateDialog.mechanisms) : null,
                 updateTargets.length === 0
                   ? h('div', { className: 'so-empty' }, t('updates.dialog.empty'))
-                  : h('div', { className: 'so-update-list' }, updateTargets.map((bundle) => h('label', { key: bundle.name, className: 'so-update-item' },
-                      h('input', { type: 'checkbox', checked: updateSelected.includes(bundle.name), disabled: updateApplying, onChange: () => toggleUpdateTarget(bundle.name) }),
-                      h('span', { className: 'so-int-name' }, String(bundle.name)),
-                      h('span', { className: 'so-int-meta' }, String(bundle.installedVersion ?? '—') + ' → ' + String(bundle.latest.version)),
-                    ))),
+                  : h('div', { className: 'so-update-list' }, updateTargets.map((bundle) => {
+                      const metaParts = [];
+                      if (bundle.sourceKind === 'git' || (bundle.latest && typeof bundle.latest.spec === 'string')) {
+                        const spec = bundle.latest && typeof bundle.latest.spec === 'string' ? bundle.latest.spec : String(bundle.source || '—');
+                        metaParts.push(fmt(t('updates.meta.gitSpec'), { spec }));
+                      } else if (bundle.registry) {
+                        metaParts.push(fmt(t('updates.meta.registry'), { registry: String(bundle.registry) }));
+                      } else {
+                        metaParts.push(t('updates.meta.defaultRegistry'));
+                      }
+                      const candidateVersions = Array.isArray(bundle.candidates) ? bundle.candidates.map((candidate) => candidate && candidate.version).filter((version) => typeof version === 'string') : [];
+                      if (candidateVersions.length > 0) metaParts.push(fmt(t('updates.meta.candidates'), { count: candidateVersions.length, versions: candidateVersions.slice(0, 6).join(', ') + (candidateVersions.length > 6 ? ' …' : '') }));
+                      if (Number(bundle.omitted) > 0) metaParts.push(fmt(t('updates.meta.omitted'), { count: Number(bundle.omitted) }));
+                      const attemptCount = Array.isArray(bundle.attempts) ? bundle.attempts.length : 0;
+                      if (attemptCount > 0) metaParts.push(fmt(t('updates.meta.attempts'), { count: attemptCount }));
+                      return h('label', { key: bundle.name, className: 'so-update-item' },
+                        h('input', { type: 'checkbox', checked: updateSelected.includes(bundle.name), disabled: updateApplying, onChange: () => toggleUpdateTarget(bundle.name) }),
+                        h('span', { className: 'so-update-main' },
+                          h('span', { className: 'so-int-name' }, String(bundle.name)),
+                          h('span', { className: 'so-int-meta' }, String(bundle.installedVersion ?? '—') + ' → ' + String(bundle.latest.version)),
+                        ),
+                        h('span', { className: 'so-update-detail' }, metaParts.join(' · ')),
+                      );
+                    })),
                 updateDialog.error ? h('div', { className: 'so-status err' }, fmt(t('updates.error'), { message: updateDialog.error })) : null,
               ),
           h('div', { className: 'so-update-dialog-actions' },
@@ -2432,6 +2525,7 @@ function createOfficerShell(options) {
         state.error ? h('div', { className: 'so-status err' }, fmt(t('status.error'), { message: state.error })) : null,
         versionScanPending ? h('div', { className: 'so-status' }, h('span', { className: 'so-spin' }), t('status.versionScan')) : null,
         noticeNode,
+        noticeUpdates,
         noticeMechanisms,
         h('div', { className: 'so-grid' }, stats.map(([labelKey, value, hintKey, accent]) => h('div', { className: 'so-stat', key: labelKey, style: { '--so-accent': accent } },
           h('div', { className: 'so-stat-label' }, t(labelKey)),

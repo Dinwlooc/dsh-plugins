@@ -110,6 +110,11 @@ export const Config = Schema.object({
     // Folder names of the cross-type area (Owner: 公共区). Anything else that is
     // not a registered task type is reported as unclassified, never silently accepted.
     custToolSharedDirs: Schema.string().default("shared"),
+    // Session-frozen tools:sdk declaration pin: unlocks refresh the deferred catalog only.
+    freezeSdk: Schema.boolean().default(false),
+    // Experimental incremental deferred-catalog delivery: unlocks emit delta notices on an independent channel.
+    incrementalCatalog: Schema.boolean().default(false),
+    catalogNoticeChannel: Schema.string().default("context"),
     presetTheme: Schema.string().volatile(),
     // Group → tool-name patterns, injected after a successful `skill` call (see lib/skill-visibility.js).
     skillVisibility: Schema.dict(Schema.array(Schema.string())).default({}),
@@ -154,7 +159,7 @@ export function apply(ctx, rawConfig) {
     // cannot resolve the peer packages must not take the whole plugin down.
     ctx.effect(() => {
         import("./tool-search.js")
-            .then(({ installToolSearch }) => installToolSearch(ctx, undefined, skillGate))
+            .then(({ installToolSearch }) => installToolSearch(ctx, undefined, skillGate, cfg))
             .catch((error) => {
                 try { ctx.logger?.warn?.("dsh-meta-tools: tool-search unavailable: " + (error?.message ?? error)); } catch { /* best-effort */ }
             });
@@ -365,6 +370,9 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'custToolBackgroundAfterMs', type: 'number', min: 0, max: 600000, label: '工具自动转后台阈值(ms)', hint: 'custom_tool op=run 阻塞执行超过该毫秒数自动转入宿主后台任务（默认 1000，最小 0 表示立即转后台）；需重新加载或调整即时生效。' },
     { key: 'custToolPython', type: 'string', label: 'python 解释器', hint: 'run 执行 .py 工具时用的可执行名。' },
     { key: 'custToolSharedDirs', type: 'string', label: '工具库公共区目录名', hint: '跨类型工具的目录名（逗号分隔）；顶层既不是注册任务类型也不是公共区的，会在列表里标为未归类。' },
+    { key: 'freezeSdk', type: 'boolean', label: '冻结 SDK 声明段', hint: '开：会话首次装配后 tools:sdk 声明文本永久冻结，技能解锁只刷新 deferred 清单、不重渲染 SDK 段；搜索与 tool_describe 不受影响。' },
+    { key: 'incrementalCatalog', type: 'boolean', label: '延迟工具增量注入（实验）', hint: '开：延迟工具目录不写入 runtime-context；基线清单、后续解锁增量与压缩后的重建清单都走独立注入通道，逐行列出精确工具名；注入位于 time-context 之前，避免外部快照重建重复携带目录。' },
+    { key: 'catalogNoticeChannel', type: 'enum', options: [{ value: 'context', label: '上下文注入（developer）' }, { value: 'user', label: '用户消息（user）' }], label: '增量通知通道', hint: '仅增量注入实验模式生效：context=developer/message 注入行；user=user/message 追加。两者在 agent/request 边界写入，早于 time-context 与系统提示，不改写系统提示。' },
     { key: 'seatProvider', type: 'string', label: '席位调遣传输', hint: 'meta_seat dispatch 调用的 subagents.startActivation provider 名，默认 spawn。' },
     { key: 'seatDirectProviders', type: 'string', label: '席位直连提供方', hint: '逗号分隔的 LLM provider 名；命中时 meta_seat dispatch 使用 ctx.agents.create/resume + followup 直连（人类消息来源），默认 antigravity-native；留空关闭直连。' },
     { key: 'seatSkillsDir', type: 'string', label: '席位业务技能目录', hint: '相对 .dsh 的目录名，或绝对路径；席位声明 skills 时只从该目录的隔离技能提供者读取。' },

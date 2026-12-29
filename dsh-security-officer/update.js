@@ -10,6 +10,7 @@ import { buildTargetCatalog } from './integrations/target-catalog.js';
 import { collectOfficerPatches, createOfficerPatchesSection } from './lib/officer-kit/index.js';
 import { officerErrorIssue, hostUnavailableIssue, mergeIssues, collectChecksIssues } from './issues.js';
 import { readAirlockObservations, buildAirlockObservations, saveAirlockObservations } from './integrations/airlock.js';
+import { updateFailureAnomalies, recordUpdateFailure } from './update-failures.js';
 
 export const UPDATE_TOOL_SCHEMA = 'dsh-security-officer/security-update@1';
 
@@ -309,7 +310,7 @@ export async function applyUpdates(pluginManager, scan, options = {}) {
         capturedAt: new Date().toISOString(),
         updates: [],
         issues: [],
-        summary: { targets: 0, updated: 0, restartRequired: 0, failed: 0 },
+        summary: { targets: 0, updated: 0, restartRequired: 0, failed: 0, rolledBack: 0 },
     };
     const manager = managerOf(pluginManager);
     if (!manager || typeof manager.updateBundle !== 'function') {
@@ -655,7 +656,7 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
     const trustAudit = mergeTrustAudit(findings, trustIntegration ? trustIntegration.data : null);
     const capabilitiesOut = { ...capabilities, trustAudit };
     const decisions = signals.decisions;
-    const anomalies = signals.anomalies;
+    const anomalies = [...signals.anomalies, ...buildUpdateFailureAnomalies(env, capturedAt)];
     const privacy = {
         schema: 'dsh-security-officer/privacy@1',
         capturedAt,
@@ -669,6 +670,10 @@ export async function unifiedChecks({ pluginManager, config = {}, env = process.
     const patchIssues = Array.isArray(patchCollection.issues) ? patchCollection.issues : [];
     const issues = mergeIssues(baseIssues, patchIssues);
     return { ok, schema: 'dsh-security-officer/checks@1', capturedAt, capabilities: capabilitiesOut, host, integrations, fiveDimensions, inventory, targetCatalog, runtime, risk, decisions, anomalies, privacy, patches: patchCollection, patchSection, issues };
+}
+
+export function buildUpdateFailureAnomalies(env = process.env, now = new Date()) {
+    try { return updateFailureAnomalies(env, now); } catch { return []; }
 }
 
 export async function runSecurityUpdate({ action = 'scan', pluginManager, pluginMarket, config = {}, env = process.env, now = new Date(), runtimeProvider, scanState, serviceProbe, preview = false, selected } = {}) {
@@ -724,9 +729,107 @@ export async function runSecurityUpdate({ action = 'scan', pluginManager, plugin
     if (action === 'full' && preview === true) return { ...base, ok: true, preview: true, scan, mechanisms: previewMechanisms, issues: scan.issues || [] };
     const updates = await applyUpdates(pluginManager, scan, selected !== undefined ? { selected } : {});
     if (!updates.ok) return { ...base, ok: false, error: updates.error, scan, updates, mechanisms, issues: mergeIssues(scan.issues, updates.issues) };
+    const failureManager = managerOf(pluginManager);
+    const okApps = new Set(['applied', 'restart-required', 'overridden']);
+    const readRuntime = () => (typeof runtimeProvider === 'function' ? (() => { try { return jsonSafe(runtimeProvider()); } catch { return null; } })() : null);
+    const readBundles = async () => {
+        if (!failureManager || typeof failureManager.listBundles !== 'function') return null;
+        try { const list = await failureManager.listBundles(); return Array.isArray(list) ? jsonSafe(list) : null; } catch { return null; }
+    };
+    const activationFailureFor = (entry, runtime, bundles) => {
+        const unhealthy = runtime && Array.isArray(runtime.unhealthy) ? runtime.unhealthy.find((item) => item && item.name === entry.name) : null;
+        if (unhealthy) {
+            const fibers = Array.isArray(unhealthy.fibers) ? unhealthy.fibers : [];
+            const badFibers = fibers.filter((fiber) => fiber && (String(fiber.state || '').toUpperCase() === 'FAILED' || String(fiber.state || '').toLowerCase().includes('error') || fiber.error));
+            if (fibers.length === 0 || badFibers.length > 0) return { reason: 'activation-failed', detail: { fibers: badFibers.length > 0 ? badFibers : fibers } };
+        }
+        if (bundles) {
+            const pre = scan.bundles.find((bundle) => bundle && bundle.name === entry.name) || null;
+            const post = bundles.find((bundle) => bundle && bundle.name === entry.name) || null;
+            if (pre && pre.enabled === true && post && (post.enabled === false || post.error)) {
+                return { reason: 'activation-failed', detail: { enabled: post.enabled === true, error: post.error ?? null } };
+            }
+        }
+        return null;
+    };
+    // Activation can settle asynchronously after the host returns (the fiber may fail or the
+    // host may disable the bundle a moment later), so poll runtime health and bundles briefly.
+    const settleMs = 800;
+    const settleStepMs = 100;
+    let runtimeAfter = readRuntime();
+    let postBundles = await readBundles();
+    const checkable = updates.updates.filter((entry) => entry && okApps.has(entry.application));
+    if (typeof runtimeProvider === 'function' && checkable.length > 0) {
+        for (let waited = 0; ; waited += settleStepMs) {
+            if (checkable.some((entry) => activationFailureFor(entry, runtimeAfter, postBundles))) break;
+            if (waited >= settleMs) break;
+            await new Promise((resolve) => setTimeout(resolve, settleStepMs));
+            runtimeAfter = readRuntime();
+            postBundles = await readBundles();
+        }
+    }
+    for (const entry of updates.updates) {
+        if (!entry || typeof entry !== 'object') continue;
+        const okApplication = okApps.has(entry.application);
+        const failedApplication = entry.application === 'failed' || entry.application === 'cancelled';
+        let reason = null;
+        let detail = null;
+        if (okApplication) {
+            const detected = activationFailureFor(entry, runtimeAfter, postBundles);
+            if (detected) { reason = detected.reason; detail = detected.detail; }
+        } else if (failedApplication) {
+            reason = entry.application === 'cancelled' ? 'update-cancelled' : 'update-failed';
+            detail = { failedAt: entry.failedAt ?? null, error: entry.error ?? null };
+        }
+        if (!reason) continue;
+        const restore = entry.restore && typeof entry.restore === 'object' ? entry.restore : null;
+        const restoreOk = Boolean(restore && (restore.changed === true || restore.application === 'applied' || restore.application === 'restart-required' || restore.application === 'overridden'));
+        let rolledBack = restoreOk;
+        let rollbackError = null;
+        if (!restoreOk) {
+            const row = scan.bundles.find((bundle) => bundle && bundle.name === entry.name) || null;
+            const isGit = Boolean(row && row.sourceKind === 'git');
+            const previousSpec = isGit ? (row && row.source ? String(row.source) : '') : (typeof entry.from === 'string' && entry.from !== '' ? entry.name + '@' + entry.from : '');
+            const rollbackOptions = { enabled: true };
+            if (!isGit && row && row.registry) rollbackOptions.registry = row.registry;
+            try {
+                if (!failureManager || typeof failureManager.removeBundle !== 'function' || typeof failureManager.installBundle !== 'function') {
+                    throw new Error('host pluginManager does not support removeBundle/installBundle');
+                }
+                if (previousSpec === '') throw new Error('previous spec is unavailable');
+                await failureManager.removeBundle(entry.name);
+                const rollbackRaw = await failureManager.installBundle(previousSpec, rollbackOptions);
+                const rollbackResult = rollbackRaw && rollbackRaw.result ? rollbackRaw.result : rollbackRaw;
+                const rollbackApp = rollbackResult && typeof rollbackResult.application === 'string' ? rollbackResult.application : null;
+                if (rollbackApp === 'applied' || rollbackApp === 'restart-required' || rollbackApp === 'overridden') rolledBack = true;
+                else rollbackError = jsonSafe(rollbackResult && rollbackResult.error ? rollbackResult.error : (rollbackResult || { application: rollbackApp || 'failed' }));
+            } catch (error) {
+                rollbackError = { code: 'rollback-exception', diagnostic: String(error && error.message ? error.message : error) };
+            }
+        }
+        entry.failureReason = reason;
+        entry.rolledBack = rolledBack;
+        entry.rollbackError = rolledBack ? null : (rollbackError ?? { code: 'rollback-failed' });
+        try {
+            const recorded = recordUpdateFailure({ name: entry.name, from: entry.from ?? null, to: entry.to ?? null, attemptedAt: capturedAt, reason, detail, rolledBack, rollbackError: entry.rollbackError }, env);
+            entry.failureId = recorded && recorded.id ? recorded.id : null;
+        } catch { entry.failureId = null; }
+    }
+    let updatedCount = 0;
+    let failedCount = 0;
+    let rolledBackCount = 0;
+    let restartCount = 0;
+    for (const entry of updates.updates) {
+        if (!entry || typeof entry !== 'object') continue;
+        const ownOk = entry.rolledBack !== true && !entry.failureReason && entry.changed === true && (entry.application === 'applied' || entry.application === 'restart-required' || entry.application === 'overridden');
+        if (ownOk) updatedCount += 1; else failedCount += 1;
+        if (entry.rolledBack === true) rolledBackCount += 1;
+        if (entry.application === 'restart-required') restartCount += 1;
+    }
+    updates.summary = { ...updates.summary, updated: updatedCount, failed: failedCount, restartRequired: restartCount, rolledBack: rolledBackCount };
     if (scanState && scanState.scan === scan) {
         const applied = new Map(updates.updates
-            .filter((entry) => entry.changed === true && (entry.application === 'applied' || entry.application === 'restart-required' || entry.application === 'overridden') && typeof entry.to === 'string')
+            .filter((entry) => entry && entry.rolledBack !== true && !entry.failureReason && entry.changed === true && (entry.application === 'applied' || entry.application === 'restart-required' || entry.application === 'overridden') && typeof entry.to === 'string')
             .map((entry) => [entry.name, entry.to]));
         if (applied.size > 0) {
             const bundlesNext = scan.bundles.map((row) => {
@@ -741,7 +844,7 @@ export async function runSecurityUpdate({ action = 'scan', pluginManager, plugin
         }
     }
     const updatedNames = updates.updates
-        .filter((entry) => entry.changed === true && (entry.application === 'applied' || entry.application === 'restart-required' || entry.application === 'overridden'))
+        .filter((entry) => entry && entry.rolledBack !== true && !entry.failureReason && entry.changed === true && (entry.application === 'applied' || entry.application === 'restart-required' || entry.application === 'overridden'))
         .map((entry) => entry.name);
     const resultMechanisms = updatedNames.length > 0 ? mechanisms.map((mechanism) => ({ ...mechanism, targets: updatedNames })) : [];
     if (action === 'update') return { ...base, ok: true, scan, updates, mechanisms: resultMechanisms, issues: mergeIssues(scan.issues, updates.issues) };

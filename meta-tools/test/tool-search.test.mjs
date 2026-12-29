@@ -118,7 +118,7 @@ const clashCtx = {
 };
 let clashThrew = false;
 try { installToolSearch(clashCtx); } catch { clashThrew = true; }
-ok("name clash skips tools but keeps the freeze hook", !clashThrew && registeredOnClash === 0 && clashHooks === 4 && clashEffects === 2, "hooks=" + clashHooks + " effects=" + clashEffects);
+ok("name clash skips tools but keeps the freeze hook", !clashThrew && registeredOnClash === 0 && clashHooks === 6 && clashEffects === 2, "hooks=" + clashHooks + " effects=" + clashEffects);
 
 // 7. strict ptc: tool_call is not declared (nested dispatch cannot work there)
 {
@@ -435,6 +435,201 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
     e.lockAgent(wrapA);
     e.clearLock(wrapB);
     ok("lock release is keyed by session id across Agent wrappers", !e.locks.has("lock-session") && !e.lastAllowed.has("lock-session"));
+}
+// 18. option A: `freezeSdk` pins the frozen SDK declaration block across a SKILL unlock
+{
+    const { createSkillGate } = await import("../lib/skill-visibility.js");
+    const { parseRuntimeFile } = await import("../lib/tools/config.js");
+    const { mkdtemp, rm, mkdir, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const names = ["run_code", "tool_search", "tool_describe", "tool_call", "todo_write", "read", "glob", "godot-files", "godot_check", "plugin_manager", "plugin_market"];
+    for (let i = 0; i < 20; i++) names.push("tool_" + i);
+    const makeFace = async (dir, freezeSdk, cfg) => {
+        await mkdir(join(dir, ".dsh"), { recursive: true });
+        await writeFile(join(dir, ".dsh", "dsh-tool-search.json"), JSON.stringify(freezeSdk === undefined ? {} : { freezeSdk }), "utf8");
+        const schemas = names.map((n) => ({ name: n, description: "d " + n, parameters: { type: "object", properties: {} } }));
+        let hook;
+        const ctx = {
+            tools: {
+                getAll: () => schemas.map((s) => ({ ...s })),
+                get: (n) => schemas.find((s) => s.name === n),
+                execute: async () => ({}),
+                register: () => () => {},
+            },
+            logger: { warn() {} },
+            on: (event, fn) => { if (event === "system-prompt/assemble") hook = fn; return () => {}; },
+            effect: (fn) => fn(),
+        };
+        const gate = createSkillGate({});
+        const built = createToolSearch(ctx);
+    installToolSearch(ctx, built, gate, cfg);
+        const agent = { session: { id: "freeze-sdk-" + dir, header: { cwd: dir } } };
+        const assembly = () => ({
+            sections: [{ name: "tools:sdk", text: "interface ToolArgsMap {\n}\ninterface ToolOutputMap {\n}" }],
+            tools: schemas.map((s) => ({ ...s })),
+            contexts: [],
+        });
+        const run = async () => hook(undefined, { scope: agent, session: agent.session }, async () => assembly());
+        return { built, gate, agent, run };
+    };
+    const sdkOf = (a) => { const s = (a.sections || []).find((x) => x.name === "tools:sdk"); return s ? s.text : ""; };
+    const catalogOf = (a) => (a.contexts.find((c) => c.name === "tool-search:catalog") || { text: "" }).text;
+    ok("freezeSdk parser accepts true", parseRuntimeFile('{"freezeSdk":true}', "x").freezeSdk === true);
+    let badFreeze = false;
+    try { parseRuntimeFile('{"freezeSdk":"yes"}', "x"); } catch { badFreeze = true; }
+    ok("freezeSdk parser rejects a non-boolean", badFreeze);
+    const tmpOn = await mkdtemp(join(tmpdir(), "mt-freeze-sdk-on-"));
+    const tmpOff = await mkdtemp(join(tmpdir(), "mt-freeze-sdk-off-"));
+    const tmpCfg = await mkdtemp(join(tmpdir(), "mt-freeze-sdk-cfg-"));
+    try {
+        const on = await makeFace(tmpOn, true);
+        const firstOn = await on.run();
+        // The stub renderer emits an empty SDK block, so seed the frozen face with a
+        // distinctive text to simulate the host-rendered `tools:sdk` block.
+        const frozenOn = on.built.frozen.get("session:" + on.agent.session.id);
+        if (frozenOn && typeof frozenOn === "object") frozenOn.sdk = "SDK-FROZEN-A";
+        ok("control: the first face freezes per session", frozenOn !== undefined && typeof frozenOn === "object");
+        on.built.engine.warmTools(on.agent, ["read"]);
+        on.gate.reveal("godot-ai-orchestration", on.agent);
+        const secondOn = await on.run();
+        ok("freezeSdk: unlock keeps the frozen SDK block", sdkOf(secondOn) === "SDK-FROZEN-A", "got: " + sdkOf(secondOn).slice(0, 60));
+        ok("freezeSdk: unlock still refreshes the deferred catalog", catalogOf(secondOn).includes("godot-files") && catalogOf(secondOn).includes("godot_check"));
+        const found = await on.built.engine.search("godot-files", 5, on.agent);
+        ok("freezeSdk: search still finds unlocked tools", Array.isArray(found.matches) && found.matches.some((m) => m.name === "godot-files"));
+        const off = await makeFace(tmpOff, undefined);
+        const firstOff = await off.run();
+        const frozenOff = off.built.frozen.get("session:" + off.agent.session.id);
+        if (frozenOff && typeof frozenOff === "object") frozenOff.sdk = "SDK-FROZEN-B";
+        off.built.engine.warmTools(off.agent, ["read"]);
+        off.gate.reveal("godot-ai-orchestration", off.agent);
+        const secondOff = await off.run();
+        ok("bad sample: without freezeSdk the unlock re-renders the SDK block", sdkOf(secondOff) !== "SDK-FROZEN-B");
+        // frontend switch: the Meta-tools settings value (cfg.freezeSdk) drives the same pin
+        const cfgFace = await makeFace(tmpCfg, undefined, { freezeSdk: true });
+        await cfgFace.run();
+        const frozenCfg = cfgFace.built.frozen.get("session:" + cfgFace.agent.session.id);
+        if (frozenCfg && typeof frozenCfg === "object") frozenCfg.sdk = "SDK-FROZEN-C";
+        cfgFace.built.engine.warmTools(cfgFace.agent, ["read"]);
+        cfgFace.gate.reveal("godot-ai-orchestration", cfgFace.agent);
+        const secondCfg = await cfgFace.run();
+        ok("freezeSdk from settings cfg keeps the frozen SDK block", sdkOf(secondCfg) === "SDK-FROZEN-C", "got: " + sdkOf(secondCfg).slice(0, 60));
+    } finally {
+        await rm(tmpOn, { recursive: true, force: true });
+        await rm(tmpOff, { recursive: true, force: true });
+        await rm(tmpCfg, { recursive: true, force: true });
+    }
+}
+// 19. experimental incremental mode (Plan A): baseline + deltas through the independent channel,
+// exact names, dual mode, runtime-context untouched, compaction resync, notice order before time-context
+{
+    const { createSkillGate } = await import("../lib/skill-visibility.js");
+    const { formatCatalogDelta, formatCatalogBaseline, catalogNamesOf } = await import("../lib/tool-search.js");
+    const { parseRuntimeFile } = await import("../lib/tools/config.js");
+    const { mkdtemp, rm, mkdir, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const names = ["run_code", "tool_search", "tool_describe", "tool_call", "todo_write", "read", "glob", "godot-files", "godot_check", "plugin_manager", "plugin_market"];
+    for (let i = 0; i < 20; i++) names.push("tool_" + i);
+    const makeFace = async (dir, cfg, runtime) => {
+        await mkdir(join(dir, ".dsh"), { recursive: true });
+        if (runtime !== undefined) await writeFile(join(dir, ".dsh", "dsh-tool-search.json"), JSON.stringify(runtime), "utf8");
+        const schemas = names.map((n) => ({ name: n, description: "d " + n, parameters: { type: "object", properties: {} } }));
+        const hooks = new Map();
+        const appended = [];
+        const ctx = {
+            tools: { getAll: () => schemas.map((s) => ({ ...s })), get: (n) => schemas.find((s) => s.name === n), execute: async () => ({}), register: () => () => {} },
+            logger: { warn() {} },
+            on: (event, fn) => { const list = hooks.get(event) ?? []; list.push(fn); hooks.set(event, list); return () => {}; },
+            effect: (fn) => fn(),
+        };
+        const gate = createSkillGate({});
+        const built = createToolSearch(ctx);
+        installToolSearch(ctx, built, gate, cfg);
+        const agent = { session: { id: "inc-" + dir, header: { cwd: dir }, append: (kind, payload) => { appended.push({ kind, payload }); return {}; } } };
+        const assembly = () => ({
+            sections: [{ name: "tools:sdk", text: "interface ToolArgsMap {\n}\ninterface ToolOutputMap {\n}" }],
+            tools: schemas.map((s) => ({ ...s })),
+            contexts: [],
+        });
+        const run = async () => (hooks.get("system-prompt/assemble")[0])(undefined, { scope: agent, session: agent.session }, async () => assembly());
+        const request = async (turn = 1, step = 1) => { for (const fn of hooks.get("agent/request") ?? []) await fn({ agent, turn, step }, async () => ({})); };
+        const sessionEvent = (event) => { for (const fn of hooks.get("session/event") ?? []) fn(agent.session, event); };
+        return { built, gate, agent, run, request, sessionEvent, appended, hooks };
+    };
+    const catalogOf = (a) => (a.contexts.find((c) => c.name === "tool-search:catalog") || { text: "" }).text;
+    const textOf = (entry) => (entry?.payload?.message?.content?.[0]?.text) ?? (entry?.payload?.content?.[0]?.text) ?? "";
+    ok("incremental parser accepts mode and channel", parseRuntimeFile('{"incrementalCatalog":true,"catalogNoticeChannel":"user"}', "x").incrementalCatalog === true && parseRuntimeFile('{"catalogNoticeChannel":"user"}', "x").catalogNoticeChannel === "user");
+    let badChannel = false;
+    try { parseRuntimeFile('{"catalogNoticeChannel":"system"}', "x"); } catch { badChannel = true; }
+    ok("incremental parser rejects unknown channel", badChannel);
+    ok("incremental formatters keep exact names and the parser extracts them", catalogNamesOf(formatCatalogBaseline(["tool_0", "mcp__godot-ai__scene_manage"])).join(",") === "tool_0,mcp__godot-ai__scene_manage" && formatCatalogDelta(["a"]) .includes("- a"));
+    const tmp1 = await mkdtemp(join(tmpdir(), "mt-inc-ctx-"));
+    try {
+        const face = await makeFace(tmp1, { incrementalCatalog: true, catalogNoticeChannel: "context" });
+        const first = await face.run();
+        ok("incremental: runtime-context carries no deferred catalog", catalogOf(first) === "" && !first.contexts.some((c) => c.name === "tool-search:catalog"));
+        ok("incremental: notices use agent/request, not agent/pre-step", (face.hooks.get("agent/request") ?? []).length === 1 && (face.hooks.get("agent/pre-step") ?? []).length === 0);
+        await face.request(1, 1);
+        ok("incremental: baseline notice uses developer/message", face.appended.length === 1 && face.appended[0].kind === "developer/message" && face.appended[0].payload.turn === 1 && face.appended[0].payload.step === 1);
+        const baselineText = textOf(face.appended[0]);
+        ok("incremental: baseline lists every exact deferred tool name", baselineText.includes("- tool_0") && baselineText.includes("- tool_19") && !baselineText.includes("godot-files"), baselineText.slice(0, 160));
+        await face.request(1, 2);
+        ok("incremental: baseline is delivered once per freeze epoch", face.appended.length === 1);
+        face.gate.reveal("godot-ai-orchestration", face.agent);
+        const second = await face.run();
+        ok("incremental: unlock still leaves runtime-context without the catalog", catalogOf(second) === "");
+        await face.request(3, 4);
+        ok("incremental: delta uses developer/message at request boundary", face.appended.length === 2 && face.appended[1].kind === "developer/message" && face.appended[1].payload.turn === 3 && face.appended[1].payload.step === 4);
+        const msg = face.appended[1]?.payload?.message ?? {};
+        const text = textOf(face.appended[1]);
+        ok("incremental: delta lists only the newly unlocked exact names", text.includes("- godot-files") && text.includes("- godot_check") && !text.includes("- tool_0") && !text.includes("plugin_manager"), text.slice(0, 200));
+        ok("incremental: notice source is meta-tools catalog-delta", msg.source?.kind === "dsh-meta-tools" && msg.source?.form === "tool-catalog-delta" && msg.role === "developer");
+        await face.run();
+        await face.request(3, 5);
+        ok("incremental: delta is delivered once per unlock", face.appended.length === 2);
+        face.built.engine.warmTools(face.agent, ["read"]);
+        await face.run();
+        await face.request(3, 6);
+        ok("incremental: ordinary drift stays hidden and silent", face.appended.length === 2);
+        face.gate.reveal("plugin", face.agent);
+        await face.run();
+        await face.request(3, 6);
+        const text2 = textOf(face.appended[2]);
+        ok("incremental: second delta lists only newly revealed group names", face.appended.length === 3 && text2.includes("- plugin_manager") && text2.includes("- plugin_market") && !text2.includes("- godot-files"), text2.slice(0, 160));
+        face.sessionEvent({ type: "compaction/end" });
+        ok("incremental: compaction releases the frozen face", !face.built.frozen.has("session:" + face.agent.session.id));
+        const afterCompact = await face.run();
+        ok("incremental: runtime-context stays clean after compaction", catalogOf(afterCompact) === "");
+        await face.request(3, 7);
+        const resync = textOf(face.appended[3]);
+        ok("incremental: compaction resync sends the current full exact catalog", face.appended.length === 4 && resync.includes("- godot-files") && resync.includes("- plugin_manager") && resync.includes("- tool_0") && face.built.frozen.has("session:" + face.agent.session.id), resync.slice(0, 160));
+    } finally { await rm(tmp1, { recursive: true, force: true }); }
+    const tmp2 = await mkdtemp(join(tmpdir(), "mt-inc-user-"));
+    try {
+        const face = await makeFace(tmp2, { incrementalCatalog: true, catalogNoticeChannel: "user" });
+        await face.run();
+        await face.request(1, 1);
+        ok("incremental: user channel baseline appends user/message", face.appended.length === 1 && face.appended[0].kind === "user/message" && face.appended[0].payload.role === "user" && face.appended[0].payload.source?.form === "tool-catalog-delta");
+        face.gate.reveal("godot-ai-orchestration", face.agent);
+        await face.run();
+        face.sessionEvent({ type: "compaction/start" });
+        await face.request(1, 2);
+        ok("incremental: compaction clears queued deltas and baseline marker", face.appended.length === 1);
+        await face.run();
+        await face.request(1, 3);
+        ok("incremental: next assembly after compaction queues a fresh user baseline", face.appended.length === 2 && textOf(face.appended[1]).includes("- godot-files") && textOf(face.appended[1]).includes("- tool_0"));
+    } finally { await rm(tmp2, { recursive: true, force: true }); }
+    const tmp3 = await mkdtemp(join(tmpdir(), "mt-inc-file-"));
+    try {
+        const face = await makeFace(tmp3, undefined, { incrementalCatalog: true, catalogNoticeChannel: "user" });
+        await face.run();
+        await face.request(1, 1);
+        face.gate.reveal("godot-ai-orchestration", face.agent);
+        await face.run();
+        await face.request(1, 2);
+        ok("incremental: runtime config file selects mode and channel", face.appended.length === 2 && face.appended[0].kind === "user/message" && face.appended[1].kind === "user/message");
+    } finally { await rm(tmp3, { recursive: true, force: true }); }
 }
 console.log(out.join("\n"));
 console.log("RESULT tool-search-fixtures: " + out.filter((l) => l.startsWith("PASS")).length + "/" + out.length + (real ? " (host modules)" : " (stubs)"));

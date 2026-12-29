@@ -23,11 +23,12 @@ import {
 } from './lib/officer-kit/index.js';
 import { hostUnavailableIssue, officerErrorIssue, mergeIssues } from './issues.js';
 import { MESSAGES } from './messages.js';
+import { ackUpdateFailure as ackUpdateFailureRecord } from './update-failures.js';
 
 export const OFFICER_ID = 'security-officer';
 export const OFFICER_PACKAGE_NAME = '@dinwlooc/dsh-security-officer';
 const CHANGELOG_FILE = new URL('./changelog.json', import.meta.url);
-export const OFFICER_VERSION = '0.5.1';
+export const OFFICER_VERSION = '0.5.2';
 export const OFFICER_DISPLAY_NAME = 'Security Officer';
 export const OFFICER_CAPABILITIES = Object.freeze([
     'security.checks',
@@ -278,6 +279,7 @@ export function createDashboardActions({ state, getPluginManager, getPluginMarke
                 preview: false,
                 scanSummary: result.scan && result.scan.summary ? result.scan.summary : null,
                 updateSummary: result.updates && result.updates.summary ? result.updates.summary : null,
+                updates: result.updates && Array.isArray(result.updates.updates) ? result.updates.updates : [],
                 mechanisms: Array.isArray(result.mechanisms) ? result.mechanisms : [],
             };
         }
@@ -408,7 +410,25 @@ export function createDashboardActions({ state, getPluginManager, getPluginMarke
         broadcast();
         return { ok: true, name, version, runtimeVersion, target, application, changed, result: jsonSafe(result), issues: [] };
     }
-    return { refreshSentinelForPanel, waitForPanelSentinel, overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, exemptInstall, attachEventClient, closeEventClients, invalidate, broadcast };
+    async function ackUpdateFailure(failureId) {
+        const id = typeof failureId === 'string' ? failureId.trim() : '';
+        if (id === '') {
+            const message = 'failureId is required';
+            return { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_FAILURE_ID', severity: 'warn' })] };
+        }
+        let removed = null;
+        try { removed = ackUpdateFailureRecord(id, resolveEnv()); } catch (error) {
+            const message = 'failed to acknowledge update failure: ' + String(error && error.message ? error.message : error);
+            return { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_UPDATE_FAILURE_ACK_FAILED', severity: 'warn' })] };
+        }
+        if (!removed) {
+            const message = 'update failure not found: ' + id;
+            return { ok: false, status: 404, error: message, issues: [officerErrorIssue(message, { code: 'E_UPDATE_FAILURE_NOT_FOUND', severity: 'warn', facts: { failureId: id } })] };
+        }
+        broadcast();
+        return { ok: true, failureId: id, removed };
+    }
+    return { refreshSentinelForPanel, waitForPanelSentinel, overview, readModel, perform, backfill, releaseNotes, changelog, patchAction, exemptInstall, ackUpdateFailure, attachEventClient, closeEventClients, invalidate, broadcast };
 }
 
 export function mountRoutes(webServer, actions) {
@@ -585,6 +605,38 @@ export function mountRoutes(webServer, actions) {
         } catch (error) {
             const detail = String(error && error.message ? error.message : error);
             sendJson(response, 502, { ok: false, error: 'release notes unavailable', detail, issues: [issueFromError(error, { code: 'E_RELEASE_NOTES_UNAVAILABLE', source: 'security-officer' })] });
+        }
+    });
+    registerExactRoute(webServer, disposers, '/security-officer/api/update-failures/ack', async (request, response) => {
+        if (request.method !== 'POST') {
+            response.writeHead(405, { allow: 'POST' });
+            response.end();
+            return;
+        }
+        if (rejectCrossOrigin(request, response)) return;
+        let body;
+        try { body = await readJsonBody(request); }
+        catch (error) {
+            const message = String(error && error.message ? error.message : error);
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_REQUEST_BODY' })] });
+            return;
+        }
+        const failureId = body && typeof body.failureId === 'string' ? body.failureId.trim() : '';
+        if (failureId === '') {
+            const message = 'failureId is required';
+            sendJson(response, 400, { ok: false, error: message, issues: [officerErrorIssue(message, { code: 'E_INVALID_UPDATE_FAILURE_ID', severity: 'warn' })] });
+            return;
+        }
+        try {
+            const result = await actions.ackUpdateFailure(failureId);
+            if (!result || result.ok !== true) {
+                sendJson(response, result && result.status === 404 ? 404 : 400, { ok: false, error: result && result.error ? result.error : 'update failure was not acknowledged', issues: Array.isArray(result && result.issues) ? result.issues : [officerErrorIssue('update failure was not acknowledged', { code: 'E_UPDATE_FAILURE_ACK_FAILED', severity: 'warn', facts: { failureId } })] });
+                return;
+            }
+            sendJson(response, 200, { ok: true });
+        } catch (error) {
+            const message = String(error && error.message ? error.message : error);
+            sendJson(response, 500, { ok: false, error: message, issues: [issueFromError(error, { code: 'E_UPDATE_FAILURE_ACK_FAILED', source: 'security-officer' })] });
         }
     });
     registerExactRoute(webServer, disposers, '/security-officer/api/events', (request, response) => {

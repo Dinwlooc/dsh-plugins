@@ -16,6 +16,7 @@
 // search path reads the live registry, only the listing text is frozen.
 
 import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { RuntimeConfigStore, ToolSearchConfigSchema } from "./tools/config.js";
 import { ToolSearchEngine } from "./tools/engine.js";
 import { BRIDGE_NAMES, registerBridgeTools } from "./tools/bridge.js";
@@ -236,10 +237,58 @@ function trimManifestForSeat(assembled, agent) {
     });
     return changed ? { ...assembled, contexts } : assembled;
 }
+/** Build the incremental deferred-catalog notice: exact tool names only, one per line. */
+export function formatCatalogDelta(names) {
+    return [
+        "Deferred tool catalog update — newly unlocked tools (exact names; use tool_search / tool_describe for schemas):",
+        ...names.map((name) => "- " + name),
+    ].join("\n");
+}
+
+/** Build the incremental-mode baseline notice: exact deferred tool names only, one per line. */
+export function formatCatalogBaseline(names) {
+    return [
+        "Deferred tool catalog — available deferred tools (exact names; use tool_search / tool_describe for schemas):",
+        ...names.map((name) => "- " + name),
+    ].join("\n");
+}
+
+/** Extract exact tool names from a names-only catalog manifest text (headers ignored). */
+export function catalogNamesOf(text) {
+    if (typeof text !== "string") return [];
+    const names = [];
+    for (const line of text.split("\n")) {
+        const match = /^- ([A-Za-z_][A-Za-z0-9_.-]*)$/.exec(line.trim());
+        if (match !== null) names.push(match[1]);
+    }
+    return names;
+}
+
+/** Append one incremental catalog notice through the configured independent channel. */
+function emitCatalogDelta(agent, turn, step, text, channel) {
+    const session = agent?.session;
+    if (!session || typeof session.append !== "function") return false;
+    if (!Number.isInteger(turn) || !Number.isInteger(step) || turn < 1 || step < 1) return false;
+    const body = (role) => ({
+        role,
+        id: randomUUID(),
+        content: [{ type: "text", text }],
+        source: { kind: "dsh-meta-tools", form: "tool-catalog-delta" },
+    });
+    try {
+        if (channel === "user") {
+            session.append("user/message", body("user"), { surfaceOp: "append" });
+        } else {
+            session.append("developer/message", { turn, step, message: body("developer") }, { surfaceOp: "append" });
+        }
+        return true;
+    } catch { return false; }
+}
+
 /** Seat preset id prefix; mirrors seat-presets.js without importing the registry. */
 const SEAT_PREFIX = "seat-";
 
-export function installToolSearch(ctx, built = createToolSearch(ctx), gate = undefined) {
+export function installToolSearch(ctx, built = createToolSearch(ctx), gate = undefined, cfg = undefined) {
     const { engine, frozen, config } = built;
     if (gate !== undefined) engine.skillGate = gate;
     // Per freeze key: the last SKILL-unlock revision this face was built at.
@@ -249,6 +298,10 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
     // keeps this baseline and adds only names matching the newly revealed SKILL groups,
     // so registration drift accumulated before the unlock is not absorbed.
     const faceMeta = new Map();
+    // Per freeze key: queued incremental deferred-catalog notices (experimental mode).
+    const pendingDeltas = new Map();
+    // Per freeze key: whether the incremental baseline has been queued for this freeze epoch.
+    const incrementalBaselineSent = new Set();
     // bridge names: freezing is independent of who serves the five tools, and a
     // later unload of that engine must not leave the session without a manifest.
     ctx.effect(() => ctx.on("system-prompt/assemble", async (_assembly, context, next) => {
@@ -267,16 +320,42 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
         const freezeKey = scopeKey(freezeScope);
         const gateRevision = gate !== undefined && typeof gate.revision === 'function' ? gate.revision(agent) : 0;
         const seenRevision = gateRevisions.get(freezeKey);
+        // SDK pin (option A): `freezeSdk` (meta-tools settings, or the runtime config file) keeps the frozen
+        // `tools:sdk` declaration text for the whole session. An unlock refresh may
+        // widen the deferred catalog, but the SDK block itself is never re-rendered.
+        let freezeSdk = cfg?.freezeSdk === true;
+        let incrementalCatalog = cfg?.incrementalCatalog === true;
+        let catalogNoticeChannel = cfg?.catalogNoticeChannel === "user" ? "user" : "context";
+        try {
+            if (engine.store !== undefined && typeof engine.store.resolve === 'function') {
+                const resolved = await engine.store.resolve(config.configScope ?? 'auto', agent?.session?.header?.cwd);
+                freezeSdk = freezeSdk || resolved?.config?.freezeSdk === true;
+                incrementalCatalog = incrementalCatalog || resolved?.config?.incrementalCatalog === true;
+                if (resolved?.config?.catalogNoticeChannel === "user" || resolved?.config?.catalogNoticeChannel === "context") {
+                    catalogNoticeChannel = resolved.config.catalogNoticeChannel;
+                }
+            }
+        } catch { /* a broken runtime config must not fail the turn */ }
+        // The frozen `tools:sdk` text from before this refresh, when there is one.
+        const priorEntry = frozen.get(freezeKey);
+        const priorSdk = typeof priorEntry === 'object' && priorEntry !== null && typeof priorEntry.sdk === 'string' ? priorEntry.sdk : undefined;
+        const revisionChanged = seenRevision !== undefined && gateRevision !== seenRevision;
         let refreshFace = seatFace;
         let refreshing = false;
-        if (seenRevision !== undefined && gateRevision !== seenRevision) {
+        const hadFrozen = frozen.has(freezeKey);
+        if (revisionChanged) {
             const meta = faceMeta.get(freezeKey);
+            let freshNames = [];
             if (meta !== undefined && gate !== undefined && agent !== undefined) {
                 const revealed = typeof gate.revealedGroups === 'function' ? gate.revealedGroups(agent) : [];
                 const known = meta.groups ?? new Set();
                 const freshGroups = revealed.filter((key) => !known.has(key));
                 const patterns = freshGroups.flatMap((key) => gate.groups?.[key] ?? []);
                 const current = await engine.entriesFor(agent, []);
+                const knownNames = meta.names ?? new Set();
+                freshNames = [...new Set(current
+                    .filter((entry) => !knownNames.has(entry.name) && patterns.some((pattern) => matches(pattern, entry.name)))
+                    .map((entry) => entry.name))];
                 const allowedNames = new Set(meta.names);
                 for (const entry of current) {
                     if (patterns.some((pattern) => matches(pattern, entry.name))) allowedNames.add(entry.name);
@@ -284,7 +363,15 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
                 refreshFace = { ...(seatFace ?? {}), visibleNames: allowedNames, groups: new Set(revealed) };
                 refreshing = true;
             }
-            frozen.delete(freezeKey);
+            if (incrementalCatalog) {
+                if (hadFrozen && freshNames.length > 0) {
+                    const queue = pendingDeltas.get(freezeKey) ?? [];
+                    queue.push({ text: formatCatalogDelta(freshNames), channel: catalogNoticeChannel });
+                    pendingDeltas.set(freezeKey, queue);
+                }
+            } else {
+                frozen.delete(freezeKey);
+            }
             engine.clearLock(agent);
         }
         gateRevisions.set(freezeKey, gateRevision);
@@ -294,8 +381,8 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
         const assembled = trimManifestForSeat(await engine.assemble(settled, agent, refreshing ? refreshFace : seatFace), agent);
         // Name-only listing runs BEFORE the freeze so the frozen text is the slim one.
         const wasFrozen = frozen.has(freezeKey);
-        const result = freezeManifest(applyNamesOnly(assembled), freezeScope, frozen);
-        if (!wasFrozen && frozen.has(freezeKey)) {
+        let result = freezeManifest(applyNamesOnly(assembled), freezeScope, frozen);
+        if (frozen.has(freezeKey) && (!wasFrozen || refreshing)) {
             engine.lockAgent(agent);
             if (refreshing && refreshFace !== undefined && refreshFace.visibleNames !== undefined) {
                 faceMeta.set(freezeKey, { names: new Set(refreshFace.visibleNames), groups: new Set(refreshFace.groups ?? []) });
@@ -307,8 +394,76 @@ export function installToolSearch(ctx, built = createToolSearch(ctx), gate = und
                 } catch { /* metadata is best-effort */ }
             }
         }
+        if (incrementalCatalog) {
+            // Plan A: the deferred catalog never rides runtime-context in incremental mode.
+            // The baseline (and the post-compaction resync) goes through the independent channel.
+            const stored = frozen.get(freezeKey);
+            if (stored !== undefined && typeof stored === 'object' && !incrementalBaselineSent.has(freezeKey)) {
+                const names = catalogNamesOf(stored.text);
+                if (names.length > 0) {
+                    const queue = pendingDeltas.get(freezeKey) ?? [];
+                    queue.push({ text: formatCatalogBaseline(names), channel: catalogNoticeChannel });
+                    pendingDeltas.set(freezeKey, queue);
+                    incrementalBaselineSent.add(freezeKey);
+                }
+            }
+            if (result !== undefined && Array.isArray(result.contexts)) {
+                const contexts = result.contexts.filter((entry) => !entry || entry.name !== MANIFEST_CONTEXT);
+                if (contexts.length !== result.contexts.length) result = { ...result, contexts };
+            }
+        }
+        // Option A: pin the previously frozen SDK declaration text across the refresh.
+        if (revisionChanged && freezeSdk && priorSdk !== undefined) {
+            const storedNow = frozen.get(freezeKey);
+            if (typeof storedNow === 'object' && storedNow !== null) frozen.set(freezeKey, { ...storedNow, sdk: priorSdk });
+            if (Array.isArray(result?.sections)) {
+                result = {
+                    ...result,
+                    sections: result.sections.map((entry) => entry && entry.name === SDK_SECTION ? { ...entry, text: priorSdk } : entry),
+                };
+            }
+        }
         return result;
     }), "dsh-meta-tools: tool-search disclosure");
+
+    // Experimental incremental mode: deliver queued catalog notices at the request boundary.
+    // agent/request runs inside step() after step/start and before the loop commits pre-step
+    // messages (time-context appends itself last in agent/pre-step), so every notice lands
+    // BEFORE time-context in message order and stays inside the cacheable prefix.
+    // developer/message requires the open turn/step coordinates (agent/request carries them);
+    // user/message is the alternative for providers without mid-history system roles.
+    ctx.on("agent/request", async (payload, next) => {
+        try {
+            const agent = payload?.agent;
+            const id = agent?.session?.id;
+            if (typeof id === "string" && id !== "") {
+                const key = "session:" + id;
+                const queue = pendingDeltas.get(key);
+                if (queue !== undefined) {
+                    while (queue.length > 0) {
+                        const notice = queue[0];
+                        if (!emitCatalogDelta(agent, payload?.turn, payload?.step, notice.text, notice.channel)) break;
+                        queue.shift();
+                    }
+                    if (queue.length === 0) pendingDeltas.delete(key);
+                }
+            }
+        } catch { /* a failed notice must never block the request */ }
+        return typeof next === "function" ? next() : undefined;
+    });
+    // Context compaction releases the frozen face; the next assembly re-freezes fresh content.
+    ctx.on("session/event", (session, event) => {
+        try {
+            const type = typeof event?.type === "string" ? event.type : "";
+            if (!type.startsWith("compaction/")) return;
+            const id = session?.id;
+            if (typeof id !== "string" || id === "") return;
+            const key = "session:" + id;
+            frozen.delete(key);
+            pendingDeltas.delete(key);
+            incrementalBaselineSent.delete(key);
+        } catch { /* compaction must never fail on bookkeeping */ }
+    });
 
     const warn = (message) => { try { ctx.logger?.warn?.(message); } catch { /* logging is best-effort */ } };
     // Host 0.3.0+: declarations come from the per-agent provider, so deferred

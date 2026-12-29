@@ -138,6 +138,24 @@ export function parseRuntimeFile(text, path) {
         }
         config.coreMode = record.coreMode;
     }
+    if (record.freezeSdk !== undefined) {
+        if (typeof record.freezeSdk !== 'boolean') {
+            throw new Error(`dsh-tool-search: ${path}: "freezeSdk" must be a boolean`);
+        }
+        config.freezeSdk = record.freezeSdk;
+    }
+    if (record.incrementalCatalog !== undefined) {
+        if (typeof record.incrementalCatalog !== 'boolean') {
+            throw new Error(`dsh-tool-search: ${path}: "incrementalCatalog" must be a boolean`);
+        }
+        config.incrementalCatalog = record.incrementalCatalog;
+    }
+    if (record.catalogNoticeChannel !== undefined) {
+        if (record.catalogNoticeChannel !== 'context' && record.catalogNoticeChannel !== 'user') {
+            throw new Error(`dsh-tool-search: ${path}: "catalogNoticeChannel" must be "context" or "user"`);
+        }
+        config.catalogNoticeChannel = record.catalogNoticeChannel;
+    }
     return config;
 }
 function arrayOfStrings(value, where) {

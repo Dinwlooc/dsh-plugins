@@ -128,6 +128,10 @@ export function normalizeConfig(raw) {
         custToolBackgroundAfterMs: Number.isInteger(c.custToolBackgroundAfterMs) && c.custToolBackgroundAfterMs >= 0 && c.custToolBackgroundAfterMs <= 600000
             ? c.custToolBackgroundAfterMs
             : 1000,
+        // Session-frozen tools:sdk pin, editable in the Meta-tools settings column.
+        freezeSdk: c.freezeSdk === true,
+        incrementalCatalog: c.incrementalCatalog === true,
+        catalogNoticeChannel: c.catalogNoticeChannel === "user" ? "user" : "context",
     };
 }
 

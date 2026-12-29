@@ -21,7 +21,7 @@ The packages are grouped by development track and availability. Integration-plat
 
 | Directory | npm package | Version | Status | Description |
 |---|---|---|---|---|
-| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.4.2 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
+| `dsh-security-officer/` | `@dinwlooc/dsh-security-officer` | 0.5.2 | published | Plugin security officer: capability audit with field-level matches, privacy alerts, provider-neutral integration compatibility layer, host runtime health, dual conversation/sidebar home and event-driven refresh, with one-call full scan/update and unified checks |
 | `dsh-budget-officer/` | `@dinwlooc/dsh-budget-officer` | 0.2.1 | published | Budget Officer: read-only quota, balance and budget-control aggregation, linkage matrix, suggested installs, unified-budget scheme preview/record, CLI login checklist with safe host terminal launch, and collapsible budget records with contribution chart |
 
 #### Other published plugins
@@ -31,7 +31,7 @@ The packages are grouped by development track and availability. Integration-plat
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.3 | published | Four-layer request guard: write-side id fill, request-side message repair, error-side self-heal retry, one-step rollback with warning when unrepairable; bundled session-repair engine with automatic session-load repair for deterministic V4 relationship corruptions |
 | `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.2 | published | Open-source release and safety sentinel: detects repository layout and per-plugin licenses, release metadata and DSH adaptation, and injects static-safety notices after risky file writes |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.1.1 | published | Progress-gated exploration brake (soft/hard thresholds, timeline progress tools and declared-surface unlock hints) |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.3.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, DSH 0.3.x/0.4.x-compatible tool search and prompt injection |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.4.0 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, DSH 0.3.x/0.4.x-compatible tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.3 | published | Warn-only token budget watchdog |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.5.1 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.2.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
@@ -97,7 +97,7 @@ node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: p
 node test/version-declarations.test.mjs     # RESULT version-declarations: pass=41 fail=0
 ```
 
-`meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 32/32, run 32, tool-search 72/72, tool-lib 30, seat-tool 10, seat-presets 35, seat-skills 12, etc.); extra suites attention-tool 14, memory 51, names-only 5 and skill-visibility 7 also pass.
+`meta-tools`: run `pnpm test` (or `npm test`) from `meta-tools/`; all suites currently pass (peer 4/4, sdk-trim 32/32, `run.mjs` pass=33 fail=0, tool-search 102/102, tool-lib 30, seat-tool 14, seat-presets 35, seat-skills 12, etc.); extra suites attention-tool 14, memory 51, names-only 5 and skill-visibility 7 also pass.
 
 `godot-creator`: from `godot-creator/` run `node plugin/test/audit.mjs` (81 passed, 0 failed), `node plugin/test/godot-files.test.mjs` (pass=41), `node plugin/test/godot-ops.test.mjs` (pass=65), `node plugin/test/autotest.mjs` (PASS), `node plugin/test/settings.mjs` (PASS) and `node plugin/test/tool-cost.mjs` (cost report).
 
