@@ -6,7 +6,15 @@ import { probePackage } from './adapters/shared.js';
  * ones are optional installs by default); these entries are independent
  * install recommendations that fill control gaps without an adapter.
  */
-export const STANDALONE_SUGGESTIONS = Object.freeze([]);
+export const STANDALONE_SUGGESTIONS = Object.freeze([
+    {
+        id: 'dsh-context',
+        package: 'dsh-context',
+        role: 'data',
+        capabilities: ['context-composition'],
+        summary: 'Linked by dsh-cost-meter for finer usage detail based on context composition; Budget Officer does not link it directly.',
+    },
+]);
 
 export function collectSuggestions({ env = process.env, adapterIds = [], watchedPlugins = null } = {}) {
     const ids = new Set(adapterIds);

@@ -15,7 +15,7 @@ export const DEFAULTS = Object.freeze({
     pricingFetchTimeoutMs: 15000,
     crossCheckDeltaPct: 50,
     providerAliases: Object.freeze({}),
-    watchedPlugins: ['dsh-cost-meter','@dinwlooc/dsh-budget-watch'],
+    watchedPlugins: ['dsh-cost-meter','@dinwlooc/dsh-budget-watch','dsh-context'],
     fundingPlans: [],
     probe: Object.freeze({
         timeoutMs: 60000,

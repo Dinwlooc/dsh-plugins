@@ -1,6 +1,6 @@
 /**
  * dsh-open-source-sentinel — client half: Settings section with live editable knobs.
- * Registration follows the verified settings.section form (same as dsh-exploration-guard).
+ * Registration follows the verified host settings.section form.
  * Data path: GET/POST /api/open-source-sentinel/config (whole-object patch; unknown keys are rejected).
  */
 window.__ModuleLoader__.load({

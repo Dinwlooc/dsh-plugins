@@ -50,7 +50,7 @@ function render(args, value) {
             }) }];
         }
         const attempts = (value.attempts ?? []).map((a) => (a.ok ? "OK" : "FAIL") + " #" + a.index + " " + (a.model ? a.provider + "/" + a.model + " " : "") + (a.error ?? "")).join(" | ");
-        const out = value.output ? "\n" + JSON.stringify(value.output) : "";
+        const out = (value.output ? "\n" + JSON.stringify(value.output) : "") + (value.woken === true ? "\nwait woken by new input; worker keeps running" : "");
         return [{ type: "text", text: fill(MESSAGES.seatDispatch, {
             seat: value.seat, candidate: value.candidate?.index, provider: value.candidate?.provider, model: value.candidate?.model,
             mode: value.mode, agentId: value.agentId ?? "", childId: value.childId ?? "", attempts, out,
@@ -186,7 +186,45 @@ function registerDirectChild(parent, agent, seatId, providerName, label, selecti
     });
 }
 
-async function startDirect({ agents, parent, seatId, providerName, label, candidate, effort, hasPreset, prompt, signal, background }) {
+/** Resolve true when new input reaches the parent inbox; false when the wait is aborted. */
+function inputWake(ctx, agent, signal) {
+    let done = false;
+    let off = null;
+    let resolveFn;
+    const promise = new Promise((resolve) => { resolveFn = resolve; });
+    const cleanup = () => {
+        if (off !== null) { try { off(); } catch { /* best-effort */ } off = null; }
+        signal?.removeEventListener?.("abort", onAbort);
+    };
+    const finish = (woken) => { if (done) return; done = true; cleanup(); resolveFn(woken); };
+    const onInbox = () => {
+        let pending = [];
+        try { pending = agent?.inbox?.nextStep ?? []; } catch { pending = []; }
+        if (Array.isArray(pending) && pending.length > 0) finish(true);
+    };
+    const onAbort = () => finish(false);
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+    try {
+        off = typeof ctx?.on === "function"
+            ? ctx.on("agent/inbox/inserted", ({ agent: recipient }) => { if (recipient === agent) onInbox(); })
+            : undefined;
+    } catch { off = undefined; }
+    if (signal?.aborted) finish(false);
+    else onInbox();
+    return { promise, cancel: () => { done = true; cleanup(); } };
+}
+
+function notifyDuringIdle(parent, seatId, agentId, agent, handle, startSeq) {
+    void (async () => {
+        let outcome;
+        try { await agent.whenIdle?.(); outcome = captureDirectOutcome(agent, startSeq); }
+        catch (error) { outcome = { output: [], stopReason: "error", error }; }
+        try { notifyDirectSettlement(parent, seatId, agentId, outcome); } catch { /* best-effort */ }
+        finally { try { await handle?.dispose?.(); } catch { /* best-effort */ } }
+    })();
+}
+
+async function startDirect({ agents, parent, seatId, providerName, label, candidate, effort, hasPreset, prompt, signal }) {
     const cwd = parentCwd(parent);
     const parentSession = parent?.session;
     const depth = Number.isSafeInteger(parentSession?.header?.delegationDepth) ? parentSession.header.delegationDepth + 1 : 1;
@@ -210,25 +248,34 @@ async function startDirect({ agents, parent, seatId, providerName, label, candid
     try { agent.followup(makeUserMessage(prompt)); }
     catch (error) { try { await handle?.dispose?.(); } catch { /* best-effort */ } throw error; }
     try { registerDirectChild(parent, agent, seatId, providerName, label, selection); } catch { /* visibility is best-effort */ }
-    if (background) {
-        void (async () => {
-            let outcome;
-            try { await agent.whenIdle?.(); outcome = captureDirectOutcome(agent, startSeq); }
-            catch (error) { outcome = { output: [], stopReason: "error", error }; }
-            try { notifyDirectSettlement(parent, seatId, agentId, outcome); } catch { /* best-effort */ }
-            finally { try { await handle?.dispose?.(); } catch { /* best-effort */ } }
-        })();
-        return { agentId, result: undefined };
-    }
-    try {
-        await agent.whenIdle?.();
-        return { agentId, result: captureDirectOutcome(agent, startSeq) };
-    } finally {
-        try { await handle?.dispose?.(); } catch { /* best-effort */ }
-    }
+    return { agentId, agent, handle, startSeq };
 }
 
-async function continueDirect({ agents, parent, seatId, hasPreset, reuseId, prompt, signal, background }) {
+/** Wait for the direct child to go idle, waking early on new input; the child then reports by notification. */
+async function waitDirectIdle({ ctx, parent, seatId, agentId, agent, handle, startSeq, signal }) {
+    const wake = inputWake(ctx, parent, signal);
+    const idle = Promise.resolve().then(() => agent.whenIdle?.()).then(() => ({ kind: "idle" }), (error) => ({ kind: "error", error }));
+    let winner;
+    try {
+        winner = await Promise.race([idle, wake.promise.then((woken) => ({ kind: woken ? "woken" : "closed" }))]);
+    } finally { wake.cancel(); }
+    if (winner.kind === "woken") {
+        notifyDuringIdle(parent, seatId, agentId, agent, handle, startSeq);
+        return { woken: true };
+    }
+    if (winner.kind === "closed") {
+        try { await handle?.dispose?.(); } catch { /* best-effort */ }
+        throw signal?.reason ?? new Error("dispatch aborted");
+    }
+    if (winner.kind === "error") {
+        try { await handle?.dispose?.(); } catch { /* best-effort */ }
+        throw winner.error;
+    }
+    try { return { woken: false, outcome: captureDirectOutcome(agent, startSeq) }; }
+    finally { try { await handle?.dispose?.(); } catch { /* best-effort */ } }
+}
+
+async function continueDirect({ ctx, agents, parent, seatId, hasPreset, reuseId, prompt, signal, background }) {
     let live;
     try { live = typeof agents.get === "function" ? agents.get(reuseId) : undefined; } catch { live = undefined; }
     let agent = live;
@@ -242,24 +289,16 @@ async function continueDirect({ agents, parent, seatId, hasPreset, reuseId, prom
     const startSeq = Number.isFinite(agent.session?.seq) ? agent.session.seq : 0;
     const message = makeUserMessage(prompt);
     agent.followup(message);
+    const base = { mode: "reuse", reused: true, agentId, childId: agentId, requestedAgentId: reuseId, messageId: message.id, continuable: true };
     if (background) {
-        void (async () => {
-            let outcome;
-            try { await agent.whenIdle?.(); outcome = captureDirectOutcome(agent, startSeq); }
-            catch (error) { outcome = { output: [], stopReason: "error", error }; }
-            try { notifyDirectSettlement(parent, seatId, agentId, outcome); } catch { /* best-effort */ }
-            finally { try { await handle?.dispose?.(); } catch { /* best-effort */ } }
-        })();
-        return { mode: "reuse", reused: true, agentId, childId: agentId, requestedAgentId: reuseId, messageId: message.id, continuable: true };
+        notifyDuringIdle(parent, seatId, agentId, agent, handle, startSeq);
+        return base;
     }
-    try {
-        await agent.whenIdle?.();
-        const outcome = captureDirectOutcome(agent, startSeq);
-        if (outcome.stopReason !== "completed") throw new Error(outcome.error?.message ?? ("seat stopped: " + outcome.stopReason));
-        return { mode: "reuse", reused: true, agentId, childId: agentId, requestedAgentId: reuseId, messageId: message.id, continuable: true, output: outcome.output };
-    } finally {
-        try { await handle?.dispose?.(); } catch { /* best-effort */ }
-    }
+    const waited = await waitDirectIdle({ ctx, parent, seatId, agentId, agent, handle, startSeq, signal });
+    if (waited.woken) return { ...base, woken: true };
+    const outcome = waited.outcome;
+    if (outcome.stopReason !== "completed") throw new Error(outcome.error?.message ?? ("seat stopped: " + outcome.stopReason));
+    return { ...base, output: outcome.output };
 }
 export function createMetaSeatTool(ctx, cfg) {
     return {
@@ -271,7 +310,7 @@ export function createMetaSeatTool(ctx, cfg) {
             "remove deletes a seat directory; " +
             "dispatch sends a self-contained task to a seat worker under its seat-<id> preset and returns a reusable agentId (name/childId). " +
             "Pass agentId on a later dispatch to continue the same seat session without starting a new activation. " +
-            "candidate selects a 0-based fallback model and failed routes roll forward; dispatch is non-blocking by default and returns agentId immediately; run_in_background=false blocks until the worker completes.",
+            "candidate selects a 0-based fallback model and failed routes roll forward; dispatch is non-blocking by default and returns agentId immediately; run_in_background=false waits for the worker and wakes early on new input.",
         parameters: {
             type: "object",
             additionalProperties: false,
@@ -297,7 +336,7 @@ export function createMetaSeatTool(ctx, cfg) {
                 agentId: { type: "string", description: "dispatch: reuse entry — an existing seat session name or childId (the agentId returned by a prior dispatch). Routes through sendMessage and never starts a new activation." },
                 task: { type: "string", description: "dispatch: complete, self-contained task for the worker." },
                 brief: { type: "string", description: "dispatch: optional per-dispatch session brief appended to the prompt." },
-                run_in_background: { type: "boolean", description: "dispatch: default true returns an agentId immediately without waiting (no sleep); false waits for the result." },
+                run_in_background: { type: "boolean", description: "dispatch: default true returns an agentId immediately; false waits for the worker and wakes early on new input." },
             },
         },
         output: { schema: { type: "object" }, render: (args, value) => render(args, value) },
@@ -385,7 +424,7 @@ export function createMetaSeatTool(ctx, cfg) {
                             return fail("UNAVAILABLE", { hint: "host agents service cannot continue a direct seat session" });
                         }
                         try {
-                            const direct = await continueDirect({ agents, parent, seatId: id, hasPreset, reuseId, prompt: continuationPrompt(), signal, background });
+                            const direct = await continueDirect({ ctx, agents, parent, seatId: id, hasPreset, reuseId, prompt: continuationPrompt(), signal, background });
                             return { code: "OK", action, seat: id, ...direct };
                         } catch (error) {
                             return fail("REUSE_FAILED", { seat: id, agentId: String(reuseId), hint: error instanceof Error ? error.message : String(error) });
@@ -442,20 +481,35 @@ export function createMetaSeatTool(ctx, cfg) {
                         }
                         let started;
                         try {
-                            started = await startDirect({ agents, parent, seatId: id, providerName, label: typeof args?.description === "string" && args.description !== "" ? args.description : "seat " + id, candidate: c, effort, hasPreset, prompt: fullPrompt(), signal, background });
+                            started = await startDirect({ agents, parent, seatId: id, providerName, label: typeof args?.description === "string" && args.description !== "" ? args.description : "seat " + id, candidate: c, effort, hasPreset, prompt: fullPrompt(), signal });
                         } catch (error) {
                             attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: error instanceof Error ? error.message : String(error) });
                             continue;
                         }
                         const agentId = String(started.agentId);
                         if (background) {
+                            notifyDuringIdle(parent, id, agentId, started.agent, started.handle, started.startSeq);
                             attempts.push({ index: i, provider: c.provider, model: c.model, ok: true });
                             return {
                                 code: "OK", action, seat: id, candidate: { index: i, ...c }, requestedCandidate: start,
                                 attempts, mode: "background", agentId, name: agentId, childId: agentId, continuable: true,
                             };
                         }
-                        const outcome = started.result;
+                        let waited;
+                        try {
+                            waited = await waitDirectIdle({ ctx, parent, seatId: id, agentId, agent: started.agent, handle: started.handle, startSeq: started.startSeq, signal });
+                        } catch (error) {
+                            attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: error instanceof Error ? error.message : String(error) });
+                            continue;
+                        }
+                        if (waited.woken) {
+                            attempts.push({ index: i, provider: c.provider, model: c.model, ok: true });
+                            return {
+                                code: "OK", action, seat: id, candidate: { index: i, ...c }, requestedCandidate: start,
+                                attempts, mode: "foreground", woken: true, agentId, name: agentId, childId: agentId, continuable: true,
+                            };
+                        }
+                        const outcome = waited.outcome;
                         const stop = outcome?.stopReason;
                         if (stop !== undefined && stop !== "completed") {
                             attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: "child stopped: " + stop });
@@ -513,8 +567,42 @@ export function createMetaSeatTool(ctx, cfg) {
                             attempts, mode: "background", agentId, name: activationName, childId: activationChildId, continuable,
                         };
                     }
+                    const wake = inputWake(ctx, parent, signal);
+                    let first;
                     try {
-                        const result = await activation.result;
+                        first = await Promise.race([
+                            activation.result.then((value) => ({ kind: "settled", value }), (error) => ({ kind: "error", error })),
+                            wake.promise.then((woken) => ({ kind: woken ? "woken" : "closed" })),
+                        ]);
+                    } finally { wake.cancel(); }
+                    if (first.kind === "woken") {
+                        void (async () => {
+                            let outcome;
+                            try {
+                                const result = await activation.result;
+                                outcome = { output: Array.isArray(result?.output) ? result.output : [], stopReason: result?.stopReason ?? "completed" };
+                            } catch (error) { outcome = { output: [], stopReason: "error", error }; }
+                            try { notifyDirectSettlement(parent, id, agentId, outcome); } catch { /* best-effort */ }
+                            finally { try { await activation.dispose?.(); } catch { /* best-effort */ } }
+                        })();
+                        attempts.push({ index: i, provider: c.provider, model: c.model, ok: true });
+                        return {
+                            code: "OK", action, seat: id, candidate: { index: i, ...c }, requestedCandidate: start,
+                            attempts, mode: "foreground", woken: true, agentId, name: activationName, childId: activationChildId, continuable,
+                        };
+                    }
+                    if (first.kind === "closed") {
+                        try { await activation.dispose?.(); } catch { /* best-effort */ }
+                        attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: "dispatch aborted" });
+                        return fail("DISPATCH_FAILED", { seat: id, attempts, hint: "dispatch aborted" });
+                    }
+                    if (first.kind === "error") {
+                        try { await activation.dispose?.(); } catch { /* best-effort */ }
+                        attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: first.error instanceof Error ? first.error.message : String(first.error) });
+                        continue;
+                    }
+                    try {
+                        const result = first.value;
                         const stop = result?.stopReason;
                         if (stop !== undefined && stop !== "completed") {
                             attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: "child stopped: " + stop });
@@ -531,18 +619,12 @@ export function createMetaSeatTool(ctx, cfg) {
                             attempts, mode: "foreground", agentId, name: activationName, childId: activationChildId, continuable,
                             output: Array.isArray(result?.output) ? result.output : [],
                         };
-                    } catch (error) {
-                        attempts.push({ index: i, provider: c.provider, model: c.model, ok: false, error: error instanceof Error ? error.message : String(error) });
-                        continue;
                     } finally {
-                        // A local activation settles and releases on idle; this is an idempotent close.
-                        // The durable child keeps its catalog identity so sendMessage can cold-resume it.
                         try { await activation.dispose?.(); } catch { /* best-effort */ }
                     }
                 }
                 return fail("DISPATCH_FAILED", { seat: id, attempts, hint: "all candidates from index " + start + " failed to start" });
             }
-
             return fail("USAGE", { hint: "unknown action: " + action });
         },
     };

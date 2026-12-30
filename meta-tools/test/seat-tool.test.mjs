@@ -136,6 +136,7 @@ await check("meta_seat dispatch honours explicit candidate and background mode",
     }, cfg).execute({ action: "dispatch", id: "worker", task: "wait explicitly", candidate: 1, run_in_background: false }, exec);
     assert.equal(foreground.code, "OK");
     assert.equal(foreground.mode, "foreground");
+    assert.equal(foreground.woken, undefined);
     assert.equal(calls[1].delivery, "caller");
     assert.equal(foreground.output[0].text, "waited");
     const out = await tool.execute({ action: "dispatch", id: "worker", task: "x", candidate: 99 }, exec);
@@ -448,29 +449,57 @@ await check("meta_seat direct provider continues via live agent or resume with u
     assert.equal(messages[1].source.kind, "user");
 });
 
-await check("meta_seat direct provider foreground returns closing output and disposes agent", async () => {
+await check("meta_seat direct provider blocking waits but wakes early on new input, then notifies settlement", async () => {
     const directCfg = normalizeConfig({ root: ws, seatProvider: "spawn" });
     let disposed = 0;
+    const notices = [];
+    let settleIdle;
+    const idle = new Promise((resolve) => { settleIdle = resolve; });
+    let inboxHandler = null;
+    const parent = {
+        id: "p", status: "idle", inbox: { nextStep: [] },
+        session: { id: "s-sleep", header: { cwd: ws } },
+        followup: (m) => notices.push(m), steer: (m) => notices.push(m),
+    };
     const agent = {
-        id: "seat-fg-1",
+        id: "seat-wake-1",
         options: { provider: "antigravity-native", model: "gemini-4-neon" },
         session: { seq: 0, header: { cwd: ws }, snapshotEvents: () => [
-            { seq: 1, type: "assistant/message", data: { message: { content: [{ type: "text", text: "FOREGROUND OK" }] } } },
+            { seq: 1, type: "assistant/message", data: { message: { content: [{ type: "text", text: "LATE OK" }] } } },
             { seq: 2, type: "turn/end", data: { reason: { kind: "completed" } } },
         ] },
-        followup() {}, whenIdle: async () => {},
+        followup() {}, whenIdle: () => idle,
     };
     const tool = createMetaSeatTool({
-        get: (name) => name === "agents" ? {
+        get: (name) => name === "llm" ? { listProviders: () => [{ id: "antigravity-native" }] } : name === "agents" ? {
             create: async () => ({ agent, dispose: async () => { disposed++; } }),
         } : undefined,
+        on: (event, handler) => {
+            if (event === "agent/inbox/inserted") inboxHandler = handler;
+            return () => { if (inboxHandler === handler) inboxHandler = null; };
+        },
     }, directCfg);
-    const res = await tool.execute({ action: "dispatch", id: "direct", task: "wait", run_in_background: false }, { agent: { id: "p", session: { header: { cwd: ws } } } });
+    const pending = tool.execute({ action: "dispatch", id: "direct", task: "wait", run_in_background: false }, { agent: parent });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(disposed, 0, "blocking wait is still pending before settlement or input");
+    parent.inbox.nextStep.push({ id: "user-1" });
+    inboxHandler({ agent: parent });
+    const res = await pending;
     assert.equal(res.code, "OK");
     assert.equal(res.mode, "foreground");
-    assert.equal(res.agentId, "seat-fg-1");
-    assert.equal(res.output[0].text, "FOREGROUND OK");
+    assert.equal(res.woken, true);
+    assert.equal(res.agentId, "seat-wake-1");
+    assert.equal(res.output, undefined, "early wake returns no output");
+    assert.equal(disposed, 0, "worker keeps running after early wake");
+    assert.equal(notices.length, 0, "no settlement notice before the worker actually settles");
+    settleIdle();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(notices.length, 1, "settlement notification arrives after early wake");
+    assert.equal(notices[0].source.kind, "subagent-settled");
+    assert.ok(notices[0].content.some((b) => b.type === "text" && b.text.includes("LATE OK")));
     assert.equal(disposed, 1);
+    const rendered = tool.output.render({ action: "dispatch" }, res);
+    assert.ok(rendered[0].text.includes("wait woken by new input"));
 });
 console.log("RESULT seat-tool.test.mjs: pass=" + pass + " fail=" + fail);
 await rm(tmp, { recursive: true, force: true });

@@ -5,6 +5,12 @@ import { HOST_MODULES_OK } from "./host-hooks.mjs";
 const real = HOST_MODULES_OK;
 
 const { createToolSearch, freezeManifest, installToolSearch } = await import("../lib/tool-search.js");
+const TEST_GROUPS = {
+    "godot-ai-orchestration": ["mcp__godot-ai__*", "godot-files", "godot_check"],
+    "cordis-plugin-development": ["plugin_manager", "plugin_market"],
+    "official-plugins": ["plugin_manager", "plugin_market"],
+    plugin: ["plugin_manager", "plugin_market"],
+};
 const out = [];
 const ok = (n, c, note = "") => out.push((c ? "PASS " : "FAIL ") + n + (note ? " | " + note : ""));
 // Same join as the host's renderContextSnapshot (contexts joined, fixed preamble).
@@ -399,7 +405,7 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
         on: (event, fn) => { if (event === "system-prompt/assemble") hook = fn; return () => {}; },
         effect: (fn) => fn(),
     };
-    const gate = createSkillGate({});
+    const gate = createSkillGate({ skillVisibility: TEST_GROUPS });
     const built = createToolSearch(ctx);
     installToolSearch(ctx, built, gate);
     const agent = { session: { id: "unlock-face", header: { cwd: process.cwd() } } };
@@ -461,7 +467,7 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
             on: (event, fn) => { if (event === "system-prompt/assemble") hook = fn; return () => {}; },
             effect: (fn) => fn(),
         };
-        const gate = createSkillGate({});
+        const gate = createSkillGate({ skillVisibility: TEST_GROUPS });
         const built = createToolSearch(ctx);
     installToolSearch(ctx, built, gate, cfg);
         const agent = { session: { id: "freeze-sdk-" + dir, header: { cwd: dir } } };
@@ -543,7 +549,7 @@ ok("name clash skips tools but keeps the freeze hook", !clashThrew && registered
             on: (event, fn) => { const list = hooks.get(event) ?? []; list.push(fn); hooks.set(event, list); return () => {}; },
             effect: (fn) => fn(),
         };
-        const gate = createSkillGate({});
+        const gate = createSkillGate({ skillVisibility: TEST_GROUPS });
         const built = createToolSearch(ctx);
         installToolSearch(ctx, built, gate, cfg);
         const agent = { session: { id: "inc-" + dir, header: { cwd: dir }, append: (kind, payload) => { appended.push({ kind, payload }); return {}; } } };

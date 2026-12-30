@@ -23,7 +23,7 @@
  *
  * Besides the status route, the package registers one model-facing tool:
  * `godot-files` (see `godot-files.js`). The former `usage_report` was retired:
- * budget accounting belongs to budget-watch (`budget_register`/`budget_status`) and
+ * budget accounting belongs to the host budget tooling and
  * wall-clock timing to DSH's time-context plugin, so a third self-overhead view only
  * duplicated them at prompt cost.
  *

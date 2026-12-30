@@ -45,7 +45,8 @@
     "README.zh-CN.md",
     "LICENSE",
     "LICENSE.upstream",
-    "THIRD_PARTY_NOTICES.md"
+    "THIRD_PARTY_NOTICES.md",
+    "skills"
   ],
   "license": "MIT",
   "repository": {

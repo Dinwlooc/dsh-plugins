@@ -3,7 +3,7 @@
  *
  * Format contract: one factory under the package name; the host resolves this
  * file through package.json "exports[ './client' ]". Registration follows the
- * verified settings.section form (same as dsh-meta-tools).
+ * verified host settings.section form.
  *
  * Data path: GET  /api/request-guard/config -> { values, fields }
  *            POST /api/request-guard/config -> { key: value } (whole-object patch)

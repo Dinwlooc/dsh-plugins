@@ -37,6 +37,7 @@ export async function runCompatFixtures() {
         const collected = await collectAdapters({ env, config: DEFAULTS });
         const bw = collected.data['budget-watch'];
         const guardData = collected.data['dsh-budget-guard'];
+        check('suggested installs include dsh-context (linked via cost-meter, not directly)', collected.suggestions.some((s) => s.id === 'dsh-context' && s.package === 'dsh-context' && s.installed === true && s.version === '0.97.0'));
         check('linkage matrix exposes three adapters and drops incompatible os-quota', collected.adapters.length === 3 && collected.adapters.map((a) => a.id).join(',') === 'dsh-cost-meter,budget-watch,dsh-budget-guard' && !collected.adapters.some((a) => a.id === 'dsh-os-quota') && collected.adapters.every((a) => a.maturity === 'stable' && a.origin === 'builtin'));
         check('budget-watch and guard adapters read data and sync contract', bw.records.length === 1 && bw.records[0].pct === 150 && bw.records[0].lastGrant.origin === 'manual-ui' && guardData.available === true && guardData.sessions[0].overrideAmount === 12 && guardData.writable === true && guardData.contract.writeMode === 'budget-sync' && guardData.contract.budgetSync.routes.includes('/dsh-budget/workbench/action'));
         const controllers = describeControllers(collected.adapters, { budgetGuard: guardData });

@@ -145,6 +145,55 @@ function validateProbeSpec(probe) {
     return { ok: true, probe: out };
 }
 
+/** Normalize the declarative baseline-mechanism declarations a local patch may carry. */
+function normalizePatchMechanisms(input, sourceAvailable) {
+    if (input === undefined || input === null) return { ok: true, value: null };
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, reason: 'mechanisms must be an object' };
+    const unknownMechanisms = Object.keys(input).filter((key) => key !== 'reviewAfterUpdate');
+    if (unknownMechanisms.length > 0) return { ok: false, reason: 'unsupported mechanism: ' + unknownMechanisms.join(', ') };
+    const raw = input.reviewAfterUpdate;
+    if (raw === true) return { ok: true, value: { reviewAfterUpdate: { active: true } } };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'mechanisms.reviewAfterUpdate must be true or an object' };
+    const allowed = ['active', 'whenPath', 'op', 'value', 'fromPath', 'effectivePath', 'message'];
+    const unknown = Object.keys(raw).filter((key) => !allowed.includes(key));
+    if (unknown.length > 0) return { ok: false, reason: 'unknown reviewAfterUpdate field: ' + unknown.join(', ') };
+    const hasWhen = raw.whenPath !== undefined;
+    const hasFrom = raw.fromPath !== undefined;
+    if (hasWhen && hasFrom) return { ok: false, reason: 'reviewAfterUpdate cannot combine whenPath and fromPath' };
+    const out = {};
+    if (hasWhen) {
+        if (raw.active !== undefined) return { ok: false, reason: 'active cannot be combined with whenPath' };
+        if (!pathSegments(raw.whenPath)) return { ok: false, code: 'E_PATCH_PATH', reason: 'mechanism whenPath is invalid' };
+        if (!SIGNAL_OPS.includes(raw.op)) return { ok: false, reason: 'mechanism op is invalid' };
+        out.whenPath = raw.whenPath;
+        out.op = raw.op;
+        if (raw.value !== undefined) {
+            if (raw.value === null || typeof raw.value === 'string' || typeof raw.value === 'number' || typeof raw.value === 'boolean') out.value = raw.value;
+            else return { ok: false, reason: 'mechanism value must be a string, number or boolean' };
+        }
+        if (!sourceAvailable) return { ok: false, reason: 'conditional mechanism requires source' };
+    } else if (hasFrom) {
+        if (raw.active !== undefined) return { ok: false, reason: 'active cannot be combined with fromPath' };
+        if (raw.op !== undefined || raw.value !== undefined) return { ok: false, reason: 'condition fields cannot be combined with fromPath' };
+        if (!pathSegments(raw.fromPath)) return { ok: false, code: 'E_PATCH_PATH', reason: 'mechanism fromPath is invalid' };
+        out.fromPath = raw.fromPath;
+        if (!sourceAvailable) return { ok: false, reason: 'fromPath mechanism requires source' };
+    } else {
+        if (raw.active !== undefined && typeof raw.active !== 'boolean') return { ok: false, reason: 'active must be a boolean' };
+        out.active = raw.active !== false;
+    }
+    if (raw.effectivePath !== undefined) {
+        if (!pathSegments(raw.effectivePath)) return { ok: false, code: 'E_PATCH_PATH', reason: 'mechanism effectivePath is invalid' };
+        out.effectivePath = raw.effectivePath;
+    }
+    if (raw.message !== undefined) {
+        const message = localize(raw.message, 240);
+        if (!message) return { ok: false, reason: 'mechanism message is invalid' };
+        out.message = message;
+    }
+    return { ok: true, value: { reviewAfterUpdate: out } };
+}
+
 export function normalizeOfficerPatch(input, { officerId = '', allowOverrideBuiltin = false, existingAdapters = [] } = {}) {
     const issues = [];
     const reject = (code, reason) => { issues.push(issue(code, 'warn', 'officer-patch', reason, 'patch rejected: ' + reason)); return { ok: false, issues }; };
@@ -219,6 +268,8 @@ export function normalizeOfficerPatch(input, { officerId = '', allowOverrideBuil
         if (description) out.description = description;
         actions.push(out);
     }
+    const mechanismResult = normalizePatchMechanisms(input.mechanisms, Boolean(sourceResult.spec));
+    if (!mechanismResult.ok) return reject(mechanismResult.code || 'E_PATCH_MECHANISM', mechanismResult.reason);
     const patch = {
         schema: OFFICER_PATCH_SCHEMA,
         id: input.id,
@@ -234,6 +285,7 @@ export function normalizeOfficerPatch(input, { officerId = '', allowOverrideBuil
         projection,
         signals,
         actions,
+        mechanisms: mechanismResult.value,
     };
     return { ok: true, patch, issues };
 }
@@ -298,6 +350,42 @@ function probeFromContext(probe, serviceProbe) {
         out.tools = { available, missingTools };
     }
     return out;
+}
+
+/** Resolve a patch-declared review-after-update mechanism from its JSON source (no executable code). */
+function evaluatePatchMechanisms(patch, sourceResult) {
+    const mechanism = patch && patch.mechanisms && patch.mechanisms.reviewAfterUpdate ? patch.mechanisms.reviewAfterUpdate : null;
+    if (!mechanism) return null;
+    let active = mechanism.active !== false;
+    let effective = null;
+    let message = mechanism.message || null;
+    if (mechanism.fromPath) {
+        active = false;
+        if (sourceResult && sourceResult.ok && sourceResult.data !== null) {
+            const extracted = extractPath(sourceResult.data, mechanism.fromPath);
+            const value = extracted.ok ? extracted.value : undefined;
+            if (typeof value === 'boolean') active = value;
+            else if (value && typeof value === 'object' && !Array.isArray(value)) {
+                active = value.active !== false;
+                if (typeof value.effective === 'string' || typeof value.effective === 'number' || typeof value.effective === 'boolean') effective = value.effective;
+                if (value.message !== undefined) {
+                    const localized = localize(value.message, 240);
+                    if (localized) message = localized;
+                }
+            }
+        }
+    } else if (mechanism.whenPath) {
+        active = false;
+        if (sourceResult && sourceResult.ok && sourceResult.data !== null) {
+            const extracted = extractPath(sourceResult.data, mechanism.whenPath);
+            active = extracted.ok && compareSignal(extracted.value, mechanism.op, mechanism.value);
+        }
+    }
+    if (active && mechanism.effectivePath && sourceResult && sourceResult.ok && sourceResult.data !== null) {
+        const extracted = extractPath(sourceResult.data, mechanism.effectivePath);
+        if (extracted.ok && (typeof extracted.value === 'string' || typeof extracted.value === 'number' || typeof extracted.value === 'boolean')) effective = extracted.value;
+    }
+    return { reviewAfterUpdate: { active, effective, source: 'patch:' + patch.id, message: active ? message : null } };
 }
 
 function readPatchSource(patch, context) {
@@ -391,6 +479,7 @@ export function collectOfficerPatches({ officerId = '', dirName, env = process.e
         activeTargets.add(patch.targetPlugin);
         const sourceResult = readPatchSource(patch, { env, profileDir });
         issues.push(...sourceResult.issues);
+        const mechanisms = evaluatePatchMechanisms(patch, sourceResult);
         const probe = probeFromContext(patch.probe, serviceProbe);
         const summaryValues = {};
         for (const [key, value] of Object.entries(sourceResult.values || {})) summaryValues[key.split('.').pop()] = value;
@@ -418,6 +507,7 @@ export function collectOfficerPatches({ officerId = '', dirName, env = process.e
             summary,
             actions: patch.actions,
             probe,
+            mechanisms,
         };
         patches.push(record);
         adapters.push(normalizeAdapterDescriptor({

@@ -86,7 +86,7 @@ export function resolveIdleMs(input) {
     return { ms: fallback, source: 'fallback', pattern: null };
 }
 
-/** 从 llm/stream 的 options 里取模型名：字段名照抄已上线插件 budget-watch，不另造。 */
+/** 从 llm/stream 的 options 里取模型名：字段名沿用宿主与已上线插件的既有命名，不另造。 */
 export function modelOf(options) {
     const o = options || {};
     return String(

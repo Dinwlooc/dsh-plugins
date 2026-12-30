@@ -50,7 +50,7 @@ function safeSessionId(value) {
     return canonicalSessionId(value);
 }
 
-/** 单轮未命中缓存：与 budget-watch 同口径，用 totalTokens 同一性判别分离式与包含式。 */
+/** 单轮未命中缓存：沿用宿主既有口径，用 totalTokens 同一性判别分离式与包含式。 */
 function missTokens(usage) {
     const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
     const u = usage || {};

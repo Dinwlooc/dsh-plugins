@@ -27,6 +27,10 @@ DeepSeek Harness 的插件安全官：向操作员提供插件生态近况与宿
 - 升级后保底恢复（归因决策）：联动更新器（dsh-aupdate）更新过的插件若仍处于启用、且其自身运行条目确有 `FAILED`/具体错误，才视为更新引入的问题并生成「待决策」（用户开关停用、airlock 等门阀拦截、宿主 `incompatible-version` 版本门禁都不算）；决策可一键经宿主 `pluginManager` 回退到更新记录里的上一版本并复核运行态，进入 `overview`、读模型 `security.recovery` 段与宿主 Toast 提醒；回退结果写入 `$DSH_HOME/security-officer/recovery.json`，失败保留诊断与重试/忽略动作。`recoveryEnabled` 默认开、`recoveryWindowHours` 默认 24 小时；`recoveryAutoApprove` 默认 `false`，开启即全自动审批同一条决策（同一回退路径与记录）；待决策提醒属于持续提醒，消音后按 `recoveryRemindMinutes`（默认 30 分钟）再次弹出，决策被批准/忽略后停止；已过期的回退结果记录不会在面板与提醒中显示。
 - 更新代理（单向只读联动）：安全官可切换更新代理，默认 `host`（宿主插件管理器），可选 `aupdate`（第三方更新系统 dsh-aupdate，实验性联动）。联动为单向只读：适配器读取 `$DSH_HOME/aupdate-settings.json`（或 `DSH_AUPDATE_SETTINGS`）、`aupdate-lastrun.json`、`aupdate-history.json` 与 `aupdate-failures.json`，转译成内核定义的数据接口，不写回、不调用其路由或工具；面板只显示其自动更新计划的各项信息（调度方式与参数、下次运行估计、上次结果、不更新名单、更新记录与失败抑制），不干预其自动任务的决策与配置。无论选择哪一方，内核都会聚合所有可用代理的更新项、按 `name@to` 去重合并来源、选定代理置顶后统一呈现。面板中的更新代理卡片位于异常工况卡片上方，仅在存在可用的第三方联动更新代理时出现，默认折叠；dsh-aupdate 同时写入联动矩阵（experimental、capability=updater，默认 `watchedPlugins` 包含它，矩阵行带实验性徽标并展示其自动任务与计划摘要）。
 
+### 分析技能
+
+- 随插件分发 `skills/security-analysis/SKILL.md`，加载时兜底复制到 `$DSH_HOME/skills/security-analysis/SKILL.md`；工具发现面是否与该 skill 绑定由部署配置决定。
+
 ### 自定义行为
 
 - 使用 `security_officer_config`（`list`/`get`/`set`）或编辑持久化文件 `$DSH_HOME/security-officer/config.json` 修改 `enabled`、`patchesEnabled`、`updateAgent`、`profile`、自动检查 TTL、`sentinelRefreshOnIdle`、`sentinelRefreshTtlSeconds`、`sentinelPanelWaitMs`、`backfillEnabled`、`backfillMaxTargets` 与 `watchedPlugins`；持久化值覆盖插件配置与默认表，profile 环境变量在检查时读取。

@@ -97,4 +97,4 @@ node test/auto-repair.mjs # RESULT auto-repair.mjs: pass=11 fail=0
 ### Attribution and upstream
 
 - Integrates [dsh-session-repair](https://github.com/Zn-Dk/dsh-session-repair) 0.7.0 (Zn-Dk and contributors, MIT): `lib/session-repair/` is a bundled copy of its session diagnosis, deterministic repair, checkpoint/backup and audit engine, wired into automatic repair diagnostics and the `/request-guard/session-repair` endpoint; source and license details are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- The two-channel `developer/message` / `user/message` notice convention follows earlier in-repo precedents in `dsh-exploration-guard` and `budget-watch` (same author, first-party).
+- The two-channel `developer/message` / `user/message` notice convention follows the host plugin notice convention used in this repository (same author, first-party).

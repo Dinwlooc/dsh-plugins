@@ -53,7 +53,7 @@ export const inject = ["tools", "systemPrompt", "sessionProjections", "webServer
 // active theme and the per-project sign switch (Owner 2026-10-29).
 const SETTINGS_ROUTE = "/api/meta-tools/config";
 
-/** Same-origin guard (copied from the verified godot-creator-ui host half). */
+/** Same-origin guard (verified host plugin pattern). */
 function assertTrustedRequest(req) {
     const origin = req.headers.origin;
     if (typeof origin !== "string" || origin === "" || origin === "null") return;
@@ -235,7 +235,7 @@ ctx.effect(() => ctx.tools.register(createMetaConfigTool(ctx, cfg)), "dsh-meta-t
     }, "dsh-meta-tools: attention layer");
 
 
-    // Settings UI channel: the client settings column polls this route (godot-creator-ui pattern).
+    // Settings UI channel: the client settings column polls this route (verified host plugin pattern).
     ctx.effect(() => {
         const disposeRoute = ctx.webServer.register({
             kind: "exact",

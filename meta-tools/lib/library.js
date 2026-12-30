@@ -3,7 +3,7 @@
  *
  * The library root is `<workspace>/.dsh`. Every path a model hands to the tools is
  * resolved and confined there (lexical + realpath, symlink escape guard — same
- * discipline as the godot-creator plugin's godot-files, design paper
+ * discipline as the host file-tool surface, design paper
  * `.dsh/public/plugin/0017-智能查询与删除工具设计.md`).
  *
  * Layout (Owner draft, folded with H review decisions):

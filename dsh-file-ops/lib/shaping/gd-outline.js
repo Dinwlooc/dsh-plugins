@@ -3,7 +3,7 @@
  *
  * `.gd` 全文读只回成员表：成员连同**紧贴在它上方的 `##` 文档注释**一起显示，
  * 近似 Godot 编辑器自己的自动文档，看大纲就知道每个函数/属性是干什么的。
- * 整份搬自 godot-creator 的 lib/gd-outline.js（同一算法，输出逐字节一致）。
+ * 整份搬自同仓库既有实现的 lib/gd-outline.js（同一算法，输出逐字节一致）。
  *
  * 判定在 register.js 的 `tools/post-execute`：原生调用改 content，PTC 嵌套调用改 value
  * （PTC 下 content 不进模型上下文，程序读 value、打印什么才看到什么）。

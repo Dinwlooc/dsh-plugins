@@ -359,7 +359,7 @@ const above = await run('replace_lines', { target: 'drift/f.txt', start: 1, end:
 check('an equal-line write above the shift still lands', read('drift/f.txt'), 'A\nb\nB2\nc\n');
 check('the above-shift write keeps the floor', above.text.includes('wrote 1 line(s) into lines 1-1'), true);
 
-// --- read & write shaping (迁自 dsh-exploration-guard / godot-creator) ---
+// --- read & write shaping ---
 // 锚定 Owner 原话：「把.md和.gd的读写功能优化全部汇总到高级文段工具插件，并写出其配置项。」
 const shaping = await import('../lib/shaping/register.js');
 check('shaping defaults are all present', Object.keys(shaping.SHAPING_DEFAULTS).length, 12);

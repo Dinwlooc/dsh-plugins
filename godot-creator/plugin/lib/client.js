@@ -446,7 +446,7 @@ window.__ModuleLoader__.load({
         const name = "godot-creator-ui/client";
         const inject = ["slots"];
 
-        // Settings panel template follows dsh-exploration-guard: one .st-* style block, one
+        // Settings panel template follows the host settings panel form: one .st-* style block, one
         // GET/POST pair against the plugin's own config endpoint, one Row per field.
         const PANEL_STYLE_ID = "godot-creator-ui/settings";
         const PANEL_CSS = ".st-stack{display:flex;flex-direction:column;gap:12px}.st-card{display:flex;flex-direction:column;gap:12px;padding:18px 20px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));border-radius:12px}.st-title{font-size:15px;font-weight:650}.st-sub{font-size:12px;line-height:1.5;color:#e6ebf1}.st-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18))}.st-label{display:flex;flex-direction:column;gap:2px;font-size:13px}.st-hint{font-size:11px;line-height:1.5;color:#e6ebf1;max-width:52ch}.st-toggle{flex:none;min-width:64px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:999px;background:transparent;cursor:pointer;font-size:12px;color:inherit}.st-toggle[data-on=true]{border-color:var(--dsw-alias-state-success-primary,#2f9e6b);color:var(--dsw-alias-state-success-primary,#2f9e6b)}.st-input{flex:none;width:180px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:12px}.st-err{font-size:12px;color:var(--dsw-alias-state-error-primary,#d2544d)}";
@@ -531,7 +531,7 @@ window.__ModuleLoader__.load({
             ctx.slots.inject("conversation.session.header.actions", () =>
                 ctx.slots.register({ name: "conversation.session.header.actions", id: "godot-creator-ui-status", order: -5 }, () => h(GodotStatusChip)),
             );
-            // Plugin-owned settings section (same shape as 探索熔断 / meta-tools): settings
+            // Plugin-owned settings section (host settings.section shape): settings
             // fields and the Godot AI integration diagnostics card live together here, not in
             // the generic General settings.
             ctx.slots.inject("settings.section", () =>

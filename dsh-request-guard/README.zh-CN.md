@@ -97,4 +97,4 @@ node test/auto-repair.mjs # RESULT auto-repair.mjs: pass=11 fail=0
 ### 归属与上游
 
 - 集成 [dsh-session-repair](https://github.com/Zn-Dk/dsh-session-repair) 0.7.0（作者 Zn-Dk 及贡献者，MIT）：本包 `lib/session-repair/` 为其会话诊断、确定性修复、检查点/备份与审计引擎的随包副本，接入自动修复诊断与 `/request-guard/session-repair` 端点；来源与许可全文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- 警告注入的 `developer/message` / `user/message` 双通道约定沿用本仓库 `dsh-exploration-guard` 与 `budget-watch` 的既有先例（同作者自研，不属第三方）。
+- 警告注入的 `developer/message` / `user/message` 双通道约定沿用本仓库宿主插件的通知约定（同作者自研，不属第三方）。

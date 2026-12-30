@@ -3,7 +3,7 @@
 # which shows as installed but leaves no host entry (no tools, no diff).
 #
 # shaping.* = .md/.gd read + write shaping. This plugin is its ONLY host (it used to
-# live in dsh-exploration-guard and godot-creator, one copy per extension, two writers
+# live in one host plugin, one copy per extension, two writers
 # for the same read). Every key below is the default; never-worse applies to all of them:
 # a shape is only used when it is actually smaller than the text it replaces.
 - insert:

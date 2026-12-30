@@ -7,7 +7,7 @@
  * (routing/boot knobs + the reasoning-summary switch, served by /api/meta-tools/knobs)
  * and the theme presets (switch / add / remove).
  *
- * Pattern copied from the verified dsh-exploration-guard client (HTTP poll +
+ * Pattern copied from the verified host plugin client (HTTP poll +
  * settings.section slot, hand-written module loader handshake, no host
  * primitives).
  */

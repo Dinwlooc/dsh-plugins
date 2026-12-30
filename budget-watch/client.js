@@ -1,6 +1,6 @@
 /**
  * dsh-budget-watch — client half: Settings section with live editable knobs.
- * Registration follows the verified settings.section form (same as dsh-meta-tools).
+ * Registration follows the verified host settings.section form.
  * Data path: GET/POST /api/budget-watch/config (whole-object patch; unknown keys are rejected).
  */
 window.__ModuleLoader__.load({

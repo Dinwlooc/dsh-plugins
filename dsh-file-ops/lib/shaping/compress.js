@@ -1,7 +1,7 @@
 // lib/shaping/compress.js — oversized tool-result compression (the dsh-file-ops host).
 //
 // Why here: compression is output shaping, the same layer that already owns .md/.gd outlines and
-// the grep index. One read result must not have two rewriters (dsh-exploration-guard moved its
+// the grep index. One read result must not have two rewriters (the old reader plugins moved their
 // shaping here for exactly that reason). The pure algorithm lives in ../compress.js; this file owns
 // the host wiring: threshold, spill, content-addressed marker, restore registry.
 //

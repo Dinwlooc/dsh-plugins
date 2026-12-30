@@ -1,4 +1,4 @@
-// dsh-score CLI availability check with repair hints (mirrors budget-officer probe resolution).
+// dsh-score CLI availability check with repair hints (mirrors officer probe resolution).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';

@@ -14,6 +14,8 @@ token 写在 `~/.npmrc`：`//registry.npmjs.org/:_authToken=<token>`。不发布
 
 ## 发布
 
+相关夹具必须全部通过（即使失败源于外部）才能提出发布或推送提议；未全绿时只报告失败与阻塞。
+
 **不要用 `pnpm publish`**：pnpm 11 走分阶段发布，只发一个占位版 `0.0.0-stage`，真实版本不可见；再发同版本会报
 `E409 Cannot publish over previously staged version`。
 

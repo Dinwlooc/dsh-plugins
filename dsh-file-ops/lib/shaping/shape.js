@@ -1,7 +1,7 @@
 // dsh-file-ops — read shaping：把 read 的结果变成「地图」（.md 大纲 / 验窗 / grep 索引）。
 //
 // 纯函数 + node:crypto，不碰 ctx、不读配置：所有判定由 register.js 的 tools/post-execute
-// 钩子做，这里只负责「把文本变成大纲/窗口」和「拼文案」。整份搬自 dsh-exploration-guard
+// 钩子做，这里只负责「把文本变成大纲/窗口」和「拼文案」。整份搬自同仓库既有读取整形
 // （同一算法，输出逐字节一致，等价性在会话里对照过）。
 // 契约：任何不确定都返回 null——调用方拿到 null 就必须原样放行原始结果，
 // 绝不可以用猜测的内容替换文件文本。
@@ -198,7 +198,7 @@ function numbered(lines, from, to, width) {
     return out;
 }
 
-// 只剩 markdown：.gd 大纲已移出本插件（见 godot-creator 的 lib/gd-outline.js）。
+// 只剩 markdown：.gd 大纲已移出本插件（见 lib/shaping/gd-outline.js）。
 const KIND_LABEL = { md: 'markdown' };
 
 /** 大纲文案。第一行让模型立刻明白"这不是正文"；条目给**每节的行区间**，

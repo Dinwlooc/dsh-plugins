@@ -13,15 +13,9 @@
  * catalog this plugin renders is the surface that can actually be gated.
  */
 
-/** Group name (a skill name or an explicit key) → tool name patterns. `*` is a wildcard. */
-export const DEFAULT_GROUPS = Object.freeze({
-    // Godot Creator: the MCP tool set only makes sense with its orchestration skill.
-    "godot-ai-orchestration": ["mcp__godot-ai__*", "godot-files", "godot_check"],
-    // Plugin work: install/stop channels are meaningless for other task types.
-    "cordis-plugin-development": ["plugin_manager", "plugin_market"],
-    "official-plugins": ["plugin_manager", "plugin_market"],
-    "plugin": ["plugin_manager", "plugin_market"],
-});
+/** Group name (a skill name or an explicit key) → tool name patterns. `*` is a wildcard.
+ * Empty by default: concrete groups belong to the deployment configuration (`skillVisibility`). */
+export const DEFAULT_GROUPS = Object.freeze({});
 
 /** Wildcard match against a tool name (`mcp__godot-ai__*` → every godot MCP tool). */
 export function matches(pattern, name) {

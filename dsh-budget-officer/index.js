@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createConfigState } from './config.js';
 import { createDashboardActions, mountRoutes, OFFICER_ID, OFFICER_VERSION, OFFICER_CAPABILITIES } from './routes.js';
 import { MESSAGES, ISSUE_MESSAGES, render } from './messages.js';
@@ -163,8 +166,28 @@ function createPatchTool(state, envProvider, serviceProbe) {
     };
 }
 
+// Ship the bundled analysis skill into $DSH_HOME/skills so skill discovery can find it.
+function provisionBundledSkills(env) {
+    const home = env && typeof env.DSH_HOME === 'string' && env.DSH_HOME !== ''
+        ? env.DSH_HOME
+        : join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh');
+    const skillsRoot = resolve(home, 'skills');
+    const source = resolve(fileURLToPath(new URL('./skills/budget-analysis/SKILL.md', import.meta.url)));
+    const targetDir = resolve(skillsRoot, 'budget-analysis');
+    const target = resolve(targetDir, 'SKILL.md');
+    try {
+        if (!target.startsWith(skillsRoot + sep)) return;
+        if (!existsSync(source)) return;
+        const text = readFileSync(source, 'utf8');
+        if (existsSync(target) && readFileSync(target, 'utf8') === text) return;
+        mkdirSync(targetDir, { recursive: true });
+        writeFileSync(target, text);
+    } catch { /* skill provisioning is best-effort */ }
+}
+
 export function apply(ctx, rawConfig = {}) {
     const runtimeEnv = () => resolveRuntimeEnv(ctx);
+    try { provisionBundledSkills(runtimeEnv()); } catch { /* skill provisioning is best-effort */ }
     const state = createConfigState(rawConfig, runtimeEnv());
     const serviceProbe = serviceProbeOf(ctx);
     const actions = createDashboardActions({ state, envProvider: runtimeEnv, serviceProbe });
