@@ -1,0 +1,74 @@
+name: Bug report
+description: Report a problem with a plugin, tool, or documentation
+title: "[Bug]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is only a convenience. Fill in whatever is relevant and leave the rest blank; issues in any form are welcome.
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: Affected plugin(s)
+      description: Select one or more plugins or packages involved. Choose "Multiple plugins" or "Not sure / other" if needed.
+      multiple: true
+      options:
+        - dsh-security-officer
+        - dsh-budget-officer
+        - dsh-request-guard
+        - dsh-open-source-sentinel
+        - dsh-exploration-guard
+        - meta-tools
+        - budget-watch
+        - dsh-file-ops
+        - godot-creator
+        - prompt-presets
+        - dsh-cache-keepalive
+        - godot-creator-preset
+        - tools/session-repair
+        - Not sure / other
+    validations:
+      required: false
+  - type: input
+    id: component
+    attributes:
+      label: Affected component
+      description: Plugin or package name and version.
+      placeholder: dsh-request-guard 1.1.3
+    validations:
+      required: false
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS, DeepSeek Harness version, and any other relevant setup.
+    validations:
+      required: false
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Steps or a minimal example that triggers the problem.
+    validations:
+      required: false
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: false
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant logs without credentials, tokens, or personal data.
+      render: shell
+    validations:
+      required: false

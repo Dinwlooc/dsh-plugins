@@ -1,0 +1,59 @@
+name: Feature request
+description: Suggest a new capability or an improvement
+title: "[Feature]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is only a convenience; fill in whatever is relevant and leave the rest blank.
+        You do not need to conform to the original design intent or trade-offs of a plugin. Alternative directions and criticism are welcome.
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: Related plugin(s)
+      description: Select one or more plugins or packages involved. Choose "Multiple plugins" or "Not sure / other" if needed.
+      multiple: true
+      options:
+        - dsh-security-officer
+        - dsh-budget-officer
+        - dsh-request-guard
+        - dsh-open-source-sentinel
+        - dsh-exploration-guard
+        - meta-tools
+        - budget-watch
+        - dsh-file-ops
+        - godot-creator
+        - prompt-presets
+        - dsh-cache-keepalive
+        - godot-creator-preset
+        - tools/session-repair
+        - Not sure / other
+    validations:
+      required: false
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case
+      description: What you are trying to do and why the current behavior gets in the way.
+    validations:
+      required: false
+  - type: textarea
+    id: limitation
+    attributes:
+      label: Current limitation
+    validations:
+      required: false
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional. Other approaches you have in mind.
+    validations:
+      required: false

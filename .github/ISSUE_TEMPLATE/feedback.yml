@@ -1,0 +1,53 @@
+name: Feedback or critique
+description: Share questions, integration experience, design critique, or discussion
+title: "[Feedback]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues of any form are welcome; this form is only a convenience, so fill in whatever is relevant.
+        Criticism of plugin design, integration choices, or trade-offs is welcome: it helps improve integration and may lead to new ideas.
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: Related plugin(s)
+      description: Select one or more plugins or packages involved. Choose "Multiple plugins" or "Not sure / other" if needed.
+      multiple: true
+      options:
+        - dsh-security-officer
+        - dsh-budget-officer
+        - dsh-request-guard
+        - dsh-open-source-sentinel
+        - dsh-exploration-guard
+        - meta-tools
+        - budget-watch
+        - dsh-file-ops
+        - godot-creator
+        - prompt-presets
+        - dsh-cache-keepalive
+        - godot-creator-preset
+        - tools/session-repair
+        - Not sure / other
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What you were trying to use or integrate, and in what environment.
+    validations:
+      required: false
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Feedback
+    validations:
+      required: false
+  - type: textarea
+    id: suggestions
+    attributes:
+      label: Suggestions
+      description: Optional.
+    validations:
+      required: false
