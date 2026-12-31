@@ -99,6 +99,8 @@ const tick = async (h, n, agent = A) => {
     assert.match(reason, /Rewriting the list does not count/);
     assert.match(reason, /update_goal/);
     assert.match(reason, /genuinely finished/, "no invitation to fake completion");
+    assert.match(reason, /report to the Owner directly/, 'no effective exploration should report to the Owner');
+    assert.match(reason, /faking progress/, 'forbids faking progress to unlock');
     assert.ok(reason.length < 400, `message stays short (${reason.length})`);
     assert.equal(h.call('todo_write', { todos: [] }, A), undefined);
     assert.equal(h.call('ask_user_question', { question: 'q' }, A), undefined);
@@ -675,6 +677,8 @@ const fakeResult = (rel, lines) => ({
     const reason = h.call('read', { p: 1 }, ag, { parent: {} });
     assert.match(reason, /Unlock by:/);
     assert.match(reason, /timeline_tasks/);
+    assert.match(reason, /report to the Owner directly/);
+    assert.match(reason, /faking progress/);
 }
 {
     const h = mount({ softSteps: 99, hardSteps: 99, ptcSoftSteps: 2, ptcHardSteps: 5, allowAlways: ['send_message'] }, { toolsAll: () => [{ name: 'run_code' }] });

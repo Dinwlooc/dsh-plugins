@@ -39,7 +39,7 @@
 - **最后通牒**：距离软阈值还差一步的那一步开头（`agent/request`），以 `noticeChannel` 指定通道注入一次英文提醒，告知模型下一步无进展将停用非必要工具；每个进展节点一次，进展或 idle 后重新计；坐标缺失或写入失败时不标记已发送，留待下一次请求重试。
 - **PTC 独立阈值**：根工具面只有 `run_code` 时按 `ptcSoftSteps`/`ptcHardSteps` 计数，只计顶层 `run_code` 调用次数，不计 agent-loop 步数与程序内嵌套调用。每次 `run_code` 入口对程序内工具做统一裁决：未达软阈值整段放行，达到软阈值则整段拦截非 `allowAlways` 工具（全部失败），`allowAlways` 工具与进度工具永不被拦截；批量首项是实际推进的进度工具时立即解锁本段，后续工具不再被拦截；首项不是进度工具时，除进度工具与 `allowAlways` 外全部被拦截，中途进度只重置下一段的计数，不解锁本段。
 - **异常保护**：父模型达到硬阈值后下一步仍可正常回复收尾（不会被误中止）；若下一步仍尝试调用工具，判定 loops 无法停止，调用 `agent.cancel({kind:"hook", reason:...}, {keepInbox:true})` 强制中止；子模型不触发硬阈值也不被强制中止。可用 `hardAbortTolerance`（默认 2）配置硬阈值后允许的工具重试次数，超过后才强制中止。强制中止后若 `resumeAfterAbort` 开启（默认），插件以 `source.kind="user"` 的 followup 消息唤醒模型继续短汇报，避免 goal 不自动叫醒导致停机。
-- **软阈值（默认 15 步）**：PTC 与非 PTC 统一通过 `ctx.tools.guard()` 停用不在 `allowAlways` 的具体内部工具（含 PTC 程序内的嵌套调用，不中断已开始的程序本身）；被拒调用返回 `softBlock` 理由。`run_code` 与 `send_message` 默认列入 `allowAlways`，子模型仍可执行与发回执。
+- **软阈值（默认 15 步）**：PTC 与非 PTC 统一通过 `ctx.tools.guard()` 停用不在 `allowAlways` 的具体内部工具（含 PTC 程序内的嵌套调用，不中断已开始的程序本身）；被拒调用返回 `softBlock` 理由，其中还提示：若确实未产生有效探索，应直接向 Owner 报告，而非使用进度工具造假解锁。`run_code` 与 `send_message` 默认列入 `allowAlways`，子模型仍可执行与发回执。
 - **硬阈值（默认 25 步）**：只对父模型停用全部工具（含 `allowAlways` 与进度工具），提示停止循环并以短消息回报 Owner，下一轮或 idle 后计数重置；对子模型不生效，避免子模型无法停止。
 - **模型面文案使用英文**；设置面板支持界面语言。
 - **例外与重置**：进入 `idle` 时计数清零（`resetOnIdle`，默认开）；`allowAlways` 中的工具永远放行；`noTaskMode` 默认 `count`（无任务清单也计时），设为 `skip` 时只对建过任务清单的会话计时。
