@@ -2,25 +2,61 @@
     "name": "@dinwlooc/dsh-cache-keepalive",
     "version": "0.3.0",
     "description": "Cache keep-alive for DeepSeek Harness: configurable idle thresholds, prefix-cache keep-alive rounds and expiry warnings.",
+    "license": "MIT",
     "type": "module",
     "main": "./index.js",
     "exports": {
         ".": "./index.js",
-        "./client": { "default": "./client.js" },
+        "./client": {
+            "default": "./client.js"
+        },
         "./package.json": "./package.json"
     },
-    "files": ["readings.js", "daemon.js", "models.js", "index.js", "client.js", "fields.js", "settings.js", "duration.js", "cordis.patch.yml", "README.md", "README.zh-CN.md"],
-    "license": "MIT",
-    "private": true,
+    "files": [
+        "readings.js",
+        "daemon.js",
+        "models.js",
+        "index.js",
+        "client.js",
+        "fields.js",
+        "settings.js",
+        "duration.js",
+        "cordis.patch.yml",
+        "README.md",
+        "README.zh-CN.md"
+    ],
     "dsh": {
-        "bundle": { "patch": "./cordis.patch.yml" },
-        "client": { "platform": "web", "external": [] },
+        "bundle": {
+            "patch": "./cordis.patch.yml"
+        },
+        "client": {
+            "platform": "web",
+            "external": []
+        },
         "capabilities": {
-            "filesystem": ["read:$DSH_HOME", "write:$DSH_HOME/cache-keepalive"],
-            "network": ["local:web-server-route"],
-            "env": ["DSH_HOME", "DSH_SESSION_WARMTH_PERSIST"],
-            "ui": ["panel:main"],
-            "host": ["webServer.register"]
+            "filesystem": [
+                "read:$DSH_HOME",
+                "write:$DSH_HOME/cache-keepalive"
+            ],
+            "network": [
+                "local:web-server-route"
+            ],
+            "env": [
+                "DSH_HOME",
+                "DSH_SESSION_WARMTH_PERSIST"
+            ],
+            "session": [
+                "read"
+            ],
+            "ui": [
+                "panel:main"
+            ],
+            "host": [
+                "webServer.register",
+                "tokenMeter.contextPressure",
+                "sessionProjections.getProjections"
+            ]
         }
-    }
+    },
+    "private": true
 }

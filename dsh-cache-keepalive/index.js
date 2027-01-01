@@ -54,6 +54,29 @@ function providerOf(options) {
     return '';
 }
 
+/** 宿主联动桥：只读宿主规范化读数（tokenMeter.contextPressure 与 sessionProjections 的 tokenUsage 投影）。 */
+export function hostBridge(ctx) {
+    const lookup = (name) => (typeof ctx.get === 'function' ? ctx.get(name) : ctx[name]);
+    return {
+        available() { return !!lookup('tokenMeter') && !!lookup('sessionProjections'); },
+        read(session) {
+            if (!session) return null;
+            const tokenMeter = lookup('tokenMeter');
+            const projections = lookup('sessionProjections');
+            if (!tokenMeter || !projections) return null;
+            const pressure = typeof tokenMeter.contextPressure === 'function' ? tokenMeter.contextPressure(session) || {} : {};
+            const snap = typeof projections.getProjections === 'function' ? projections.getProjections(session, ['tokenUsage']) : null;
+            const usage = snap && snap.values ? snap.values.tokenUsage : undefined;
+            const out = {};
+            if (usage && Number.isFinite(usage.uncachedInputTokens)) out.uncachedInputTokens = usage.uncachedInputTokens;
+            if (usage && Number.isFinite(usage.cacheReadTokens)) out.cacheReadTokens = usage.cacheReadTokens;
+            if (Number.isFinite(pressure.pressureTokens)) out.pressureTokens = pressure.pressureTokens;
+            if (Number.isFinite(pressure.contextWindow)) out.contextWindow = pressure.contextWindow;
+            return out;
+        },
+    };
+}
+
 function noteChunk(daemon, sink, id, provider, model, usage, blockTokens) {
     let tokens = 0;
     try { tokens = inputTokens(usage); daemon.noteUsage(id, tokens, usage); } catch { /* 取样失败不影响流 */ }
@@ -88,7 +111,7 @@ export function apply(ctx, config) {
         cooldownDangerDefaultMs: cfg.cooldownDangerDefaultMs,
         claimedSource: profileFor(model).source,
     });
-    const daemon = createDaemon({ cfg, log, profileFor, cooldownFor });
+    const daemon = createDaemon({ cfg, log, profileFor, cooldownFor, host: hostBridge(ctx) });
     const refresh = () => {
         cfg.idleBeforeSmokeMs = durationMs(cfg, 'idleBeforeSmoke');
         // 坏值不得把过期判定整条打断：折算失败按 0 处理，resolveCooldown 会判为不启用。
@@ -113,13 +136,17 @@ export function apply(ctx, config) {
     // 注入导致错误轮次时自保：连续失败即停保活，避免把会话按在错误循环里。
     ctx.on('session/event', (session, event) => {
         try {
+            const sid = daemon.safeSessionId(session && session.id);
+            if (session) daemon.noteSession(session, sid);
+            // 宿主压缩事实：上下文进入新世代，丢失率分子基线在此重设。
+            if (event && (event.type === 'compaction/summary' || event.type === 'compaction/prune')) daemon.noteCompaction(sid);
             const reason = event && event.data && event.data.reason;
             const data = event && event.data;
             if (event && event.type === 'request/context' && data && typeof data.contextWindow === 'number')
-                daemon.noteWindow(daemon.safeSessionId(session && session.id), data.contextWindow);
+                daemon.noteWindow(sid, data.contextWindow);
             if (event && event.type === 'turn/end' && reason && reason.kind === 'error')
-                daemon.noteError(daemon.safeSessionId(session && session.id));
-            if (event && event.type === 'user/message') daemon.noteOperatorRequest(daemon.safeSessionId(session && session.id), data && data.id);
+                daemon.noteError(sid);
+            if (event && event.type === 'user/message') daemon.noteOperatorRequest(sid, data && data.id);
         } catch (error) { log('session/event hook failed: ' + (error && error.message)); }
     });
 

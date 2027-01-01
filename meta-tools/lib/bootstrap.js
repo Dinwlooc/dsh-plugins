@@ -21,11 +21,23 @@ import { normalizePromptFileName, rememberWorkspace, SUBAGENT_FILE_DEFAULT } fro
 import { PAPER_RE } from "./kb.js";
 
 export const BOOTSTRAP_SECTION = "dsh-meta-tools:bootstrap";
-/** Sits just before the (shadowed) route pointer at 3150. */
-export const BOOTSTRAP_ORDER = 3140;
+/** Runtime-context name used by the experimental context channel. */
+export const BOOTSTRAP_CONTEXT = "dsh-meta-tools:bootstrap";
+/** Deferred tool catalog context contributed by the tool-search engine. */
+const MANIFEST_CONTEXT_NAME = "tool-search:catalog";
+/** After the host's last built-in section DEPLOYMENT_PERSONA_SUFFIX (10200), so the workspace prompt set closes the system prompt. */
+export const BOOTSTRAP_ORDER = 10300;
 /** Child-only prompt section (v4); only one of the two sections is ever registered. */
 export const SUBAGENT_SECTION = "dsh-meta-tools:subagent-prompt";
-export const SUBAGENT_ORDER = 3140;
+export const SUBAGENT_ORDER = 10300;
+/** Injection channel: "system" keeps the section at the end of the system prompt; "context" (experimental) injects it as runtime context. */
+export function bootstrapChannelOf(cfg) {
+    return cfg && cfg.bootstrapChannel === "context" ? "context" : "system";
+}
+/** Context placement relative to the deferred tool catalog: "before" (default) or "after". */
+export function bootstrapPlacementOf(cfg) {
+    return cfg && cfg.bootstrapContextPlacement === "after" ? "after" : "before";
+}
 /** Default workspace-relative file; the NAME is Owner config (settings column). */
 export const SUBAGENT_FILE = ".dsh/meta/" + SUBAGENT_FILE_DEFAULT;
 
@@ -84,8 +96,8 @@ export function loadMetaBootstrap(metaDir, maxChars = 0) {
     const { files, parts, omitted, truncated } = readBodyBlocks(metaDir, maxChars);
     if (parts.length === 0) return { text: "", files: [], omitted, truncated };
     const header = [
-        "## Meta library: always-read prompts (already loaded)",
-        "The files below are this workspace's must-read prompts for every task type; their full text follows, so do not re-read them with a file tool. `meta_route` lists them too, and the model's own library plus the task-type files still have to be read on demand.",
+        "## Meta library: always-read prompts",
+        "The files below are this workspace's must-read prompts for every task type. Their full text is included in this section; do not read these files again with a file tool. `meta_route` lists the same set. The model's own library and the task-type files are not included here and must still be read on demand.",
         "",
     ].join("\n");
     return { text: header + parts.join("\n"), files, omitted, truncated };
@@ -105,8 +117,8 @@ export function loadSubagentPrompt(dir, fileName = SUBAGENT_FILE_DEFAULT) {
         const body = readFileSync(abs, "utf8").replace(/^\uFEFF+/, "").trim();
         if (body === "") return { text: "", file: null };
         const header = [
-            "## Subagent prompts (already loaded)",
-            "This workspace injects this child-only prompt into delegated subagents; the full text follows, so do not re-read it with a file tool. It REPLACES the parent's prompt set for this session.",
+            "## Subagent prompt",
+            "This is the child-only prompt this workspace injects into delegated subagents. Its full text is included below; do not read this file again with a file tool. For this session it replaces the parent's prompt set.",
             "",
         ].join("\n");
         return { text: header + body + "\n", file: ".dsh/meta/" + name };
@@ -211,6 +223,17 @@ function withSection(assembly, section) {
     return { ...assembly, sections: [...sections.slice(0, at), section, ...sections.slice(at)] };
 }
 
+/** Insert the bootstrap runtime context before or after the deferred tool catalog context. */
+function withBootstrapContext(assembly, text, placement) {
+    const contexts = assembly.contexts;
+    const entry = { name: BOOTSTRAP_CONTEXT, text };
+    if (contexts.some((item) => item && item.name === BOOTSTRAP_CONTEXT)) return assembly;
+    const at = contexts.findIndex((item) => item && item.name === MANIFEST_CONTEXT_NAME);
+    if (at < 0) return { ...assembly, contexts: [...contexts, entry] };
+    const index = placement === "after" ? at + 1 : at;
+    return { ...assembly, contexts: [...contexts.slice(0, index), entry, ...contexts.slice(index)] };
+}
+
 /**
  * Register the prompt section per agent.
  * The section belongs to `agent.ctx` and dies with that agent; unloading this
@@ -245,6 +268,8 @@ export function installBootstrap(ctx, cfg) {
         }
         if (typeof dir !== "string" || dir === "") return;
         rememberWorkspace(dir);
+        // Experimental context channel: injected per assembly, never as a system section.
+        if (bootstrapChannelOf(cfg) === "context") return;
         const section = sectionFor(session, cfg, dir);
         if (section === null) return;
         try {
@@ -275,6 +300,12 @@ export function installBootstrap(ctx, cfg) {
         try {
             const session = context?.agent?.session;
             if (session === undefined || session === null) return settled;
+            if (bootstrapChannelOf(cfg) === "context") {
+                if (!Array.isArray(settled?.contexts)) return settled;
+                const section = sectionFor(session, cfg, dirFor(ctx, session));
+                if (section === null) return settled;
+                return withBootstrapContext(settled, section.text, bootstrapPlacementOf(cfg));
+            }
             if (!Array.isArray(settled?.sections)) return settled;
             if (settled.sections.some((entry) => entry && (entry.name === BOOTSTRAP_SECTION || entry.name === SUBAGENT_SECTION))) return settled;
             const section = sectionFor(session, cfg, dirFor(ctx, session));

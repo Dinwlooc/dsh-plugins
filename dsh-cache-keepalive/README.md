@@ -73,6 +73,7 @@ Settings fields and defaults (`cordis.patch.yml` supplies initial values; saved 
 ### Storage and limits
 
 - Read-only toward host requests and usage readings; it does not modify session content, and keep-alive/wrap-up rounds go through the host followup channel.
+- When the host is linked, the session loss rate reads the host `tokenUsage` projection's cumulative misses and `contextPressure`'s prompt size, with compaction events restarting the epoch; when host services are absent or readings incomplete it falls back to the plugin's own accounting.
 - Shared expiry windows live only in memory and fall back to session creation time until the first reading after a restart.
 
 ### Install and tests
@@ -84,7 +85,7 @@ dsh plugin --profile desktop add link:<absolute path to plugin>
 ```
 
 ```bash
-node test/run.mjs   # RESULT cache-keepalive fixtures: pass=154 fail=0
+node test/run.mjs   # RESULT cache-keepalive fixtures: pass=161 fail=0
 ```
 
 Covers duration parsing, threshold tiers and precedence, keep-alive/expiry/mixed windows, shared windows and re-entry, auto re-entry silence, config validation and panel readings.

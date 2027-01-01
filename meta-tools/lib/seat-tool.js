@@ -186,31 +186,49 @@ function registerDirectChild(parent, agent, seatId, providerName, label, selecti
     });
 }
 
+/** Stable identity of an Agent across host wrappers (object identity is not stable per call). */
+function agentIdentity(agent) {
+    try {
+        return String(agent?.session?.id ?? agent?.session?.header?.id ?? agent?.id ?? "");
+    } catch { return ""; }
+}
+
 /** Resolve true when new input reaches the parent inbox; false when the wait is aborted. */
 function inputWake(ctx, agent, signal) {
     let done = false;
     let off = null;
     let resolveFn;
     const promise = new Promise((resolve) => { resolveFn = resolve; });
+    const ownId = agentIdentity(agent);
     const cleanup = () => {
         if (off !== null) { try { off(); } catch { /* best-effort */ } off = null; }
         signal?.removeEventListener?.("abort", onAbort);
     };
     const finish = (woken) => { if (done) return; done = true; cleanup(); resolveFn(woken); };
-    const onInbox = () => {
-        let pending = [];
-        try { pending = agent?.inbox?.nextStep ?? []; } catch { pending = []; }
-        if (Array.isArray(pending) && pending.length > 0) finish(true);
+    const sameAgent = (recipient) => {
+        if (recipient === undefined || recipient === null) return false;
+        const theirId = agentIdentity(recipient);
+        if (ownId !== "" && theirId !== "") return ownId === theirId;
+        return recipient === agent;
+    };
+    const onInbox = (recipient) => {
+        // The host hands each listener a fresh Agent wrapper, so compare by session identity.
+        if (!sameAgent(recipient)) return;
+        finish(true);
     };
     const onAbort = () => finish(false);
     signal?.addEventListener?.("abort", onAbort, { once: true });
     try {
         off = typeof ctx?.on === "function"
-            ? ctx.on("agent/inbox/inserted", ({ agent: recipient }) => { if (recipient === agent) onInbox(); })
+            ? ctx.on("agent/inbox/inserted", ({ agent: recipient }) => onInbox(recipient))
             : undefined;
     } catch { off = undefined; }
     if (signal?.aborted) finish(false);
-    else onInbox();
+    else {
+        let pending = [];
+        try { pending = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]; } catch { pending = []; }
+        if (Array.isArray(pending) && pending.length > 0) finish(true);
+    }
     return { promise, cancel: () => { done = true; cleanup(); } };
 }
 

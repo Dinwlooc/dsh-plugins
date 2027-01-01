@@ -73,6 +73,7 @@ DeepSeek Harness 的前缀缓存保活与过期预警插件：在长空档里按
 ### 存储与边界
 
 - 只读取宿主请求与 usage 读数，不修改会话内容；保活/收尾轮次由宿主 followup 通道发出。
+- 宿主联动时，会话级丢失率取宿主 `tokenUsage` 投影的累计未命中与 `contextPressure` 的提示大小，压缩事件重设世代；宿主服务缺席或读数不完整时退回插件自累积读数。
 - 共享过期窗口只在进程内维护，重启后首个读数前回落到会话创建时间。
 
 ### 安装与测试
@@ -84,7 +85,7 @@ dsh plugin --profile desktop add link:<插件目录绝对路径>
 ```
 
 ```bash
-node test/run.mjs   # RESULT cache-keepalive fixtures: pass=154 fail=0
+node test/run.mjs   # RESULT cache-keepalive fixtures: pass=161 fail=0
 ```
 
 覆盖时长解析、阈值分档与优先级、保活/过期/混合窗口、共享窗口与重入判定、自动重入静默、配置校验与面板读数。

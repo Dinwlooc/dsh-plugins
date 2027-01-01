@@ -9,7 +9,7 @@ process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cache-keepaliv
 const { parseDuration, formatDuration } = await import('../duration.js');
 const { FIELDS, fieldByKey, defaults } = await import('../fields.js');
 const { coerce } = await import('../settings.js');
-const { durationMs, createConfig, inputTokens, meter } = await import('../index.js');
+const { durationMs, createConfig, inputTokens, meter, hostBridge } = await import('../index.js');
 
 let pass = 0;
 let fail = 0;
@@ -618,6 +618,71 @@ check('daemon: inclusive usage subtracts the cache hit', () => {
     const d = makeColdDaemon();
     d.daemon.noteUsage('s1', 1010, { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 900, totalTokens: 1010 });
     assert.equal(d.daemon.snapshot('s1').cacheMissTokens, 100);
+});
+// —— 宿主口径丢失率：分子取 tokenUsage 投影，分母与窗口取 contextPressure，世代边界取压缩事件 ——
+function makeHostedDaemon(initial, overrides) {
+    let clock = 0;
+    const cfg = { enabled: true, idleBeforeSmokeMs: 90000, closeoutRatio: 0.3, maxSmokes: 2, contextWindowTokens: 200000, dryRun: false, ...(overrides || {}) };
+    let reading = { ...(initial || {}) };
+    const host = { available: () => true, read: () => ({ ...reading }) };
+    const daemon = createDaemon({ cfg, host, now: () => clock, log: () => {} });
+    daemon.noteSession({ id: 's1' }, 's1');
+    return { daemon, cfg, host, advance: (ms) => { clock += ms; }, set: (next) => { reading = { ...reading, ...next }; } };
+}
+check('host bridge: reads tokenUsage projection and contextPressure', () => {
+    const services = {
+        tokenMeter: { contextPressure: () => ({ pressureTokens: 1200, contextWindow: 64000 }) },
+        sessionProjections: { getProjections: () => ({ values: { tokenUsage: { uncachedInputTokens: 1400, outputTokens: 10, cacheReadTokens: 200, cacheWriteTokens: 0 } } }) },
+    };
+    const bridge = hostBridge({ get: (name) => services[name] });
+    assert.equal(bridge.available(), true);
+    assert.deepEqual(bridge.read({ id: 's1' }), { uncachedInputTokens: 1400, cacheReadTokens: 200, pressureTokens: 1200, contextWindow: 64000 });
+});
+check('host bridge: absent host services report unavailable', () => {
+    assert.equal(hostBridge({ get: () => undefined }).available(), false);
+    assert.equal(hostBridge({ get: () => undefined }).read({ id: 's1' }), null);
+});
+check('daemon: host loss rate uses host uncached input and context pressure', () => {
+    const d = makeHostedDaemon({ uncachedInputTokens: 1400, cacheReadTokens: 200, pressureTokens: 1200, contextWindow: 200000 });
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.lossSource, 'host');
+    assert.equal(snap.cacheMissTokens, 1400);
+    assert.equal(snap.contextTokens, 1200);
+    assert.equal(snap.cacheLossTokens, 200);
+    assert.ok(Math.abs(snap.cacheLossRate - 200 / 1200) < 1e-9);
+});
+check('daemon: host context window overrides the configured fallback', () => {
+    const d = makeHostedDaemon({ uncachedInputTokens: 1000, pressureTokens: 1000, contextWindow: 100000 });
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.windowTokens, 100000);
+    assert.ok(Math.abs(snap.ratio - 0.01) < 1e-9);
+    assert.equal(snap.cacheLossRate, 0);
+});
+check('daemon: host compaction event restarts the loss epoch', () => {
+    const d = makeHostedDaemon({ uncachedInputTokens: 1400, pressureTokens: 1200 });
+    assert.ok(d.daemon.snapshot('s1').cacheLossRate > 0);
+    d.daemon.noteCompaction('s1');
+    d.set({ uncachedInputTokens: 1900, pressureTokens: 500 });
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.epoch, 1);
+    assert.equal(snap.cacheMissTokens, 500);
+    assert.equal(snap.cacheLossTokens, 0);
+    assert.equal(snap.cacheLossRate, 0);
+});
+check('daemon: legacy counters adopt the host baseline from the previous cumulative misses', () => {
+    const d = makeHostedDaemon({ uncachedInputTokens: 1000, pressureTokens: 1200 });
+    d.daemon.noteUsage('s1', 1200, { inputTokens: 200, outputTokens: 10, cacheReadTokens: 1000, cacheWriteTokens: 0, totalTokens: 1210 });
+    d.daemon.stateFor('s1').hostBase = null; // 模拟旧版 counters.json 没有宿主基线
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.cacheMissTokens, 200);
+    assert.equal(snap.cacheLossTokens, -1000);
+});
+check('daemon: without host readings the plugin accounting stays in force', () => {
+    const d = makeColdDaemon();
+    d.daemon.noteUsage('s1', 1000, { prompt_tokens: 1000, prompt_cache_hit_tokens: 600, prompt_cache_miss_tokens: 400 });
+    const snap = d.daemon.snapshot('s1');
+    assert.equal(snap.lossSource, 'plugin');
+    assert.equal(snap.cacheLossTokens, -600);
 });
 // —— 缓存读数观测层夹具（离线：不发请求、不产生 token，只验代码照模型办事）——
 const { DEFAULT_BLOCK_TOKENS, windowKey, readingOf, appendReading, readReadings, replayWindows, windowAt, blockTokensOf, readingsPath } = await import('../readings.js');

@@ -1,80 +1,118 @@
 {
-    "name": "@dinwlooc/dsh-meta-tools",
-    "version": "1.4.0",
-    "description": "Integrated meta-library tools for DeepSeek Harness (v1.1.0): routing + cold-start plan + provisioning, unified project routing declarations (meta_config), independent seat tool with ordered model candidates and parallel dispatch (meta_seat), prompt injection for the main agent and delegated children, and a vendored tool-search disclosure engine compatible with DSH 0.3.x and 0.4.x",
-    "author": "Dinwlooc",
-    "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "meta-tools" },
-    "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/meta-tools#readme",
-    "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
-    "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
-    "license": "MIT",
-    "keywords": [
-        "dsh-plugin",
-        "meta-layer",
-        "routing",
-        "knowledge-library",
-                "task-types",
-        "tool-search",
-        "tool-slimming",
-        "progressive-disclosure"
-    ],
-    "type": "module",
-    "main": "lib/index.js",
-    "scripts": {
-        "test": "node --import ./test/host-hooks.mjs test/peer.test.mjs && node test/sdk-trim.test.mjs && node --import ./test/host-hooks.mjs test/run.mjs && node test/seat-tool.test.mjs && node --import ./test/host-hooks.mjs test/tool-search.test.mjs && node --import ./test/host-hooks.mjs test/tool-lib.test.mjs && node --import ./test/host-hooks.mjs test/kb.test.mjs && node test/seat.test.mjs && node test/seat-presets.mjs && node test/seat-skills.mjs && node test/describe-augment.test.mjs"
+  "name": "@dinwlooc/dsh-meta-tools",
+  "version": "1.5.0",
+  "description": "Integrated meta-library tools for DeepSeek Harness (v1.1.0): routing + cold-start plan + provisioning, unified project routing declarations (meta_config), independent seat tool with ordered model candidates and parallel dispatch (meta_seat), prompt injection for the main agent and delegated children, and a vendored tool-search disclosure engine compatible with DSH 0.3.x and 0.4.x",
+  "author": "Dinwlooc",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dinwlooc/dsh-plugins.git",
+    "directory": "meta-tools"
+  },
+  "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/meta-tools#readme",
+  "bugs": {
+    "url": "https://github.com/Dinwlooc/dsh-plugins/issues"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1"
+  },
+  "license": "MIT",
+  "keywords": [
+    "dsh-plugin",
+    "meta-layer",
+    "routing",
+    "knowledge-library",
+    "task-types",
+    "tool-search",
+    "tool-slimming",
+    "progressive-disclosure"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "scripts": {
+    "test": "node --import ./test/host-hooks.mjs test/peer.test.mjs && node test/sdk-trim.test.mjs && node --import ./test/host-hooks.mjs test/run.mjs && node test/seat-tool.test.mjs && node --import ./test/host-hooks.mjs test/tool-search.test.mjs && node --import ./test/host-hooks.mjs test/tool-lib.test.mjs && node --import ./test/host-hooks.mjs test/kb.test.mjs && node test/seat.test.mjs && node test/seat-presets.mjs && node test/seat-skills.mjs && node test/describe-augment.test.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.18.5",
+    "@deepseek-ai/cosmokit": "~1.8.6"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "^0.2.1-rc.2 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.2.1-rc.2 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-tool-executor-ptc": "^0.2.2-rc.1"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./seat-policy": "./lib/seat-policy.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "settings.js",
+    "bin/attention.mjs",
+    "lib/**/*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "LICENSE.upstream",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
     },
-    "dependencies": {
-        "@deepseek-ai/schemastery": "3.18.5",
-        "@deepseek-ai/cosmokit": "~1.8.6"
+    "client": {
+      "platform": "web",
+      "external": []
     },
-    "peerDependencies": {
-        "@deepseek-ai/dsh-llm": "^0.2.1-rc.2 || ^0.2.2-rc.1",
-        "@deepseek-ai/dsh-tools": "^0.2.1-rc.2 || ^0.2.2-rc.1",
-        "@deepseek-ai/dsh-tool-executor-ptc": "^0.2.2-rc.1"
-    },
-    "exports": {
-        ".": "./lib/index.js",
-        "./seat-policy": "./lib/seat-policy.js",
-        "./client": "./lib/client.js",
-        "./locale/*.json": "./locale/*.json",
-        "./icon": "./icon.svg",
-        "./package.json": "./package.json"
-    },
-    "files": [
-        "settings.js",
-        "bin/attention.mjs",
-        "lib/**/*.js",
-        "cordis.patch.yml",
-        "locale/*.json",
-        "icon.svg",
-        "README.md",
-        "README.zh-CN.md",
-        "LICENSE",
-        "LICENSE.upstream",
-        "THIRD_PARTY_NOTICES.md"
-    ],
-    "dsh": {
-        "bundle": {
-            "patch": "./cordis.patch.yml"
-        },
-        "client": {
-            "platform": "web",
-            "external": []
-        },
-        "capabilities": {
-            "filesystem": ["read:workspace", "read:$DSH_HOME", "read:plugin-sources", "write:workspace/.dsh", "write:$DSH_HOME"],
-            "network": ["local:web-server-route", "configurable:matcher.endpoint"],
-            "session": ["read"],
-            "exec": ["spawn:node-worker"],
-            "process": ["cli:exit"],
-            "env": ["DSH_HOME"],
-            "ui": ["panel:main"],
-            "host": ["webServer.register", "workingDirectory", "agents", "agentPresets", "subagents", "jobs"]
-        }
-    },
-    "peerDependenciesMeta": {
-        "@deepseek-ai/dsh-tool-executor-ptc": {
-            "optional": true
-        }
+    "capabilities": {
+      "filesystem": [
+        "read:workspace",
+        "read:$DSH_HOME",
+        "read:plugin-sources",
+        "write:workspace/.dsh",
+        "write:$DSH_HOME"
+      ],
+      "network": [
+        "local:web-server-route",
+        "configurable:matcher.endpoint"
+      ],
+      "session": [
+        "read"
+      ],
+      "exec": [
+        "spawn:node-worker"
+      ],
+      "process": [
+        "cli:exit"
+      ],
+      "env": [
+        "DSH_HOME"
+      ],
+      "ui": [
+        "panel:main"
+      ],
+      "host": [
+        "webServer.register",
+        "workingDirectory",
+        "agents",
+        "agentPresets",
+        "subagents",
+        "jobs"
+      ]
     }
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tool-executor-ptc": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

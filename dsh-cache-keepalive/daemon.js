@@ -94,13 +94,24 @@ export function createDaemon(options) {
     let anon = 0;
     const windowTokens = Number(cfg.contextWindowTokens) > 0 ? Number(cfg.contextWindowTokens) : 200000;
     const counters = PERSIST ? loadCounters() : {};
-    const saveCountersToDisk = () => { if (!PERSIST) return; for (const [key, st] of sessions) counters[key] = { cumMiss: st.cumMiss, cached: st.cachedTokens }; saveCounters(counters); };
+    /** 宿主联动桥：只读宿主规范化读数；缺省为空，退回插件自累积口径。 */
+    const host = options.host || null;
+    const saveCountersToDisk = () => {
+        if (!PERSIST) return;
+        for (const [key, st] of sessions) {
+            counters[key] = { cumMiss: st.cumMiss, cached: st.cachedTokens };
+            if (st.hostBase !== null) counters[key].hostBase = st.hostBase;
+        }
+        saveCounters(counters);
+    };
 
     function stateFor(id) {
         let st = sessions.get(id);
         if (st === undefined) {
             const saved = counters[id] || {};
-            st = { id, agent: null, model: '', provider: '', createdAt: now(), lastActivity: now(), smokes: 0, closedOut: false, warmingStopped: false, promptTokens: 0, ratio: 0, windowTokens: 0, lastDecision: null, cumMiss: Number(saved.cumMiss) || 0, cachedTokens: Number(saved.cached) || 0, contextTokens: 0, cooldownStart: null, cooldownFired: false, cooldownFiredFor: null, epoch: 0, epochStartedAt: null };
+            // 宿主基线：新会话从 0 起算；旧版落盘有累计未命中而无基线时记为 null，首次读到宿主读数时回推。
+            const hostBase = Number.isFinite(saved.hostBase) ? Number(saved.hostBase) : (Number.isFinite(saved.cumMiss) ? null : 0);
+            st = { id, agent: null, session: null, hostBase, model: '', provider: '', createdAt: now(), lastActivity: now(), smokes: 0, closedOut: false, warmingStopped: false, promptTokens: 0, ratio: 0, windowTokens: 0, lastDecision: null, cumMiss: Number(saved.cumMiss) || 0, cachedTokens: Number(saved.cached) || 0, contextTokens: 0, cooldownStart: null, cooldownFired: false, cooldownFiredFor: null, epoch: 0, epochStartedAt: null };
             sessions.set(id, st);
             st.cooldownArmed = true;
             st.selfTurn = false;
@@ -113,7 +124,16 @@ export function createDaemon(options) {
         const key = id !== null ? id : 'agent-' + (++anon);
         const st = stateFor(key);
         st.agent = agent;
+        if (agent.session) st.session = agent.session;
         st.lastActivity = now();
+        return st;
+    }
+    /** 记住宿主 Session 引用：面板快照与宿主读数都按它取数。 */
+    function noteSession(session, id) {
+        const key = id !== undefined ? id : safeSessionId(session && session.id);
+        if (key === null) return null;
+        const st = stateFor(key);
+        st.session = session || null;
         return st;
     }
     /** 只记模型名：换模型后下一轮 tick 即按新阈值计，但计时从上次活动起算，不因换模型重置。 */
@@ -153,9 +173,9 @@ export function createDaemon(options) {
         if (id === null) return;
         const st = stateFor(id);
         if (Number.isFinite(promptTokens) && promptTokens >= 0) {
-            // 上下文压缩近似于自动重开会话：累计未命中与命中读数归零，丢失率按新世代重计。
+            // 无宿主联动时，上下文压缩近似于自动重开会话：累计未命中与命中读数归零，丢失率按新世代重计。
             // 压缩后的首轮本身即新世代的冷启动或继承，照常计入新世代。
-            if (st.contextTokens > 0 && promptTokens < st.contextTokens * COMPACT_SHRINK_RATIO) {
+            if (host === null && st.contextTokens > 0 && promptTokens < st.contextTokens * COMPACT_SHRINK_RATIO) {
                 st.epoch += 1;
                 st.epochStartedAt = now();
                 st.cumMiss = 0;
@@ -182,6 +202,52 @@ export function createDaemon(options) {
         const window = Number(tokens);
         if (!Number.isFinite(window) || window <= 0) return;
         stateFor(id).windowTokens = window;
+    }
+
+    function readHost(st) {
+        if (host === null || st.session === null) return null;
+        try {
+            const m = host.read(st.session);
+            return m && typeof m === 'object' ? m : null;
+        } catch { return null; }
+    }
+
+    /**
+     * 宿主口径的会话级丢失率：分子＝宿主全日志累计未命中减本世代基线，分母＝宿主最近一次上报的提示大小。
+     * 口径见〈S021〉4.6、5.6：无损会话使自付未命中等于上下文总量，读数恒为零；转正为重付，转负为继承。
+     */
+    function syncHost(st) {
+        const m = readHost(st);
+        if (m === null) return null;
+        const total = Number(m.uncachedInputTokens);
+        const contextTotal = Number(m.pressureTokens);
+        if (!Number.isFinite(contextTotal) || contextTotal <= 0 || !Number.isFinite(total)) return null;
+        if (st.hostBase === null) {
+            // 旧版落盘没有宿主基线：按旧纪元累计未命中回推，升级前后读数保持连续。
+            st.hostBase = Math.max(0, total - Math.max(0, st.cumMiss || 0));
+            saveCountersToDisk();
+        }
+        st.promptTokens = contextTotal;
+        st.contextTokens = contextTotal;
+        if (Number.isFinite(Number(m.contextWindow)) && Number(m.contextWindow) > 0) st.windowTokens = Number(m.contextWindow);
+        const window = st.windowTokens > 0 ? st.windowTokens : windowTokens;
+        st.ratio = Math.min(1, contextTotal / window);
+        const missTokens = Math.max(0, total - st.hostBase);
+        const lossTokens = missTokens - contextTotal;
+        return { missTokens, contextTotal, lossTokens, lossRate: lossTokens / contextTotal };
+    }
+
+    /** 宿主压缩事实（compaction/summary、compaction/prune）：上下文进入新世代，基线取当前累计未命中。 */
+    function noteCompaction(id) {
+        if (id === null) return;
+        const st = stateFor(id);
+        st.epoch += 1;
+        st.epochStartedAt = now();
+        st.cumMiss = 0;
+        st.cachedTokens = 0;
+        const m = readHost(st);
+        if (m !== null && Number.isFinite(Number(m.uncachedInputTokens))) st.hostBase = Math.max(0, Number(m.uncachedInputTokens));
+        saveCountersToDisk();
     }
 
     /** 单步命中率下限：0 关闭；默认值只在字段表声明一处（〈插件手册〉4.7.2）。 */
@@ -295,6 +361,7 @@ function followupMessage(text) {
         const fired = [];
         for (const st of sessions.values()) {
             if (st.closedOut) continue;
+            syncHost(st);
             const cd = cooldownFor(st.model === '' ? null : st.model);
             if (cd !== null) {
                 const cdWin = windows.get(warmKey(st.provider, st.model));
@@ -358,9 +425,12 @@ function followupMessage(text) {
         // 无损时每个 token 只在首次进入付一次未命中，故 cumMiss 与上下文总量相等、读数恒为 0；
         // 转正表示同一段前缀被重付，转负表示继承了他人前缀（cumMiss 为零即 −1，越接近 −1 继承越彻底）。
         // 上下文压缩后按新世代重计。口径见〈S021 供应商缓存与保活可行性〉4.6、5.6。
-        const contextTotal = st.contextTokens > 0 ? st.contextTokens : 0;
-        const lossTokens = contextTotal > 0 ? st.cumMiss - contextTotal : 0;
-        const lossRate = contextTotal > 0 ? lossTokens / contextTotal : null;
+        // 宿主联动时分子、分母与世代边界都取宿主规范化读数（tokenUsage 投影、contextPressure、压缩事件）。
+        const hostLoss = syncHost(st);
+        const contextTotal = hostLoss !== null ? hostLoss.contextTotal : (st.contextTokens > 0 ? st.contextTokens : 0);
+        const missTokens = hostLoss !== null ? hostLoss.missTokens : st.cumMiss;
+        const lossTokens = hostLoss !== null ? hostLoss.lossTokens : (contextTotal > 0 ? st.cumMiss - contextTotal : 0);
+        const lossRate = hostLoss !== null ? hostLoss.lossRate : (contextTotal > 0 ? lossTokens / contextTotal : null);
         return {
             session: st.id,
             model: st.model === '' ? null : st.model,
@@ -381,11 +451,12 @@ function followupMessage(text) {
             windowTokens: st.windowTokens > 0 ? st.windowTokens : windowTokens,
             ratio: st.ratio,
             lastDecision: st.lastDecision,
-            cacheMissTokens: st.cumMiss,
+            cacheMissTokens: missTokens,
             contextTokens: st.contextTokens,
             cachedTokens: st.cachedTokens,
             cacheLossTokens: lossTokens,
             cacheLossRate: lossRate,
+            lossSource: hostLoss !== null ? 'host' : 'plugin',
             epoch: st.epoch,
             cooldown: cd === null ? null : {
                 totalMs: cdTotal,
@@ -411,5 +482,5 @@ function followupMessage(text) {
         const ids = all.map((st) => st.id);
         return typeof limit === 'number' ? ids.slice(0, limit) : ids;
     }
-    return { sessions, stateFor, noteAgent, noteActivity, noteOperatorRequest, noteModel, noteUsage, noteWindow, noteCacheReading, noteError, tick, snapshot, recentIds, pickSessionId, safeSessionId, cooldownFor, windows, hadHit, blockTokens };
+    return { sessions, stateFor, noteAgent, noteSession, noteCompaction, noteActivity, noteOperatorRequest, noteModel, noteUsage, noteWindow, noteCacheReading, noteError, tick, snapshot, recentIds, pickSessionId, safeSessionId, cooldownFor, windows, hadHit, blockTokens };
 }

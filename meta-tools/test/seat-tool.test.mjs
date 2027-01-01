@@ -482,8 +482,7 @@ await check("meta_seat direct provider blocking waits but wakes early on new inp
     const pending = tool.execute({ action: "dispatch", id: "direct", task: "wait", run_in_background: false }, { agent: parent });
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(disposed, 0, "blocking wait is still pending before settlement or input");
-    parent.inbox.nextStep.push({ id: "user-1" });
-    inboxHandler({ agent: parent });
+    inboxHandler({ agent: { id: "p-wrapper", session: { id: parent.session.id } } });
     const res = await pending;
     assert.equal(res.code, "OK");
     assert.equal(res.mode, "foreground");

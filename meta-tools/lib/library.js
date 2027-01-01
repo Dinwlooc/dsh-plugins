@@ -132,6 +132,10 @@ export function normalizeConfig(raw) {
         freezeSdk: c.freezeSdk === true,
         incrementalCatalog: c.incrementalCatalog === true,
         catalogNoticeChannel: c.catalogNoticeChannel === "user" ? "user" : "context",
+        // Experimental cold-start channel: "system" closes the system prompt; "context" injects runtime context
+        // relative to the deferred tool catalog (before by default, after when configured).
+        bootstrapChannel: c.bootstrapChannel === "context" ? "context" : "system",
+        bootstrapContextPlacement: c.bootstrapContextPlacement === "after" ? "after" : "before",
     };
 }
 

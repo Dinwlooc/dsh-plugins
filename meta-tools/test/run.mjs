@@ -14,7 +14,7 @@ import "./skill-visibility.test.mjs";
 import "./tool-search.test.mjs";
 import "./names-only.test.mjs";
 import { createMetaRouteTool } from "../lib/route.js";
-import { BOOTSTRAP_SECTION, SUBAGENT_SECTION, installBootstrap, loadMetaBootstrap, loadSubagentPrompt } from "../lib/bootstrap.js";
+import { BOOTSTRAP_CONTEXT, BOOTSTRAP_ORDER, BOOTSTRAP_SECTION, SUBAGENT_ORDER, SUBAGENT_SECTION, installBootstrap, loadMetaBootstrap, loadSubagentPrompt } from "../lib/bootstrap.js";
 import { createMetaConfigTool } from "../lib/config-tool.js";
 import { createMetaSeatTool } from "../lib/seat-tool.js";
 import { modelMapProjection } from "../lib/model-map.js";
@@ -498,7 +498,8 @@ await check("v3.2: loadMetaBootstrap injects bodies, skips revlogs and papers", 
     assert.ok(!loaded.text.includes("修订日志"), "signing mirror must not be injected");
     assert.ok(!loaded.text.includes("正文B"), "papers stay search-only");
     assert.deepEqual(loaded.files, ["META策略.md"]);
-    assert.ok(loaded.text.startsWith("## Meta library"), "english header first");
+    assert.ok(loaded.text.startsWith("## Meta library: always-read prompts\n"), "english header first");
+    assert.ok(!loaded.text.includes("(already loaded)"), "framework header does not restate what the section already shows");
     // cap: every block beyond the budget is skipped, and reported
     const capped = loadMetaBootstrap(dir, 5);
     assert.equal(capped.truncated, true);
@@ -610,7 +611,8 @@ await check("v4: loadSubagentPrompt reads the configured prompt file", async () 
     await writeFile(file, "\uFEFF# 子代理\n子代理正文", "utf8");
     const loaded = loadSubagentPrompt(workspace);
     assert.ok(loaded.text.includes("子代理正文"), "bodies are injected");
-    assert.ok(loaded.text.startsWith("## Subagent prompts"), "english header first");
+    assert.ok(loaded.text.startsWith("## Subagent prompt\n"), "english header first");
+    assert.ok(!loaded.text.includes("(already loaded)"), "framework header does not restate what the section already shows");
     assert.equal(loaded.file, ".dsh/meta/SUBAGENTS.md");
     // the file name is Owner config: any flat .md name is honored, paths are refused
     await writeFile(join(dir, "HOLDER.md"), "# 席\n席位正文", "utf8");
@@ -669,6 +671,46 @@ await check("v4: readProjectConfig surfaces both subagent switches", async () =>
     const q = await readProjectConfig(normalizeConfig({ root: workspace }), {});
     assert.equal(q.subagentPromptFile, "HOLDER.md");
     await rm(join(dir, "config.json"), { force: true });
+});
+
+await check("v5: bootstrap sits at the end of the system prompt", () => {
+    assert.ok(BOOTSTRAP_ORDER > 10200, "bootstrap order follows DEPLOYMENT_PERSONA_SUFFIX (10200)");
+    assert.ok(SUBAGENT_ORDER > 10200, "subagent prompt order follows the last host section");
+});
+
+await check("v5: context channel places the bootstrap before or after the deferred catalog", async () => {
+    const metaDir = join(workspace, ".dsh", "public", "meta");
+    await mkdir(metaDir, { recursive: true });
+    await writeFile(join(metaDir, "META策略.md"), "# META\n正文A", "utf8");
+    const setup = (placement) => {
+        let assemble;
+        let created;
+        const fakeCtx = {
+            get: (name) => (name === "workingDirectory" ? { get: () => workspace } : undefined),
+            on: (name, fn) => { if (name === "agent/created") created = fn; else if (name === "system-prompt/assemble") assemble = fn; },
+            effect: (fn) => fn(),
+        };
+        installBootstrap(fakeCtx, normalizeConfig({ root: workspace, bootstrapChannel: "context", bootstrapContextPlacement: placement }));
+        const agent = {
+            session: { id: "s-context-" + placement },
+            ctx: { effect: (fn) => fn(), systemPrompt: { section: () => { throw new Error("context channel must not register a system section"); } } },
+        };
+        created({ agent });
+        return { assemble, agent };
+    };
+    const catalog = { name: "tool-search:catalog", text: "- deferred_tool" };
+    const base = { sections: [], contexts: [{ name: "working_directory", text: "wd" }, catalog] };
+    const before = setup("before");
+    const settledBefore = await before.assemble(base, { agent: before.agent }, async () => base);
+    const namesBefore = settledBefore.contexts.map((e) => e && e.name);
+    assert.ok(namesBefore.includes(BOOTSTRAP_CONTEXT), "bootstrap context is injected");
+    assert.ok(namesBefore.indexOf(BOOTSTRAP_CONTEXT) < namesBefore.indexOf("tool-search:catalog"), "default placement is before the catalog");
+    assert.ok(settledBefore.contexts.find((e) => e.name === BOOTSTRAP_CONTEXT).text.includes("正文A"));
+    const after = setup("after");
+    const settledAfter = await after.assemble(base, { agent: after.agent }, async () => base);
+    const namesAfter = settledAfter.contexts.map((e) => e && e.name);
+    assert.ok(namesAfter.indexOf(BOOTSTRAP_CONTEXT) === namesAfter.indexOf("tool-search:catalog") + 1, "after placement follows the catalog");
+    await rm(join(metaDir, "META策略.md"), { force: true });
 });
 
 await check("v4: presence probe requires a regular file (not a folder)", async () => {

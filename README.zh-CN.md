@@ -30,7 +30,7 @@ DeepSeek Harness 插件集合。每个子目录是一个独立的 DSH bundle，�
 | `dsh-request-guard/` | `@dinwlooc/dsh-request-guard` | 1.1.3 | 已发布 | 四层请求护栏：写入层补 id、请求层修消息、错误层自愈重试、无法修复时小步回退并注入警告；内置会话修复引擎，支持会话加载时自动修复可确定的 V4 关系损坏 |
 | `dsh-open-source-sentinel/` | `@dinwlooc/dsh-open-source-sentinel` | 0.1.2 | 已发布 | 开源发布与安全哨兵：检测仓库布局与各插件许可、发布元数据与 DSH 适配，并在高风险文件写入后注入静态安全提示 |
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.1.1 | 已发布 | 按任务进展熔断探索黑洞（软/硬阈值、时间线进度工具与声明面解锁提示） |
-| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.4.0 | 已发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、兼容 DSH 0.3.x/0.4.x 的工具检索与提示词注入 |
+| `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.5.0 | 待发布 | 元层库工具与宿主集成：路由、席位/任务类型注册表、别名、主题、工具库、知识库门禁、统忆层、兼容 DSH 0.3.x/0.4.x 的工具检索与提示词注入 |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.3 | 已发布 | 只提醒不中断的 token 预算看门狗 |
 | `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.5.1 | 已发布 | 结构化文本操作、`.md`/`.gd` 读写整形与工具结果压缩 |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui`（bundle 内包） | 1.2.0 | 已发布 | Godot Creator 宿主/工具：状态面板、`godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` 与随包技能 |
@@ -93,11 +93,11 @@ node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=147 fail=
 node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=233 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0
 node prompt-presets/test/client-units.mjs  # RESULT prompt-presets units: pass=37 fail=0
-node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=154 fail=0
+node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=161 fail=0
 node test/version-declarations.test.mjs     # RESULT version-declarations: pass=41 fail=0
 ```
 
-`meta-tools`：在 `meta-tools/` 下运行 `pnpm test`（或 `npm test`），各套件当前全部通过（peer 4/4、sdk-trim 32/32、`run.mjs` pass=33 fail=0、tool-search 102/102、tool-lib 30、seat-tool 14、seat-presets 35、seat-skills 12 等）；附加套件 attention-tool 14、memory 51、names-only 5、skill-visibility 7 也全部通过。
+`meta-tools`：在 `meta-tools/` 下运行 `pnpm test`（或 `npm test`），各套件当前全部通过（peer 4/4、sdk-trim 32/32、`run.mjs` pass=35 fail=0、tool-search 102/102、tool-lib 30、seat-tool 14、seat-presets 35、seat-skills 12 等）；附加套件 attention-tool 14、memory 51、names-only 5、skill-visibility 7 也全部通过。
 
 `godot-creator`：在 `godot-creator/` 下运行 `node plugin/test/audit.mjs`（81 passed, 0 failed）、`node plugin/test/godot-files.test.mjs`（pass=41）、`node plugin/test/godot-ops.test.mjs`（pass=65）、`node plugin/test/autotest.mjs`（PASS）、`node plugin/test/settings.mjs`（PASS）与 `node plugin/test/tool-cost.mjs`（成本报告）。
 

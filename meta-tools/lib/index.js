@@ -96,6 +96,10 @@ export const Config = Schema.object({
     bootstrapMaxChars: Schema.natural().default(64000),
     // v3.3: delegated children re-pay the same bootstrap prefix; default OFF for subagents.
     bootstrapSubagents: Schema.boolean().default(false),
+    // Experimental cold-start channel: "system" keeps the section at the end of the system prompt;
+    // "context" injects it as runtime context, before or after the deferred tool catalog.
+    bootstrapChannel: Schema.string().default("system"),
+    bootstrapContextPlacement: Schema.string().default("before"),
     // v4 (Owner 2026-11-04): CHILD-ONLY prompt file `.dsh/meta/SUBAGENTS.md` (the name
     // is config); a child receives it INSTEAD of the parent prefix. Project file wins.
     subagentPrompt: Schema.boolean().default(true),
@@ -362,6 +366,8 @@ export const SETTINGS_FIELDS = Object.freeze([
     { key: 'bootstrap', type: 'boolean', label: '启动注入', hint: '会话创建时注入 public/meta 正文。' },
     { key: 'bootstrapMaxChars', type: 'number', min: 0, max: 500000, label: '注入上限字符' },
     { key: 'bootstrapSubagents', type: 'boolean', label: '子代理也注入', hint: '无子代理专用前言时，保留旧行为：子代理也收父会话的 public/meta 正文。' },
+    { key: 'bootstrapChannel', type: 'enum', options: [{ value: 'system', label: '系统提示末尾（默认）' }, { value: 'context', label: '运行时上下文（实验）' }], label: '冷启动注入通道', hint: 'system=冷启动必读正文作为系统提示最后一段注入；context=改为运行时上下文注入，位置由下一项决定。对新会话生效。' },
+    { key: 'bootstrapContextPlacement', type: 'enum', options: [{ value: 'before', label: '延迟工具面前（默认）' }, { value: 'after', label: '延迟工具面后' }], label: '实验通道注入位置', hint: '仅 context 通道生效：相对延迟工具目录（runtime-context 中的 tool-search:catalog）放在它之前（默认）或之后。' },
     { key: 'routeMaxFiles', type: 'number', min: 1, max: 500, label: '路由列文件上限' },
     { key: 'scaffold', type: 'enum', options: [{ value: 'fill', label: '仅补缺失目录' }, { value: 'off', label: '不预填' }], label: '目录预填', hint: '只补缺失目录，不动已有文件。' },
     { key: 'root', type: 'string', clearOnEmpty: true, label: '库根目录', hint: '留空=跟随会话工作目录；填错会整体指向别处。' },
