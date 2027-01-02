@@ -1,6 +1,7 @@
 # @dinwlooc/dsh-budget-officer
 
-[![license](https://img.shields.io/github/license/Dinwlooc/dsh-plugins.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/@dinwlooc/dsh-budget-officer.svg)](https://www.npmjs.com/package/@dinwlooc/dsh-budget-officer)
+[![license](https://img.shields.io/npm/l/@dinwlooc/dsh-budget-officer.svg)](LICENSE)
 [![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue.svg)](https://github.com/topics/dsh-plugin)
 

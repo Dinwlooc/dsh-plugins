@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const TARGET_DSH_VERSIONS = ["0.2.2-rc.1", "0.3.0-rc.4"];
+const TARGET_DSH_VERSIONS = ["0.4.0-rc.2", "0.4.1-alpha.2"];
 const SKIP_DIRS = new Set([".git", ".tmp", "node_modules", "dist", "docs", "test", "tools", "skills"]);
 
 let pass = 0;
@@ -56,12 +56,15 @@ function compareVersions(a, b) {
 
 function satisfiesClause(version, clause) {
     const raw = clause.trim();
-    const parsed = /^(>=|\^)?\s*(.+)$/u.exec(raw);
+    const parsed = /^(>=|<=|>|<|\^)?\s*(.+)$/u.exec(raw);
     if (parsed === null) return false;
     const operator = parsed[1] ?? "=";
     const boundary = parseVersion(parsed[2]);
     if (boundary === undefined) return false;
     if (operator === ">=") return compareVersions(version, boundary) >= 0;
+    if (operator === "<=") return compareVersions(version, boundary) <= 0;
+    if (operator === "<") return compareVersions(version, boundary) < 0;
+    if (operator === ">") return compareVersions(version, boundary) > 0;
     if (operator === "=") return compareVersions(version, boundary) === 0;
     if (compareVersions(version, boundary) < 0) return false;
     const upper = boundary.major > 0

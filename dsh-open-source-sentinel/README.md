@@ -1,6 +1,9 @@
 # dsh-open-source-sentinel
 
-[![license](https://img.shields.io/github/license/Dinwlooc/dsh-plugins.svg)](LICENSE) [![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins) [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue.svg)](https://github.com/topics/dsh-plugin)
+[![npm](https://img.shields.io/npm/v/@dinwlooc/dsh-open-source-sentinel.svg)](https://www.npmjs.com/package/@dinwlooc/dsh-open-source-sentinel)
+[![license](https://img.shields.io/npm/l/@dinwlooc/dsh-open-source-sentinel.svg)](LICENSE)
+[![repository](https://img.shields.io/badge/repository-Dinwlooc%2Fdsh--plugins-blue.svg)](https://github.com/Dinwlooc/dsh-plugins)
+[![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-blue.svg)](https://github.com/topics/dsh-plugin)
 
 **English** | [简体中文](README.zh-CN.md)
 

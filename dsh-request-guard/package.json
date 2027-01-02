@@ -7,7 +7,7 @@
   "repository": { "type": "git", "url": "git+https://github.com/Dinwlooc/dsh-plugins.git", "directory": "dsh-request-guard" },
   "homepage": "https://github.com/Dinwlooc/dsh-plugins/tree/master/dsh-request-guard#readme",
   "bugs": { "url": "https://github.com/Dinwlooc/dsh-plugins/issues" },
-  "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2 || >=0.2.2-rc.1" },
+  "engines": { "node": "^22.19.0 || >=24.0.0", "dsh": ">=0.4.0-rc.2 <0.5.0-0" },
   "keywords": [
     "dsh-plugin",
     "tool-call",

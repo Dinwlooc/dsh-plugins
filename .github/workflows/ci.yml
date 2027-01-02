@@ -1,0 +1,130 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Daily check so a newly published DSH release or test build fails the
+    # compatibility-window job and reminds maintainers without a new commit.
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: static release-artifact gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Static release-artifact gate
+        run: node tools/ci/check-artifacts.mjs --report "$RUNNER_TEMP/static-report.json"
+      - name: Gate self-test (bad samples must fail)
+        run: node tools/ci/test/run.mjs
+      - name: Repository consistency fixtures
+        run: |
+          node test/version-declarations.test.mjs
+          node test/officer-kit-consistency.test.mjs
+          node test/route-auth.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: static-report
+          path: ${{ runner.temp }}/static-report.json
+
+  matrix:
+    name: resolve host matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: matrix
+        name: Resolve latest and declared minimum DSH versions
+        run: node tools/ci/host-matrix.mjs
+
+  install-smoke:
+    name: install + boot (${{ matrix.label }})
+    needs: matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.matrix.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pnpm
+        run: npm install -g pnpm@11.28.5
+      - name: Install DSH ${{ matrix.resolved }}
+        run: npm install --prefix "$RUNNER_TEMP/dsh-${{ matrix.label }}" --no-save --no-audit --no-fund --ignore-scripts "@deepseek-ai/dsh@${{ matrix.resolved }}"
+      - name: Install tarballs and boot web profile
+        env:
+          DSH_BIN: ${{ runner.temp }}/dsh-${{ matrix.label }}/node_modules/@deepseek-ai/dsh/lib/bin.js
+          DSH_SPEC: ${{ matrix.resolved }}
+        run: |
+          node tools/ci/smoke-install.mjs \
+            --dsh-bin "$DSH_BIN" \
+            --dsh-spec "$DSH_SPEC" \
+            --packages "${{ join(matrix.packages, ',') }}" \
+            --report "$RUNNER_TEMP/smoke-${{ matrix.label }}.json"
+      - name: Gate self-test with installed host (bad activation sample must fail)
+        env:
+          DSH_BIN: ${{ runner.temp }}/dsh-${{ matrix.label }}/node_modules/@deepseek-ai/dsh/lib/bin.js
+        run: node tools/ci/test/run.mjs --dsh-bin "$DSH_BIN"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-report-${{ matrix.label }}
+          path: ${{ runner.temp }}/smoke-${{ matrix.label }}.json
+
+  notify:
+    name: compatibility reminder
+    needs: matrix
+    if: always() && github.event_name == 'schedule' && needs.matrix.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Re-run window check for the reminder body
+        id: window
+        run: |
+          set +e
+          node tools/ci/host-matrix.mjs > compat-window.log 2>&1
+          code=$?
+          cat compat-window.log
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Open or update a repository issue
+        if: steps.window.outputs.code != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          title="DSH compatibility window needs update"
+          number="$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file compat-window.log
+          else
+            gh issue create --title "[CI] $title" --body-file compat-window.log
+          fi

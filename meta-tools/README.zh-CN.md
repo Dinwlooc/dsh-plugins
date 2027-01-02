@@ -21,7 +21,7 @@ DeepSeek Harness 宿主插件：提供在任意工作区 `.dsh/` 下建立与维
 ### 与其他插件的相互作用
 
 - 注册系统提示段 `dsh-meta-tools:bootstrap`（order 10300，位于宿主最后一段 `DEPLOYMENT_PERSONA_SUFFIX` 10200 之后）与 `dsh-meta-tools:route-pointer`（order 3150），冷启动必读因此总在系统提示最末尾；同时注册 `seat-<id>` Agent 预设并控制其工具面，只影响新代理。
-- 随包分发的渐进披露引擎兼容 DSH 0.3.x 与 0.4.x；在会话首次非空披露时冻结整个工具面，其他插件之后注册的工具保持冻结。技能分组在对应技能加载前不出现在发现面，但仍可在 `run_code` 内调用；技能加载会触发一次受控刷新，使该组专向工具进入发现面，其他注册漂移仍保持冻结；席位预设在业务技能解锁前会限制工具。可选的实验性增量模式（`incrementalCatalog: true`）让延迟工具目录完全退出 runtime-context：基线清单、后续解锁增量与压缩后的重建清单均通过独立消息通道（`catalogNoticeChannel`：`context` = `developer/message`，`user` = `user/message`）逐行列出精确工具名，并在 `agent/request` 边界写入，位置早于 `time-context` 与系统提示更新，因此外部 runtime-context 重建不再携带目录，且通知位于可缓存前缀内。触发上下文压缩时短暂释放冻结内容并在下一步重发完整基线清单，同时清空排队通知。
+- 随包分发的渐进披露引擎兼容 DSH 0.4.x；在会话首次非空披露时冻结整个工具面，其他插件之后注册的工具保持冻结。技能分组在对应技能加载前不出现在发现面，但仍可在 `run_code` 内调用；技能加载会触发一次受控刷新，使该组专向工具进入发现面，其他注册漂移仍保持冻结；席位预设在业务技能解锁前会限制工具。可选的实验性增量模式（`incrementalCatalog: true`）让延迟工具目录完全退出 runtime-context：基线清单、后续解锁增量与压缩后的重建清单均通过独立消息通道（`catalogNoticeChannel`：`context` = `developer/message`，`user` = `user/message`）逐行列出精确工具名，并在 `agent/request` 边界写入，位置早于 `time-context` 与系统提示更新，因此外部 runtime-context 重建不再携带目录，且通知位于可缓存前缀内。触发上下文压缩时短暂释放冻结内容并在下一步重发完整基线清单，同时清空排队通知。
 
 ### 自定义行为
 
