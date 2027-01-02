@@ -33,7 +33,7 @@ The packages are grouped by development track and availability. Integration-plat
 | `dsh-exploration-guard/` | `@dinwlooc/dsh-exploration-guard` | 1.1.1 | published | Progress-gated exploration brake (soft/hard thresholds, timeline progress tools and declared-surface unlock hints) |
 | `meta-tools/` | `@dinwlooc/dsh-meta-tools` | 1.5.1 | published | Meta-library tooling and host integration: routing, seat/task-type registries, aliases, themes, tool library, knowledge-base gate, attention layer, DSH 0.4.x-compatible tool search and prompt injection |
 | `budget-watch/` | `@dinwlooc/dsh-budget-watch` | 0.8.3 | published | Warn-only token budget watchdog |
-| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.5.1 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
+| `dsh-file-ops/` | `@dinwlooc/dsh-file-ops` | 0.6.0 | published | Structured text operations, `.md`/`.gd` read/write shaping and tool-result compression |
 | `godot-creator/` | `@dinwlooc/godot-creator-ui` (bundle package) | 1.2.0 | published | Godot Creator host/tools: status panel, `godot-files` / `godot_check` / `godot_launch` / `godot_troubleshoot` and bundled skills |
 
 #### Internal plugins (unpublished)
@@ -89,8 +89,8 @@ node budget-watch/test/run.mjs             # RESULT budget-watch test: pass=134 
 node budget-watch/test/rates.test.mjs      # RESULT rates.test: total=20 failed=0
 node dsh-budget-officer/test/run.mjs        # RESULT budget-officer test: pass=45 fail=0
 node dsh-security-officer/test/run.mjs     # RESULT security-officer: pass=85 fail=0
-node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=147 fail=0
-node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=233 fail=0
+node dsh-file-ops/test/run.mjs             # RESULT dsh-file-ops: pass=151 fail=0
+node dsh-file-ops/test/compress.mjs        # RESULT compress: pass=234 fail=0
 node prompt-presets/test/run.mjs           # RESULT prompt-presets test: pass=24 fail=0
 node prompt-presets/test/client-units.mjs  # RESULT prompt-presets units: pass=37 fail=0
 node dsh-cache-keepalive/test/run.mjs       # RESULT cache-keepalive fixtures: pass=161 fail=0

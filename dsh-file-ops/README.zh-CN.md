@@ -106,8 +106,8 @@ dsh plugin --profile desktop add link:<插件目录绝对路径>   # 本地源�
 ```
 
 ```bash
-node test/run.mjs       # RESULT dsh-file-ops: pass=147 fail=0
-node test/compress.mjs  # RESULT compress: pass=233 fail=0
+node test/run.mjs       # RESULT dsh-file-ops: pass=151 fail=0
+node test/compress.mjs  # RESULT compress: pass=234 fail=0
 ```
 
 `run.mjs` 用假 `ctx.fs` 与假会话覆盖文本工具、行漂移、整形、`skill` 旁路（含祖先链与坏样本对照）、`verifyRegion` 跨包装实例 `sessionId` 共享、4 项整形开关独立实时启停与工具面；`compress.mjs` 覆盖压缩与去重路径、门槛、豁免工具（含 `skill` 与已整形输出防二次压缩）、`run_code` 中 `SKILL` 受保护前缀保留与后缀压缩/去重正反样本、`ordinalPrefix` 开关与策略 C（相邻全量、非相邻/局部不匹配、非 pristine 防链、组合开关）、统一 `head`/`tail` 信封拆分器（正反样本、不计节省、去重后原样保留信封、正文中间句不误剥、intra 不卷入信封）、`dedupe` 关闭无副作用与初始 `dedupeEnabled=false` 热开回归、`compression=false + intraDedupe=true` 计量边界、spill 前置、分页、`GET/POST features/defaults/source` 契约、64KB/同源校验/写盘失败回滚、部分键持久化与损坏回退、客户端可选 `locale` 注入、默认折叠与按需轮询断言及中英文回退。

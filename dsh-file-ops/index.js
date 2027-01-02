@@ -17,6 +17,8 @@ import { createDriftGuard } from './lib/drift.js';
 export const name = 'dsh-file-ops';
 export const inject = ['tools', 'fs', 'workingDirectory'];
 
+// 新建文件的 POSIX 权限位（共享工作区文件按 dsh 升级指南取 0o644）。
+const FILE_CREATE_MODE = 0o644;
 const LIST_LIMIT = 20;
 const PREVIEW_LIMIT = 40;
 const DRY_LIMIT = 10;
@@ -103,7 +105,10 @@ function fsHost(ctx, exec, root) {
       const target = seen ? seen.target : await ctx.fs.resolve(abs, await resolveOptions());
       if (seen) markObserved(target, seen.version);
       const intent = await ctx.waterfall('fs/write-intent', target, exec, () => undefined);
-      const outcome = await ctx.fs.writeText(target, content, intent, exec.signal, policy);
+      // ctx.fs.writeText 的第 3 参数自 dsh 0.4.1 起要求 FsWriteOptions{createMode, expected?}；
+      // 守卫 intent（FsWriteIntent）只是其中 expected 一项，旧式直传会被上下文守卫拒绝。
+      const options = { createMode: FILE_CREATE_MODE, expected: intent };
+      const outcome = await ctx.fs.writeText(target, content, options, exec.signal, policy);
       if (outcome && outcome.version !== undefined) markObserved(target, outcome.version);
     },
     edit: async (abs, oldString, newString) => {

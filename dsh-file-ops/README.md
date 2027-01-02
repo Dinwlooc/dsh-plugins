@@ -106,8 +106,8 @@ dsh plugin --profile desktop add link:<absolute path to plugin>   # local source
 ```
 
 ```bash
-node test/run.mjs       # RESULT dsh-file-ops: pass=147 fail=0
-node test/compress.mjs  # RESULT compress: pass=233 fail=0
+node test/run.mjs       # RESULT dsh-file-ops: pass=151 fail=0
+node test/compress.mjs  # RESULT compress: pass=234 fail=0
 ```
 
 `run.mjs` uses a fake `ctx.fs` and fake session for the text tools, line drift, shaping, `skill` bypass (including ancestor chain and bad-sample contrast), `verifyRegion` `sessionId` sharing across wrappers, live toggling of the 4 shaping features and tool surface; `compress.mjs` covers compression and dedupe paths, gates, exempt tools (`skill` and already-shaped stubs), `run_code` loaded-`SKILL` prefix protection and suffix-only compression/dedupe positive/negative cases, `ordinalPrefix` toggling and Strategy C (adjacent full-body match, non-adjacent/partial rejection, non-pristine chain guard, combined flags), unified `head`/`tail` envelope splitting (positive/negative samples, excluded from savings, verbatim retention on delivery, middle-of-body preservation, `intraDedupe` envelope isolation), zero-side-effect `dedupe` off and `dedupeEnabled=false` hot-enable regression, `compression=false + intraDedupe=true` metering bounds, spill precondition, paging, `GET/POST features/defaults/source` contract, 64KB cap/same-origin/rollback, partial-key `$DSH_HOME/dsh-file-ops/config.json` persistence and corruption fallback, optional `locale` client injection, default-collapsed and lazy-polling client assertions, and zh/en locale fallback.

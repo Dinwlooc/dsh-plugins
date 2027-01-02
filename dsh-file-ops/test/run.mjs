@@ -31,14 +31,32 @@ let failEditSuffix = null;
 let tamperSuffix = null;
 const version = (file) => { const s = fs.statSync(file); return 'v' + s.mtimeMs + '-' + s.size; };
 
+// 镜像 @deepseek-ai/dsh-util-file-operations 0.4.1-alpha.2 的 requireWriteOptions（lib/index.js:74-96，报错原文在 :76）：
+// 第 3 参数只收 {createMode[, expected]}，旧式把 FsWriteIntent 直接当第 3 参数传入即按守卫原文报错（坏样本）。
+// 这是手抄镜像，dsh 升版后须按该包 lib/index.js 复核，或改从已安装包导入 requireWriteOptions。
+let lastWriteOptions = null;
+const writeGuardMessage = (abs) => 'cannot write "' + abs + '": set createMode to an integer from 0o000 through 0o777 and put the write guard in options.expected';
+function assertWriteOptions(abs, options) {
+  const shaped = options !== null && typeof options === 'object';
+  const mode = shaped ? options.createMode : undefined;
+  if (typeof mode !== 'number' || !Number.isInteger(mode) || mode < 0o000 || mode > 0o777) throw new Error(writeGuardMessage(abs));
+  if (Object.keys(options).some((key) => key !== 'createMode' && key !== 'expected')) throw new Error(writeGuardMessage(abs));
+  const guard = options.expected;
+  if (guard === undefined) return;
+  if (guard === null || typeof guard !== 'object' || !('kind' in guard)) throw new Error(writeGuardMessage(abs));
+  if (guard.kind === 'createIfAbsent' && Object.keys(guard).length === 1) return;
+  if (guard.kind === 'replaceIfVersion' && typeof guard.version === 'string' && Object.keys(guard).length === 2) return;
+  throw new Error(writeGuardMessage(abs));
+}
 const fsService = {
   async resolve(p, options) { const abs = path.isAbsolute(p) ? p : path.resolve((options && options.cwd) || root, p); ops.push('resolve'); return { abs, displayPath: abs }; },
   async stat(target) { ops.push('stat'); try { const s = fs.statSync(target.abs); return { type: 'file', size: s.size, version: version(target.abs) }; } catch { return undefined; } },
   async readText(target) { ops.push('readText'); return fs.readFileSync(target.abs, 'utf8'); },
-  async writeText(target, content) { ops.push('writeText'); fs.writeFileSync(target.abs, content); if (tamperSuffix && target.abs.split(path.sep).join('/').endsWith(tamperSuffix)) fs.appendFileSync(target.abs, 'EXTERNAL\n'); return { version: version(target.abs) }; },
+  async writeText(target, content, options) { ops.push('writeText'); assertWriteOptions(target.abs, options); lastWriteOptions = options; fs.writeFileSync(target.abs, content); if (tamperSuffix && target.abs.split(path.sep).join('/').endsWith(tamperSuffix)) fs.appendFileSync(target.abs, 'EXTERNAL\n'); return { version: version(target.abs) }; },
   async editText(target, edit) { ops.push('editText'); if (failEditSuffix && target.abs.split(path.sep).join('/').endsWith(failEditSuffix)) throw new Error('injected edit failure'); const before = fs.readFileSync(target.abs, 'utf8'); const hits = before.split(edit.oldString).length - 1; if (hits !== 1 && !edit.replaceAll) throw new Error('old_string appears ' + hits + ' time(s)'); fs.writeFileSync(target.abs, before.replace(edit.oldString, edit.newString)); if (tamperSuffix && target.abs.split(path.sep).join('/').endsWith(tamperSuffix)) fs.appendFileSync(target.abs, 'EXTERNAL\n'); return { version: version(target.abs) }; },
 };
 
+let nextWriteIntent;
 const tools = new Map();
 const ctx = {
   fs: fsService,
@@ -48,7 +66,7 @@ const ctx = {
     if (name === 'sandboxPolicy') return undefined;
     return undefined;
   },
-  async waterfall(_slot, _target, _exec, fallback) { return fallback(); },
+  async waterfall(slot, _target, _exec, fallback) { return slot === 'fs/write-intent' && nextWriteIntent !== undefined ? nextWriteIntent : fallback(); },
   emit(name, target, value) { if (name === 'fs/observed') observed.push({ path: target.abs, version: value.version }); },
 };
 apply(ctx);
@@ -315,6 +333,14 @@ check('replace_lines refuses an empty replacement', rlNeither.text.includes('not
 // 0 行区间是纯插入，因此空文件可以被造出来。
 const rlFresh = await run('replace_lines', { target: 'rl/fresh.txt', start: 1, end: 0, text: 'born\n' });
 check('a 0-slot range creates the missing file', read('rl/fresh.txt'), 'born\n');
+// 写盘路径（minimalChunk 不存在时）必须交 FsWriteOptions，而不是把守卫当第 3 参数直传。
+check('the create write carries createMode 0o644', lastWriteOptions && lastWriteOptions.createMode, 0o644);
+check('an unguarded write carries no expected intent', lastWriteOptions && lastWriteOptions.expected, undefined);
+nextWriteIntent = { kind: 'createIfAbsent' };
+const rlGuarded = await run('replace_lines', { target: 'rl/guarded.txt', start: 1, end: 0, text: 'g\n' });
+nextWriteIntent = undefined;
+check('a guarded write lands', rlGuarded.text.startsWith('error:'), false);
+check('the write-intent guard travels as options.expected', lastWriteOptions && JSON.stringify(lastWriteOptions.expected), '{"kind":"createIfAbsent"}');
 const rlCard = tools.get('replace_lines').presentResult({}, { isError: false, meta: { diffs: [{ path: 'a', oldText: 'x', newText: 'y' }] } });
 check('replace_lines reports a diff card', rlCard.title, 'Replace lines');
 
