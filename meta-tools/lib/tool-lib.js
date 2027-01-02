@@ -13,7 +13,6 @@
  */
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { openSync } from 'node:fs';
 import { readFile, readdir, rm, stat, mkdir, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { composeTaskTypes, libRoot, readProjectConfig, resolveRootCfg, resolveTaskTypeAlias } from './library.js';
@@ -581,24 +580,6 @@ async function runToolViaJobs({ jobs, owner, toolCall, hit, exe, file, argv, cwd
         ...(preview !== '' ? { output: preview } : {}),
     };
 }
-/**
- * Start a .py tool DETACHED: the terminal is slower than the PTC node runtime, so a
- * synchronous wait on python blocks the whole turn. Returns immediately with pid + log;
- * the caller reads the log afterwards. stderr shares the log so failures stay visible.
- */
-async function runToolAsync({ exe, file, argv, cwd, logDir, name }) {
-    await mkdir(logDir, { recursive: true });
-    const log = join(logDir, String(name || 'tool').replace(/[\\/]/g, '_') + '-' + Date.now() + '.log');
-    const fd = openSync(log, 'a');
-    try {
-        const child = spawn(exe, [file, ...argv], { cwd, shell: false, windowsHide: true, detached: true, stdio: ['ignore', fd, fd] });
-        child.unref();
-        return { code: 'OK', exit: 'async', ms: 0, pid: child.pid, log, output: 'started async pid=' + child.pid + ' log=' + log };
-    } catch (error) {
-        return { code: 'OK', exit: -1, ms: 0, output: 'spawn failed: ' + String(error && error.message) };
-    }
-}
-
 export function createCustomToolTool(ctx, cfg) {
     async function paths(exec) {
         const rcfg = await resolveRootCfg(ctx, exec, cfg);
@@ -634,7 +615,7 @@ export function createCustomToolTool(ctx, cfg) {
 
     return {
         name: 'custom_tool',
-        description: 'Workspace custom-tool library (.dsh/custom_tools) by TASK TYPE: list the task types (or the tool NAMES of one type), show a generated doc (header comment + exported signatures, headings mirror the folders), or run one tool. Docs come from a cache keyed by file size+mtime+generator version, so unchanged tools are never re-parsed. Long doc pages come back as an outline (mode=outline) so you can narrow with group= or tool= instead of pulling everything at once. op=run executes a listed .mjs synchronously and a .py detached by default (pass async=false to wait), from the workspace root with an argv array, no shell, and a timeout. A file whose LEADING COMMENT contains @module is reference-only: it is excluded from the inventory, the folder tree, the doc pages and op=run, and op=show/op=run on it returns code MODULE. That is how a library module stays importable without being offered as a tool. An exposed entry must be callable: either a CLI run entry (process.argv, or the __main__ guard) or a PTC package (unified envelope plus tools/run); op=list reports how many exposed entries are neither, because procedures take tools only from the face.',
+        description: 'Workspace custom-tool library (.dsh/custom_tools) by TASK TYPE: list the task types (or the tool NAMES of one type), show a generated doc (header comment + exported signatures, headings mirror the folders), or run one tool. Docs come from a cache keyed by file size+mtime+generator version, so unchanged tools are never re-parsed. Long doc pages come back as an outline (mode=outline) so you can narrow with group= or tool= instead of pulling everything at once. op=run executes a listed .mjs or .py from the workspace root with an argv array, no shell, and a timeout. Runs go through the host jobs service when available: fast results return directly, longer runs return a jobId to collect with job_output, and no tool log file is ever written. A file whose LEADING COMMENT contains @module is reference-only: it is excluded from the inventory, the folder tree, the doc pages and op=run, and op=show/op=run on it returns code MODULE. That is how a library module stays importable without being offered as a tool. An exposed entry must be callable: either a CLI run entry (process.argv, or the __main__ guard) or a PTC package (unified envelope plus tools/run); op=list reports how many exposed entries are neither, because procedures take tools only from the face.',
         parameters: {
             type: 'object',
             additionalProperties: false,
@@ -774,10 +755,6 @@ export function createCustomToolTool(ctx, cfg) {
                 const inside = relative(lib.dir, file);
                 if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) {
                     return { code: 'OUTSIDE_LIBRARY', hint: hit.path };
-                }
-                if (hit.kind === 'py' && args?.async !== false) {
-                    const runLog = join(lib.dir, '..', '.cache', 'tool-runs');
-                    return { ...(await runToolAsync({ exe, file, argv, cwd: lib.root, logDir: runLog, name: hit.name })), id: hit.id };
                 }
                 const jobs = jobsServiceOf(ctx);
                 const owner = ownerSessionOf(exec);

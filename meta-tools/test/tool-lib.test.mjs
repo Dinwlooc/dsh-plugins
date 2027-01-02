@@ -5,7 +5,7 @@
  * Convention: PASS/FAIL per case + RESULT summary line.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -176,6 +176,7 @@ async function fixture() {
 }
 /** The tool's execute() carries the session arg; both shapes are accepted by the harness. */
 async function exec(tool, args) { return tool.execute(args, {}); }
+async function exists(p) { try { await stat(p); return true; } catch { return false; } }
 
 await check("op=list without type returns the TYPE inventory, not the tree", async () => {
     const { root, tool } = await fixture();
@@ -266,12 +267,13 @@ await check("op=run only accepts indexed tools and never throws on spawn failure
     assert.equal(unknown.code, "UNKNOWN_TOOL");
     // Present in the library: either it runs (exit >= 0) or the environment refuses
     // the spawn — both are reported, never thrown.
-    // Documented contract: a .py runs detached unless async:false is passed.
+    // Documented contract: a .py run goes through the jobs mechanism when available,
+    // otherwise returns directly; it never detaches to a log file.
     const ran = await exec(tool, { op: "run", tool: "chore/misc/bench", args: [] });
     assert.equal(ran.code, "OK");
-    assert.equal(ran.exit, "async", "a py run is detached by default");
-    assert.equal(typeof ran.pid, "number");
-    assert.equal(typeof ran.log, "string");
+    assert.ok(typeof ran.exit === "number", "without a jobs service the .py run returns directly");
+    assert.equal("log" in ran, false, "no log path is returned");
+    assert.equal("pid" in ran, false, "no detached pid is returned");
 });
 
 await check("list is names off the folders; classification rides on the inventory data and show", async () => {
@@ -754,13 +756,23 @@ await check("op=run auto-backgrounding: attached->wait->read->remove on fast fin
     assert.equal(logFilterRes.code, "OK");
     assert.equal(logFilterRes.output, "line-1\nline-2\n[stderr] warn-a\nwarn-b");
 
-    // H) .py async:false enters blocking auto-background path; .py default stays detached async; schema unchanged
+    // H) .py runs through the host jobs mechanism or returns directly; no log file is written
     cfg.custToolPython = "python";
+    jobs.events.length = 0;
+    cfg.custToolBackgroundAfterMs = 500;
     const pyDefRes = await tool.execute({ op: "run", tool: "plugin/bg/pytool" }, execSess);
-    assert.equal(pyDefRes.exit, "async", ".py default detached behavior unchanged");
-    assert.equal(typeof pyDefRes.pid, "number");
-    // Give default python fast script a moment to close cleanly before removing temp dir
-    await new Promise((r) => setTimeout(r, 80));
+    assert.notEqual(pyDefRes.exit, "async", ".py must not detach to a log file");
+    assert.equal("log" in pyDefRes, false, "no log path is returned");
+    assert.ok(jobs.events.length >= 1, ".py runs through the host jobs service");
+    if (pyDefRes.background === true) {
+        assert.equal(typeof pyDefRes.jobId, "string");
+        const r = jobs.store.get(pyDefRes.jobId);
+        await r.donePromise;
+        jobs.store.delete(pyDefRes.jobId);
+    } else {
+        assert.ok(typeof pyDefRes.exit === "number");
+    }
+    assert.equal(await exists(join(root, ".dsh", ".cache", "tool-runs")), false, "no tool-runs log directory is created");
 
     jobs.events.length = 0;
     cfg.custToolBackgroundAfterMs = 25;
